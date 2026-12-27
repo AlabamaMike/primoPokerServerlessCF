@@ -1,3 +1,4 @@
+import { fillMissingNames, type EventNames } from './activity-names';
 import { z } from 'zod';
 import { directory } from './routes/player-directory';
 import { IRequest, Router } from 'itty-router';
@@ -761,7 +762,8 @@ export class PokerAPIRoutes {
         body: JSON.stringify({ player: req.user?.userId, game, limit, offset, status })
       });
       if (!response.ok) throw Error('Directory unavailable');
-      const data = await response.json<{ history?: unknown[] }>();
+      const data = await response.json<{ history?: {players?: {id:string;username?:string}[]}[]; tournaments?:EventNames[] }>();
+      await fillMissingNames(req.env?.DB, data.history, data.tournaments);
       if (game && !data.history?.length) return this.errorResponse('Hand not found', 404);
       return this.successResponse(data);
     } catch {
@@ -820,9 +822,10 @@ export class PokerAPIRoutes {
       const res = await tables.get(tables.idFromName(id)).fetch('https://internal/' + path, {
         method: 'POST', headers, body,
       });
-      const data = await res.json<{ error?: string | { message?: string } }>();
+      const data = await res.json<EventNames & { error?: string | { message?: string } }>();
       if (!res.ok) return this.errorResponse(
         (typeof data.error === 'string' ? data.error : data.error?.message) || 'Tournament operation rejected', res.status);
+      await fillMissingNames(req.env?.DB, [], [data]);
       return this.successResponse(data);
     } catch {
       return this.errorResponse('Tournament temporarily unavailable. Check the table before retrying.', 503);

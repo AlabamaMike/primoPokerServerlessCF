@@ -28,7 +28,7 @@ Empty public tables remain discoverable for 24 hours after the last activity. Ol
 ## Profiles
 
 - `GET /api/players/me` provides the account identity. Use authenticated `GET /api/profiles/me` for the editable profile. Before setup, the profile uses the username, an empty bio and `isPublic: false`.
-- `PUT /api/profiles/me` creates or updates the signed-in player's profile. Omitted fields retain their values. For example, send `{"displayName":"RiverAce","bio":"Heads-up player","countryCode":"US","isPublic":true}`. Display names accept 3–20 letters, digits, spaces, underscores or hyphens. Read validation details under `error.fields`. Bios accept up to 500 characters. Country codes use two uppercase letters. Use an HTTP or HTTPS URL for `avatarUrl`. File upload is unavailable.
+- `PUT /api/profiles/me` creates or updates the signed-in player's profile. Omitted fields retain their values. For example, send `{"displayName":"RiverAce","bio":"Heads-up player","countryCode":"US","isPublic":true}`. Display names accept 3–20 letters, digits, spaces, underscores or hyphens. Read validation details under `error.fields`. Bios accept up to 500 characters. Use an assigned uppercase ISO 3166-1 alpha-2 `countryCode` and an HTTP or HTTPS URL for `avatarUrl`. Send `null` or `""` for either field to remove it. Cleared fields are omitted from reads. Reserved codes such as `ZZ` return 400. File upload is unavailable.
 - `GET /api/profiles?search=river&limit=20&offset=0` returns public profiles as an array. Search matches display names without regard to case. Use `playerId` for invitations. Names need not be unique.
 - `GET /api/profiles/<playerId>` returns 404 for private, deleted or missing profiles. Both single-profile GETs now return fields under `data` only.
 - Authenticated `DELETE /api/profiles/me` returns 204 without a response body and removes the profile from discovery. The player account and wallet remain.
@@ -86,6 +86,12 @@ Call authenticated `POST /api/tables/<id>/leave` once. `pending: true` means an 
 
 Cash tables accept `texas_holdem` and `omaha` (High), with `no_limit` or `pot_limit`, whole-chip blinds and no antes. Omaha deals four private cards and uses exactly two with three board cards. The maximum additional bet in pot-limit is the current pot plus twice the amount due. Previously seated play-only stacks stay separate until their players leave. Use a new table for funded games while a legacy table drains.
 
+### Wallet transaction rows
+
+`GET /api/wallet/transactions` returns `data.transactions`. A new row's signed `amount` changes spendable chips. Its `balance` is the spendable amount after that change, equal to `totalBalance - frozenAmount`. For example, reserving 1,000 of 10,000 chips shows amount −1,000, balance 9,000, totalBalance 10,000 and frozenAmount 1,000. At settlement the amount is the chips returned, including any remaining stake. Use `tableId`, `tableName`, `tournament` and `description` to identify the event. Render names as text. Legacy rows without `totalBalance` recorded a gross balance and may lack names.
+
+On a deposit above the daily limit, read `error.code` as `"400"`. A conflicting idempotency key returns `"409"`. Both include `error.message`.
+
 ## Scheduled and on-demand tournaments
 
 Create an event with authenticated `POST /api/tournaments`. The creator registers separately to play. Each entrant reserves the buy-in once and keeps the same wallet hold across table changes. There are no fees, rebuys, late entries or early cash-outs.
@@ -135,15 +141,34 @@ Eliminations appear before the next deal. During the delay between rounds the ol
 
 Each table deals independently. All tables finish the round before balancing, consolidation and the next deal. The live `handNumber` counts rounds. Multi-table history identifies each hand by `gameId`, `round` and `tableNumber` with a tournament-wide completion sequence in `handNumber`. History retains up to 40 actions per multi-table hand and reports any truncation.
 
+Keep using `entrants` for player IDs. Use `entrantDetails[]` for `{id, username}` and `finishes[].username` for ranked results. On `/registrations`, the creator also receives `waitlistDetails[]` in the same order as the `waitlist` ID array. Other users can see their own position and the queue count.
+
 Track `status`, `entrants`, `eliminated`, `level`, `prizePool` and `winnerId` on the tournament or in the table state's `tournament` field. Status moves from `registering` to `running`, then `settling` and `completed`. A cancelled event reports `cancelled`. Refresh the wallet after `tournament_complete`. A temporary wallet error can delay settlement. Read the tournament and wallet again before retrying a request.
 
 ## Hand history and statistics
 
-- Authenticated `GET /api/players/me/hands?limit=20&offset=0` returns completed hands dealt to the signed-in player, newest first. Both history and event listings support limits of 1–50. Use `data.pagination.hasMore` and `nextOffset`.
-- `GET /api/games/{gameId}/history` returns the matching hand in `data.history[0]`. Nonparticipants, expired hands and unknown game IDs receive the same 404. Use the hand's `gameId` from `hand_complete`, not the table ID.
+- Authenticated `GET /api/players/me/hands?limit=20&offset=0` returns completed hands dealt to the signed-in player in `data.history[]`, newest first. Both history and event listings support limits of 1–50. Use `data.pagination.hasMore` and `nextOffset`.
+- `GET /api/games/{gameId}/history` returns the matching hand in `data.history[0]`. A malformed game ID returns 400 with `Invalid activity query`. Nonparticipants, expired hands and valid but unknown game UUIDs receive 404. Use the hand's `gameId` from `hand_complete`, not the table ID.
 - History covers the most recent 90 days starting at rollout. A record includes the board, blinds, contributions, awards, returned chips, pots and public showdown. Unrevealed cards and deck contents are never stored in this history. Actions report additional chips committed, betting street and whether the action was automatic. `truncated` is true when a hand exceeds 128 recorded actions. Settlement totals always include every action.
 - Use `gameType=cash|tournament|sit_n_go|all` on the existing statistics and leaderboard endpoints. Both tournament filters include single-table and multi-table events. Only first place counts toward `tournamentsWon`. `winnings` is net chips from completed hands. `tournamentPrizes` is the gross payout at event completion. Do not add these two figures together.
 - `vpip` and `pfr` are percentages of `trackedHands` with a voluntary pre-flop payment or pre-flop raise respectively. Forced blinds are excluded. `showdowns` and `showdownWins` count revealed hands and those receiving a pot award. Older cash totals remain available. New detail fields begin at rollout.
+
+### Hand history fields
+
+| Field | Meaning |
+| --- | --- |
+| `gameId`, `tableId`, `tableName` | Hand UUID and parent cash table or event identity |
+| `gameType`, `format`, `completedAt` | Poker variant, cash or tournament, completion time in Unix milliseconds |
+| `handNumber`, `round`, `tableNumber` | Completion sequence. Round and one-based table number apply to multi-table events. |
+| `players[]` | Dealt seats in ascending zero-based `seat` order with `id`, `username`, `paid` after uncalled returns, and `award` from pots. Use `award - paid` for the net stack change. |
+| `dealerId`, `smallBlindId`, `bigBlindId` | Player IDs for the button and blind positions |
+| `smallBlind`, `bigBlind` | Nominal stakes at the deal |
+| `blindPosts[]` | Actual forced posts in order. Each includes `playerId`, `type` (`small_blind` or `big_blind`) and `amount`. Short stacks may post less. Posts are already included in contributions. |
+| `actions[]`, `truncated` | Each action records `playerId`, `phase`, `action`, incremental `chips`, `raised` and `automatic`. The flag indicates an incomplete action list. |
+| `communityCards`, `showdown[]` | Board cards and publicly revealed `playerId` and `cards` pairs. Cards have `rank` and `suit`. |
+| `pot`, `pots[]`, `winners[]`, `refunds[]` | Total chips awarded, separate layers with amount, eligible IDs and awards, aggregate payouts and uncalled returns. Payouts and returns use `playerId` and `amount`. |
+
+Older records may omit names, seat indices and actual blind posts. The participant API resolves missing usernames from current accounts where possible. Keep an ID fallback. Do not infer missing posts from nominal stakes.
 
 ## Monitoring
 

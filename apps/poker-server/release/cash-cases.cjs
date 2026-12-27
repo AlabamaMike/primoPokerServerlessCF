@@ -18,6 +18,18 @@ module.exports = function register(test, engine) {
       rank: c.slice(0, -1),
       suit: { s: 'spades', c: 'clubs', h: 'hearts', d: 'diamonds' }[c.at(-1)],
     }));
+  test('short blind payments and dealt seat order survive settlement', () => {
+    const t=table(100,1);
+    t.players.get('0').username='Alice';
+    t.players.get('1').username='Bob';
+    t.players.get('1').position.seat=5;
+    assert(startHand(t));
+    assert.deepEqual(t.game.blindPosts,[
+      {playerId:'0',type:'small_blind',amount:1},
+      {playerId:'1',type:'big_blind',amount:1}
+    ]);
+    assert.deepEqual(t.game.seats,[{id:'0',username:'Alice',seat:0},{id:'1',username:'Bob',seat:5}]);
+  });
   test('folded contributions fund only their layers', () => {
     assert.deepEqual(splitPots({ a: 10, b: 30, c: 50, d: 20 }, ['a', 'b', 'c']), [
       { amount: 40, eligible: ['a', 'b', 'c'] },

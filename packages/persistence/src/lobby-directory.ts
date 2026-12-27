@@ -37,6 +37,8 @@ interface Query {
 
 export type Result = {
   detail?: {
+    tableName?: string
+    blindPosts?: NonNullable<NonNullable<GameTableState['game']>['blindPosts']>
     tableNumber?: number
     round?: number
     gameId: string
@@ -57,7 +59,7 @@ export type Result = {
   hand: number
   time: number
   blind: number
-  players: { id: string; paid: number; award: number }[]
+  players: { id: string; username?: string; seat?: number; paid: number; award: number }[]
 }
 
 function metrics(row: TableSummary, now: number) {

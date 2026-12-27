@@ -108,6 +108,7 @@ async function social(a, b) {
   assert.equal((await api('players/me/statistics', b.token)).statistics[0].handsPlayed, 0);
   await api('players/' + b.id + '/statistics', a.token, null, 403);
   await put({ countryCode: 'bad' }, 400);
+  assert((await put({countryCode:'ZZ'},400)).fields.countryCode);
   const created = await put({ playerId: a.id, displayName: name, bio: 'hello', countryCode: 'US' });
   assert.equal(created.playerId, b.id);
   assert.equal(created.isPublic, false);
@@ -120,6 +121,18 @@ async function social(a, b) {
   assert.equal(found.bio, 'hello');
   assert(!('email' in found) && !('_version' in found));
   assert.equal((await api(publicPath)).countryCode, 'US');
+  for (const clear of [null,'']) {
+    await put({avatarUrl:'https://example.invalid/a.png',countryCode:'CA'});
+    await put({avatarUrl:clear});
+    assert.equal((await api(publicPath)).countryCode,'CA');
+    await put({countryCode:clear});
+    for(const profile of [await api(publicPath),await api('profiles/me',b.token)]) {
+      assert.equal(profile.avatarUrl,undefined);
+      assert.equal(profile.countryCode,undefined);
+      assert.equal(profile.displayName,name);
+    }
+  }
+  console.log('PASS ISO country validation and clearing avatar and country independently');
   await put({ bio: 'updated' });
   assert.equal((await api(publicPath)).bio, 'updated');
   assert.equal((await api('profiles/me', b.token)).displayName, name);
@@ -668,6 +681,10 @@ async function omaha(config) {
       const rows = (await api('wallet/transactions', u.token)).transactions.filter(
         t => t.tableId === tableId
       );
+      const entry=rows.find(t=>t.type==='buy_in'),exit=rows.find(t=>t.type==='cash_out');
+      assert.deepEqual([entry.balance,entry.totalBalance,entry.frozenAmount],[9500,10000,500]);
+      assert.deepEqual([exit.balance,exit.totalBalance,exit.frozenAmount],[9500+expected,9500+expected,0]);
+      assert(rows.every(row=>row.tableName===config.name && row.description.includes(config.name)));
       assert.deepEqual(
         rows.map(t => t.amount).sort((a, b) => a - b),
         [-500, expected]
@@ -702,8 +719,8 @@ async function browserWallet() {
   await post(10.5, 400);
   const first = await post(50000, 200, key);
   assert.deepEqual(await post(50000, 200, key), first);
-  await post(1, 409, key);
-  assert.match(JSON.stringify(await post(1, 400)), /daily deposit/i);
+  assert.deepEqual(await post(1, 409, key),{code:'409',message:'Idempotency key already used'});
+  assert.deepEqual(await post(1,400),{code:'400',message:'Daily deposit limit exceeded'});
   assert.equal((await api('players/me', token)).chipCount, 60000);
   assert.equal(
     (await api('wallet/transactions', token)).transactions.filter(
@@ -743,7 +760,10 @@ async function multiTableEvents() {
   await api(queue+'/registrations',null,null,401);
   const waiting = await api(queue+'/registrations',d.token);
   assert.equal(waiting.waitlistPosition,2);
-  assert(!waiting.waitlist);
+  assert(!waiting.waitlist && !waiting.waitlistDetails);
+  const details=(await api(queue+'/registrations',a.token)).waitlistDetails;
+  assert.deepEqual(details.map(w=>w.id),[c.id,d.id]);
+  assert(details.every(w=>w.username));
   assert.deepEqual((await api(queue+'/registrations',a.token)).waitlist,[c.id,d.id]);
   await api(queue+'/remove',b.token,{playerId:a.id},403);
   await api(queue+'/remove',a.token,{playerId:b.id});
@@ -826,6 +846,11 @@ async function multiTableEvents() {
     }
     assert(sawFinalTable && finish && finish.finishes.length===4);
     assert.equal(finish.prizePool,404);
+    assert(finish.entrantDetails.every(p=>p.username));
+    assert(finish.finishes.every(f=>f.username && f.username===finish.entrantDetails.find(p=>p.id===f.playerId).username));
+    const ledger=(await api('wallet/transactions',a.token)).transactions.filter(t=>t.tableId===event.id);
+    assert.equal(ledger.length,2);
+    assert(ledger.every(t=>t.tournament && t.description.includes(event.name)));
     assert.deepEqual(finish.prizes,[263,141]);
     assert.equal(finish.finishes.reduce((sum,p)=>sum+p.prize,0),404);
     for (const u of field) {
@@ -843,6 +868,26 @@ async function multiTableEvents() {
   } finally {
     for (const u of connected) u.socket?.terminate();
   }
+}
+
+async function shortBlindHistory() {
+  const pair=await Promise.all([extraUser(),extraUser()]);
+  const {tableId}=await api('tables',pair[0].token,{
+    name:'Blind history',gameType:'texas_holdem',bettingStructure:'no_limit',
+    gameFormat:'cash',isPrivate:true,maxPlayers:2,minBuyIn:20,maxBuyIn:200,
+    smallBlind:25,bigBlind:50,
+  });
+  const route='tables/'+tableId;
+  for (const u of pair) await api(route+'/join',u.token,{buyIn:20});
+  const hand=(await api('players/me/hands',pair[1].token)).history[0];
+  assert.equal(hand.tableId,tableId);
+  assert.deepEqual([hand.smallBlind,hand.bigBlind],[25,50]);
+  assert.deepEqual(hand.blindPosts.map(p=>p.amount),[20,20]);
+  assert.equal(hand.pot,40);
+  for (const u of pair) {
+    if ((await api(route)).players.some(p=>p.id===u.id)) await api(route+'/leave',u.token,{});
+  }
+  console.log('PASS history records actual short blind payments at both seats');
 }
 
 async function phaseTwo() {
@@ -978,6 +1023,16 @@ async function main() {
   assert.equal(page.pagination.hasMore,true);
   assert.deepEqual(page.history[0].showdown,[]);
   const earlier = (await api('players/me/hands?limit=1&offset=1',a.token)).history[0];
+  assert.equal(earlier.tableName,table.config.name);
+  assert.deepEqual(earlier.players.map(p=>p.seat),[0,1]);
+  for(const u of [a,b])assert.equal(earlier.players.find(p=>p.id===u.id).username,u.username);
+  assert.deepEqual(earlier.blindPosts,[
+    {type:'small_blind',playerId:earlier.smallBlindId,amount:1},
+    {type:'big_blind',playerId:earlier.bigBlindId,amount:2}
+  ]);
+  await api('games/not-a-uuid/history',a.token,null,400);
+  await api('games/'+crypto.randomUUID()+'/history',a.token,null,404);
+  console.log('PASS participant usernames, seat order, actual blind posts and history response contract');
   assert.equal(earlier.actions.length,8);
   assert.equal(earlier.showdown.length,2);
   assert.equal(earlier.pot,4);
@@ -997,6 +1052,7 @@ async function main() {
   }
   console.log('PASS logout invalidates session and refresh');
   await phaseOne(table.config);
+  await shortBlindHistory();
   await phaseTwo();
   await multiTableEvents();
 }

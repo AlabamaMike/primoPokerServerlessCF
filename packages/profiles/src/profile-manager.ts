@@ -48,16 +48,22 @@ export const AchievementSchema = z.object({
   rarity: z.enum(['common', 'rare', 'epic', 'legendary'])
 });
 
+// Assigned ISO 3166-1 alpha-2 codes. A two-letter pattern also admits reserved codes.
+const countries = new Set(`AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW`.split(' '));
+const country = z.string().refine(code => countries.has(code), {
+  message: 'Country code must be a valid ISO 3166-1 alpha-2 code'
+});
+const avatar = z.string().url().regex(/^https?:\/\//i);
+const clear = z.union([z.null(),z.literal('')]).transform(() => null);
+
 export const CreateProfileDataSchema = z.object({
   playerId: z.string().uuid(),
   displayName: z.string().trim().min(3).max(20).regex(/^[a-zA-Z0-9_ -]+$/, {
     message: 'Display name can only contain letters, numbers, spaces, underscores, and hyphens'
   }),
   bio: z.string().max(500).optional(),
-  avatarUrl: z.string().url().regex(/^https?:\/\//i).optional(),
-  countryCode: z.string().length(2).regex(/^[A-Z]{2}$/, {
-    message: 'Country code must be a valid ISO 3166-1 alpha-2 code'
-  }).optional(),
+  avatarUrl: avatar.optional(),
+  countryCode: country.optional(),
   isPublic: z.boolean()
 });
 
@@ -66,10 +72,8 @@ export const UpdateProfileDataSchema = z.object({
     message: 'Display name can only contain letters, numbers, spaces, underscores, and hyphens'
   }).optional(),
   bio: z.string().max(500).optional(),
-  avatarUrl: z.string().url().regex(/^https?:\/\//i).optional(),
-  countryCode: z.string().length(2).regex(/^[A-Z]{2}$/, {
-    message: 'Country code must be a valid ISO 3166-1 alpha-2 code'
-  }).optional(),
+  avatarUrl: avatar.or(clear).optional(),
+  countryCode: country.or(clear).optional(),
   isPublic: z.boolean().optional()
 });
 
@@ -85,8 +89,8 @@ export interface CreateProfileData {
 export interface UpdateProfileData {
   displayName?: string;
   bio?: string;
-  avatarUrl?: string | undefined;
-  countryCode?: string | undefined;
+  avatarUrl?: string | null | undefined;
+  countryCode?: string | null | undefined;
   isPublic?: boolean;
 }
 
@@ -170,11 +174,13 @@ export class ProfileManager {
     const validatedData = UpdateProfileDataSchema.parse(data);
     const { displayName, bio, avatarUrl, countryCode, isPublic } = validatedData;
     
+    if (avatarUrl === null) delete profile.avatarUrl;
+    if (countryCode === null) delete profile.countryCode;
     Object.assign(profile, {
       ...(displayName !== undefined && { displayName }),
       ...(bio !== undefined && { bio }),
-      ...(avatarUrl !== undefined && { avatarUrl }),
-      ...(countryCode !== undefined && { countryCode }),
+      ...(avatarUrl != null && { avatarUrl }),
+      ...(countryCode != null && { countryCode }),
       ...(isPublic !== undefined && { isPublic }),
       updatedAt: new Date()
     });

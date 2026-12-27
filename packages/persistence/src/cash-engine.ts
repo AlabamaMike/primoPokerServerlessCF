@@ -14,6 +14,8 @@ export type CashGame = GameState & {
   winners?: { playerId: string; amount: number }[]
   deadline?: number
   legacyPot?: number
+  seats?: { id: string; username: string; seat: number }[]
+  blindPosts?: { playerId: string; type: 'small_blind' | 'big_blind'; amount: number }[]
   announced?: boolean
   flopPlayers?: number
 }
@@ -227,6 +229,8 @@ export function startHand(t: Table) {
     gameId: crypto.randomUUID(),
     tableId: t.tableId,
     handNumber: ++t.handNumber,
+    // Keep the dealt order even if a folded player leaves before settlement.
+    seats: players.map(p => ({id:p.id, username:p.username, seat:p.position!.seat})),
     dealerId: dealer.id,
     smallBlindId: sb.id,
     bigBlindId: bb.id,
@@ -245,6 +249,10 @@ export function startHand(t: Table) {
   t.game = game
   commit(game, sb, Math.min(sb.chips, t.config.smallBlind))
   commit(game, bb, Math.min(bb.chips, t.config.bigBlind))
+  game.blindPosts = [
+    {playerId:sb.id, type:'small_blind', amount:sb.currentBet},
+    {playerId:bb.id, type:'big_blind', amount:bb.currentBet},
+  ]
   advance(t, bb.position!.seat)
   return true
 }

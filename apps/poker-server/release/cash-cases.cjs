@@ -457,4 +457,182 @@ module.exports = function register(test, engine) {
       assert.equal(funds.frozenAmount,0);
     }
   });
+
+  function eventFixture(maxPlayers = 4) {
+    const { GameTableDurableObject, WalletManagerDurableObject } = engine.exports;
+    const seats = memoryObject(), wallets = memoryObject(), results = [];
+    const env = {WALLET_HMAC_SECRET:crypto.randomUUID()};
+    const wallet = () => new WalletManagerDurableObject(wallets,env);
+    const fixture = {seats, results, lost: false};
+    env.LOBBY_COORDINATOR = {idFromName:n=>n, get:()=>({fetch:async (_,init)=>{
+      results.push(...JSON.parse(init.body).results);
+      return Response.json({});
+    }})};
+    env.WALLET_DO = {idFromName:n=>n,get:()=>({fetch:async req=>{
+      const op = await req.clone().json(), response = await wallet().fetch(req);
+      if (fixture.lost && op.kind === 'settle' && op.amount > 0) {
+        fixture.lost = false;
+        throw Error('lost payout receipt');
+      }
+      return response;
+    }})};
+    const ids = Array.from({length:maxPlayers+3},()=>crypto.randomUUID());
+    const config = {id:crypto.randomUUID(),name:'MTT',gameType:'texas_holdem',gameFormat:'tournament',
+      bettingStructure:'no_limit',minBuyIn:101,maxBuyIn:101,smallBlind:1,bigBlind:2,ante:0,maxPlayers};
+    const table = () => new GameTableDurableObject(seats,env);
+    const call = (id,path,data={}) => table().fetch(new Request('https://internal/'+path,{
+      method:'POST',headers:{'X-Player-ID':id,'X-Creator-ID':id,'X-Username':'tester'},body:JSON.stringify(data)
+    }));
+    return Object.assign(fixture,{ids,call,table,
+      create: settings=>call(ids[0],'create-tournament',{config,handsPerLevel:1,settings}),
+      read: ()=>seats.storage.get('tableState'),
+      save: state=>seats.storage.put('tableState',state),
+      balance: async id=>(await (await wallet().fetch(new Request('https://wallet/wallet?playerId='+id))).json()).data,
+    });
+  }
+
+  test('event schedule, host controls, FIFO promotion, cancellation and short field refunds', async () => {
+    const {ids,call,create,read,save,table,balance} = eventFixture(3);
+    const [a,b,c,d,e] = ids;
+    const op = (id,action,data)=>call(id,'tournament/'+action,data);
+    const startsAt = Date.now()+60000;
+    for (const invalid of [{minPlayers:4},{prizePercentages:[35,65]},{prizePercentages:[90]},
+      {prizePercentages:[80,15,5]},{startsAt:0},{startsAt:startsAt+30*86400000}])
+      assert.equal((await create(invalid)).status,400);
+    assert((await create({startsAt,minPlayers:3})).ok);
+    assert.equal(await table().durableObjectState.storage.get('alarm'),startsAt);
+    assert.equal((await op(b,'pause')).status,403);
+    assert((await op(a,'pause')).ok);
+    assert.equal((await op(b,'register')).status,409);
+    assert((await op(a,'resume')).ok);
+    for (const id of [a,b,c]) assert((await op(id,'register')).ok);
+    assert.equal((await op(a,'start')).status,409);
+    assert.equal((await op(a,'waitlist')).status,409);
+    for (const id of [d,e]) assert((await op(id,'waitlist')).ok);
+    assert.equal((await balance(d)).frozenAmount,0);
+    assert.equal((await (await op(e,'registrations')).json()).waitlistPosition,2);
+    assert.equal((await op(b,'remove',{playerId:c})).status,403);
+    assert((await op(a,'remove',{playerId:c})).ok);
+    assert.equal((await balance(c)).frozenAmount,0);
+    assert.equal((await balance(d)).frozenAmount,101);
+    assert((await op(e,'unregister')).ok);
+    assert((await op(a,'unregister')).ok);
+    const state = await read();
+    state.tournament.expiresAt = Date.now()-1;
+    await save(state);
+    await table().alarm();
+    assert.equal((await read()).tournament.status,'cancelled');
+    for (const id of [b,d]) assert.equal((await balance(id)).frozenAmount,0);
+  });
+
+  test('parallel deals, shared bubble, lost lower prize receipt and final table conserve the full pool', async () => {
+    const f = eventFixture();
+    const {ids,call,create,read,save,table,balance,results} = f;
+    const field = ids.slice(0,4);
+    assert((await create({seatsPerTable:3, minPlayers:3,prizePercentages:[55,30,15]})).ok);
+    for (const id of field) assert((await call(id,'tournament/register')).ok);
+    assert.equal((await call(ids[0],'state?table=3')).status,404);
+    const second = await (await call(ids[0],'state?table=2')).json();
+    assert.equal(second.tableNumber,2);
+    assert.equal(second.players.length,2);
+    assert.equal(JSON.stringify(second).includes('holeCards'),false);
+    const play = async (index, lose=false)=>{
+      const state = await read(), board = state.tournament.boards[index];
+      const [a,b] = board.ids;
+      new Map(state.players).get(a).holeCards = cards('As Ah');
+      new Map(state.players).get(b).holeCards = cards('Ks Kh');
+      board.deck = cards('2h 3d 6s 4d 7h 9c Js 5h').reverse();
+      await save(state);
+      const first = board.game.activePlayerId;
+      assert((await call(first,'action',{action:'all_in'})).ok);
+      f.lost = lose;
+      const response = call(first===a ? b : a,'action',{action:'call'});
+      if (lose) await assert.rejects(response,/lost payout receipt/);
+      else assert((await response).ok);
+    };
+    await play(1);
+    assert.equal((await read()).players.length,4);
+    assert.equal((await read()).nextHand,undefined);
+    await play(0,true);
+    await table().alarm();
+    const between = await read();
+    assert.equal(between.players.length,2);
+    assert.equal(between.tournament.finishes.length,2);
+    assert.equal(between.tournament.finishes.reduce((sum,f)=>sum+f.prize,0),60);
+    between.nextHand = Date.now()-1;
+    await save(between);
+    await table().alarm();
+    const final = await read();
+    assert.equal(final.tournament.boards.length,1);
+    assert.equal(final.config.bigBlind,4);
+    await play(0);
+    await table().alarm();
+    const event = await (await call(ids[0],'tournament')).json();
+    assert.equal(event.status,'completed');
+    assert.deepEqual(Array.from(event.finishes,x=>x.place),[1,2,3,3]);
+    assert.deepEqual(Array.from(event.finishes,x=>x.prize),[223,121,30,30]);
+    assert.deepEqual(results.map(r=>r.hand),[1,2,3]);
+    assert.deepEqual(results.map(r=>r.detail.tableNumber),[2,1,1]);
+    for (const {playerId,prize} of event.finishes) {
+      const funds = await balance(playerId);
+      assert.equal(funds.frozenAmount,0);
+      assert.equal(funds.availableBalance,9899+prize);
+    }
+  });
+
+  test('four tables start from a durable schedule and expire independent turn clocks', async () => {
+    const {ids,call,create,read,save,table} = eventFixture(36);
+    assert((await create({startsAt:Date.now()+60000})).ok);
+    for (const id of ids.slice(0,36)) assert((await call(id,'tournament/register')).ok);
+    let state = await read();
+    assert.equal(state.tournament.status,'registering');
+    state.tournament.expiresAt = Date.now()-1;
+    await save(state);
+    await table().alarm();
+    state = await read();
+    assert.equal(state.tournament.boards.length,4);
+    for (const board of state.tournament.boards) {
+      assert.equal(board.ids.length,9);
+      board.game.deadline = Date.now()-1;
+    }
+    await save(state);
+    await table().alarm();
+    for (const b of (await read()).tournament.boards) assert.equal(b.actions[0].automatic,true);
+  });
+
+  test('host starts a partial field and an uneven elimination moves one surviving seat with its hold', async () => {
+    const {ids,call,create,read,save,table} = eventFixture(7);
+    const [a,b] = ids;
+    assert((await create({seatsPerTable:3,minPlayers:4})).ok);
+    assert.equal((await call(a,'tournament/start')).status,409);
+    for (const id of ids.slice(0,6)) assert((await call(id,'tournament/register')).ok);
+    assert.equal((await call(b,'tournament/start')).status,403);
+    assert((await call(a,'tournament/start')).ok);
+    let state = await read();
+    const before = new Map(state.players);
+    const [first,second] = state.tournament.boards;
+    const [winner,loser] = first.ids;
+    before.get(winner).holeCards = cards('As Ah');
+    before.get(loser).holeCards = cards('Ks Kh');
+    first.deck = cards('2h 3d 6s 4d 7h 9c Js 5h').reverse();
+    await save(state);
+    for (const [index,actions] of [[0,['all_in','call','fold']],[1,['fold','fold']]]) {
+      for (const action of actions) {
+        const actor = (await read()).tournament.boards[index].game.activePlayerId;
+        assert((await call(actor,'action',{action})).ok);
+      }
+    }
+    state = await read();
+    assert.equal(state.players.length,5);
+    state.nextHand = Date.now()-1;
+    await save(state);
+    await table().alarm();
+    const next = await read();
+    const [left,right] = next.tournament.boards;
+    assert.equal(left.ids.length,3);
+    assert.equal(right.ids.length,2);
+    assert.equal(left.ids.filter(id=>second.ids.includes(id)).length,1);
+    assert.equal(new Set([...left.ids,...right.ids]).size,5);
+    for (const [id,player] of next.players) assert.equal(player.holdId,before.get(id).holdId);
+  });
 };

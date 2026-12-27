@@ -37,6 +37,8 @@ interface Query {
 
 export type Result = {
   detail?: {
+    tableNumber?: number
+    round?: number
     gameId: string
     gameType: string
     format: 'cash' | 'tournament'

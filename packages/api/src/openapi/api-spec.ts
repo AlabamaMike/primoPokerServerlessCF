@@ -286,7 +286,9 @@ export function generateOpenAPISpec(): string {
         in: 'path',
         schema: z.string(),
         description: 'Table ID'
-      }
+      },
+      { name: 'table', in: 'query', schema: z.number().int().min(1).max(4).optional(),
+        description: 'Tournament table number, starting at one' }
     ],
     responses: {
       '200': {
@@ -673,13 +675,16 @@ export function generateOpenAPISpec(): string {
   });
   const paging = [query('limit', z.number().int().min(1).max(50)), query('offset', z.number().int().min(0))];
   generator.addEndpoint('/api/tournaments','get',{
-    operationId:'listTournaments',summary:'List public sit-and-go tournaments',security:false,
+    operationId:'listTournaments',summary:'List public scheduled and on-demand tournaments',security:false,
     parameters:[...paging, query('status')],responses:{200:{description:'Tournament list and pagination'}}
   });
   generator.addEndpoint('/api/tournaments','post',{
-    operationId:'createTournament',summary:'Create a single-table winner-take-all event',
+    operationId:'createTournament',summary:'Create an on-demand or scheduled event with up to four tables',
     requestBody:{schema:z.object({name:z.string().min(1).max(50),buyIn:z.number().int().min(10).max(50000),
-      maxPlayers:z.number().int().min(2).max(9).optional(),handsPerLevel:z.number().int().min(1).max(100).optional(),
+      maxPlayers:z.number().int().min(2).max(36).optional(),seatsPerTable:z.number().int().min(3).max(9).optional(),
+      minPlayers:z.number().int().min(2).max(36).optional(),startsAt:z.string().datetime({offset:true}).optional(),
+      prizePercentages:z.array(z.number().int().min(1).max(100)).min(1).max(36).optional(),
+      handsPerLevel:z.number().int().min(1).max(100).optional(),
       gameType:z.enum(['texas_holdem','omaha']).optional(),bettingStructure:z.enum(['no_limit','pot_limit']).optional(),
       bigBlind:z.number().int().min(2).optional(),timeBank:z.number().int().min(5).max(120).optional()})},
     responses:{200:{description:'Registering tournament with tableId'},400:{description:'Invalid settings'}}
@@ -688,9 +693,14 @@ export function generateOpenAPISpec(): string {
     operationId:'getTournament',summary:'Read tournament status, seats, blinds and winner',security:false,
     parameters:[param('id')],responses:{200:{description:'Current tournament'}}
   });
-  for (const operation of ['register','unregister','cancel']) {
+  generator.addEndpoint('/api/tournaments/{id}/registrations','get',{
+    operationId:'getRegistrations',summary:'View entries and your position on the waitlist',
+    parameters:[param('id')],responses:{200:{description:'Tournament, registration and queue status'}}
+  });
+  for (const operation of ['register','unregister','cancel','waitlist','pause','resume','remove','start']) {
     generator.addEndpoint('/api/tournaments/{id}/'+operation,'post',{
-      operationId:operation+'Tournament',summary:operation+' before the final seat is filled',parameters:[param('id')],
+      operationId:operation+'Tournament',summary:operation+' during registration',parameters:[param('id')],
+      ...(operation === 'remove' ? {requestBody:{schema:z.object({playerId:z.string().uuid()})}} : {}),
       responses:{200:{description:'Updated tournament'},403:{description:'Creator required'},409:{description:'Registration conflict'}}
     });
   }

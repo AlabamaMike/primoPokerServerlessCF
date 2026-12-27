@@ -31,7 +31,7 @@ export function publishEvent(sql: SqlStorage, event: EventInfo) {
   if (!changed.length || event.status !== 'completed' || !event.finishedAt) return
   for (const id of event.entrants) {
     sql.exec('INSERT OR IGNORE INTO finishes VALUES (?,?,?,?)',
-      event.id, id, Math.floor(event.finishedAt / day), id === event.winnerId ? event.prizePool : 0)
+      event.id, id, Math.floor(event.finishedAt / day), event.finishes?.find(f => f.playerId === id)?.prize ?? (id === event.winnerId ? event.prizePool : 0))
   }
 }
 
@@ -75,8 +75,8 @@ export function readScores(sql: SqlStorage, start: number, end: number, player: 
         round(100.0*sum(raises)/sum(hands),2) pfr,sum(showdowns) showdowns,sum(showdownWins) showdownWins
       FROM breakdown WHERE day BETWEEN ? AND ? AND (?='all' OR format=?) GROUP BY player
     ), tournaments AS (
-      SELECT player,count(*) tournamentsPlayed,sum(prize>0) tournamentsWon,sum(prize) tournamentPrizes
-      FROM finishes WHERE day BETWEEN ? AND ? AND ? != 'cash' GROUP BY player
+      SELECT player,count(*) tournamentsPlayed,sum(player=json_extract(events.data,'$.winnerId')) tournamentsWon,sum(prize) tournamentPrizes
+      FROM finishes JOIN events ON events.id=finishes.event WHERE day BETWEEN ? AND ? AND ? != 'cash' GROUP BY player
     )
     SELECT player playerId,handsPlayed,handsWon,winnings,winRate,roi,lastActiveAt,
       coalesce(trackedHands,0) trackedHands,coalesce(vpip,0) vpip,coalesce(pfr,0) pfr,
@@ -95,11 +95,11 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
       (SELECT count(DISTINCT player) FROM online) onlinePlayers,
       (SELECT count(*) FROM events WHERE status='running') runningTournaments,
       (SELECT count(*) FROM events WHERE status='registering') registeringTournaments,
-      (SELECT count(*) FROM events WHERE (status='registering' AND created<?)
+      (SELECT count(*) FROM events WHERE (status='registering' AND coalesce(json_extract(data,'$.registrationClosesAt'),created+1800000)<?)
         OR (status IN ('running','settling') AND updated<?)) staleTournaments,
       (SELECT count(*) FROM hands WHERE played>=?) handsLastHour,
       (SELECT max(played) FROM hands) lastHandAt`,
-      now-day,now-35*60000,now-10*60000,now-3600000).toArray()[0]!
+      now-day,now-5*60000,now-10*60000,now-3600000).toArray()[0]!
     return Response.json({ ...counts, checkedAt: now, status: counts.staleTournaments ? 'degraded' : 'healthy' })
   }
   const { player, game, limit, offset, status } = await req.json<{

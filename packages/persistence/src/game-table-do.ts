@@ -1,4 +1,4 @@
-import { prepareTournamentHand, settleTournament, tournamentView, type SitAndGo } from './sit-and-go'
+import { boardState, saveBoard, startTournament, validSettings, type EventSettings, prepareTournamentHand, settleTournament, tournamentView, type SitAndGo } from './sit-and-go'
 import {
   PlayerStatus,
   GamePhase,
@@ -110,7 +110,7 @@ export class GameTableDurableObject {
     if (!ns) return
     const online = [...new Set(this.sockets().map(s => s.info.playerId))].sort()
     const event = t.tournament ? tournamentView(t) : undefined
-    const key = online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated, t.game?.deadline]) : '')
+    const key = online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated, event.paused, event.waitlisted, event.tables, t.game?.deadline, t.tournament?.boards?.map(b => b.game?.deadline)]) : '')
     if (!t.results?.length && key === this.lastOnline && !t.retryActivity) return
     try {
       const response = await ns.get(ns.idFromName('main-lobby')).fetch('http://internal/activity', {
@@ -206,8 +206,9 @@ export class GameTableDurableObject {
     }
     // Recover if eviction followed the final action or the last entry hold,
     // before changed() scheduled the next deal or recorded the result.
-    if ((t.game?.phase === GamePhase.FINISHED && t.game.winners && !t.game.announced) ||
-        (t.tournament?.status === 'registering' && t.players.size === t.config.maxPlayers) ||
+    if (this.needsRoundRecovery() ||
+        (t.game?.phase === GamePhase.FINISHED && t.game.winners && !t.game.announced) ||
+        (t.tournament?.status === 'registering' && !t.tournament.startsAt && !t.tournament.paused && t.players.size === t.config.maxPlayers) ||
         t.tournament?.status === 'settling' ||
         (t.tournament?.status === 'cancelled' && !t.tournament.finishedAt))
       await this.changed()
@@ -229,6 +230,12 @@ export class GameTableDurableObject {
     return true
   }
 
+  private needsRoundRecovery() {
+    const e = this.state.tournament, boards = e?.boards
+    return !!boards?.length && !e?.roundSettled &&
+      (boards.some(b => b.game?.winners && !b.game.announced) || boards.every(b => b.game?.announced))
+  }
+
   private async save() {
     const t = this.state
     t.lastActivity = Date.now()
@@ -238,12 +245,15 @@ export class GameTableDurableObject {
       t.tournament?.status === 'registering' ? t.tournament.expiresAt : undefined,
       t.retryActivity,
       t.game?.deadline,
+      ...(t.tournament?.boards ?? []).map(b => b.game?.deadline),
+      this.needsRoundRecovery() ? Date.now()+5000 : undefined,
+      this.canPromote() ? Date.now()+5000 : undefined,
       ...ordered(t).flatMap(p => [p.disconnectAt, p.idleUntil]),
       ...Array.from(t.seatReservations.values(), r => r.expiresAt),
     ].filter((n): n is number => n !== undefined)
     if (t.tournament && (t.tournament.status === 'settling' ||
         (t.tournament.status === 'cancelled' && t.players.size) ||
-        (t.tournament.status === 'registering' && t.players.size === t.config.maxPlayers))) {
+        (t.tournament.status === 'registering' && !t.tournament.startsAt && !t.tournament.paused && t.players.size === t.config.maxPlayers))) {
       deadlines.push(Date.now() + 5000)
     }
     if (t.pending || ordered(t).some(p => p.leaving && (!running(t) || p.chips > 0))) {
@@ -286,6 +296,7 @@ export class GameTableDurableObject {
     delete t.pending
     if (seat) {
       t.players.set(seat.id, seat)
+      if (t.tournament?.waitlist) t.tournament.waitlist = t.tournament.waitlist.filter(w => w.id !== seat.id)
       t.spectators.delete(seat.id)
       t.seatReservations.delete(seat.position!.seat)
     } else {
@@ -295,8 +306,9 @@ export class GameTableDurableObject {
     return undefined
   }
 
-  private async release(p: GameTablePlayer) {
+  private async release(p: GameTablePlayer, amount = p.chips) {
     const t = this.state
+    const tableNumber = this.assigned(p.id)?.number
     if (!p.leaving && this.sockets().some(s => s.info.playerId === p.id)) {
       t.spectators.set(p.id, {id:p.id, username:p.username, joinedAt:Date.now()})
     }
@@ -305,7 +317,7 @@ export class GameTableDurableObject {
         kind: 'settle',
         playerId: p.id,
         holdId: p.holdId,
-        amount: p.chips,
+        amount,
         tableId: t.tableId,
       }
       await this.save()
@@ -315,7 +327,7 @@ export class GameTableDurableObject {
       t.game = null
       delete t.nextHand
     }
-    this.broadcast('seat_availability_update', {
+    if (!t.tournament) this.broadcast('seat_availability_update', {
       seatIndex: p.position!.seat,
       available: true,
       reserved: false,
@@ -323,7 +335,8 @@ export class GameTableDurableObject {
     this.broadcast('player_stood_up', {
       playerId: p.id,
       seatIndex: p.position!.seat,
-      chipCount: p.chips,
+      chipCount: amount,
+      ...(tableNumber ? { tableNumber } : {}),
     })
   }
 
@@ -339,6 +352,27 @@ export class GameTableDurableObject {
     }
   }
 
+  private canPromote() {
+    const t = this.state, e = t.tournament
+    return e?.status === 'registering' && !e.paused && e.waitlist?.length &&
+      t.players.size < t.config.maxPlayers && Date.now() < e.expiresAt
+  }
+
+  // A queue entry is explicit consent to reserve on promotion. A rejected
+  // reservation advances the queue. An uncertain one stays in the journal.
+  private async promote() {
+    const t = this.state
+    while (this.canPromote()) {
+      const queue = t.tournament!.waitlist!
+      const first = queue[0]!
+      const result = await this.join(first.id, first.username, t.config.minBuyIn, undefined, undefined, true)
+      if (!result.ok) {
+        queue.shift()
+        await this.changed()
+      }
+    }
+  }
+
   private async join(
     id: string,
     username: string,
@@ -350,7 +384,7 @@ export class GameTableDurableObject {
     const t = this.state,
       c = t.config
     if (registering !== !!t.tournament) return failure('Use tournament registration for tournament seats', 409)
-    if (t.tournament && t.tournament.status !== 'registering') return failure('Registration closed', 409)
+    if (t.tournament && (t.tournament.status !== 'registering' || t.tournament.paused || Date.now() >= t.tournament.expiresAt)) return failure('Registration closed', 409)
     if (c.password && password !== c.password) return failure('Invalid table password', 403)
     if (t.players.has(id)) return failure('Already seated', 409)
     if (
@@ -369,8 +403,8 @@ export class GameTableDurableObject {
       return failure('Invalid buy-in')
     const seat = this.seats().find(
       s =>
-        (index === undefined || index === s.seatIndex) &&
-        (s.available || t.seatReservations.get(s.seatIndex)?.playerId === id)
+        !s.playerId && (index === undefined || index === s.seatIndex) &&
+        (s.available || registering || t.seatReservations.get(s.seatIndex)?.playerId === id)
     )
     if (!seat || seat.playerId) return failure('Seat unavailable', 409)
     const position = {
@@ -410,7 +444,7 @@ export class GameTableDurableObject {
     await this.save()
     const error = await this.completeFunds()
     if (error) return error
-    this.broadcast('seat_availability_update', {
+    if (!t.tournament) this.broadcast('seat_availability_update', {
       seatIndex: position.seat,
       available: false,
       reserved: false,
@@ -445,6 +479,7 @@ export class GameTableDurableObject {
     if (stand && p.socketId) t.spectators.set(id, { id, username: p.username, joinedAt: Date.now() })
     if (!pending && running(t)) await this.release(p)
     await this.changed()
+    await this.promote()
     return Response.json({
       success: true,
       pending,
@@ -460,7 +495,8 @@ export class GameTableDurableObject {
     ws?: WebSocket,
     automatic = false
   ) {
-    const t = this.state
+    const b = this.assigned(id)
+    const t = boardState(this.state, b)
     // Some older clients send a stack-sized raise when short of the call.
     // Treat it as a call only if it really commits the entire remaining stack.
     const seat = t.players.get(id)
@@ -473,6 +509,7 @@ export class GameTableDurableObject {
       action = 'call'
     const error = act(t, id, action, amount, automatic)
     if (error) return failure(error)
+    if (b) saveBoard(b, t)
     const p = t.players.get(id)!
     if (!t.tournament && !automatic && !p.socketId && !p.disconnectAt) p.idleUntil = Date.now() + idle
     await this.save()
@@ -484,31 +521,13 @@ export class GameTableDurableObject {
       action,
       amount,
       timestamp: Date.now(),
-    })
+    }, b?.number)
     await this.changed()
     return Response.json({ success: true, action, amount })
   }
 
-  // A single durable alarm drives the hand clock, reconnect grace and wallet retries.
-  private async changed() {
-    const t = this.state
-    // Legacy play-only chips never had a wallet hold. Retire those seats
-    // between hands so an old room can accept funded seats after a deploy.
-    if (!running(t)) await this.retireLegacySeats()
-    // The table snapshot has a size limit. If the directory is unavailable,
-    // finish the current hand but bound the number of undelivered histories.
-    if (!running(t) && !t.nextHand && t.retryActivity && (t.results?.length ?? 0) >= 3) {
-      await this.publishActivity()
-      if (t.retryActivity) t.nextHand = Date.now() + 15000
-    }
-    const canDeal = !t.tournament || prepareTournamentHand(t)
-    const started = canDeal && !t.nextHand && startHand(t)
-    await this.save()
-    if (started) {
-      this.broadcast('game_started', { ...t.game, players: this.players() })
-      for (const { ws, info } of this.sockets()) this.privateCards(ws, info.playerId)
-    }
-    const g = t.game
+  private announce(board: GameTableState, tableNumber?: number) {
+    const t = this.state, g = board.game
     if (g?.phase === GamePhase.FINISHED && g.winners && !g.announced) {
       g.announced = true
       const time = Date.now()
@@ -519,14 +538,15 @@ export class GameTableDurableObject {
       totals.recent = [...totals.recent.filter(at => time - at < 3600000), time]
       const results = (t.results ??= [])
       results.push({
-        hand: t.handNumber,
+        hand: tableNumber ? (t.tournament!.recorded = (t.tournament!.recorded ?? 0) + 1) : t.handNumber,
         detail: {
+          ...(tableNumber ? { tableNumber, round: t.handNumber } : {}),
           gameId: g.gameId, gameType: t.config.gameType,
           format: t.tournament ? 'tournament' : 'cash',
           dealerId: g.dealerId, smallBlindId: g.smallBlindId, bigBlindId: g.bigBlindId,
           smallBlind: t.config.smallBlind,
-          actions: t.actions ?? [], truncated: !!t.actionsTruncated,
-          communityCards: g.communityCards, showdown: showdownCards(t),
+          actions: board.actions ?? [], truncated: !!board.actionsTruncated,
+          communityCards: g.communityCards, showdown: showdownCards(board),
           pots: g.pots, refunds: g.refunds ?? [], winners: g.winners,
         },
         time,
@@ -548,16 +568,61 @@ export class GameTableDurableObject {
         gameId: g.gameId,
         winners: g.winners,
         refunds: g.refunds ?? [],
-        showdown: showdownCards(t),
+        showdown: showdownCards(board),
         pots: g.pots,
         communityCards: g.communityCards,
-      })
+      }, tableNumber)
     }
+  }
+
+  private async tournamentRound(started: boolean) {
+    const t = this.state, e = t.tournament!, boards = e.boards!
+    await this.save()
+    for (const b of boards) {
+      const board = boardState(t, b)
+      if (started) this.broadcast('game_started', { ...b.game, players: this.players(board) }, b.number)
+      this.announce(board, b.number)
+    }
+    if (started) for (const {ws, info} of this.sockets()) this.privateCards(ws, info.playerId)
+    if (!e.roundSettled && boards.every(b => b.game?.announced)) {
+      await settleTournament(t, (p, amount) => this.release(p, amount))
+      e.roundSettled = true
+      if (e.finishedAt) this.broadcast('tournament_complete', tournamentView(t))
+      else t.nextHand = Date.now() + 3500
+    }
+    await this.save()
+    await this.publishActivity()
+    for (const {ws, info} of this.sockets()) this.send(ws, 'table_state_update', this.view(info.playerId))
+  }
+
+  // A single durable alarm drives the hand clock, reconnect grace and wallet retries.
+  private async changed() {
+    const t = this.state
+    // Legacy play-only chips never had a wallet hold. Retire those seats
+    // between hands so an old room can accept funded seats after a deploy.
+    if (!running(t)) await this.retireLegacySeats()
+    // The table snapshot has a size limit. If the directory is unavailable,
+    // finish the current hand but bound the number of undelivered histories.
+    if (!running(t) && !t.nextHand && t.retryActivity &&
+        (t.results?.length ?? 0) >= (t.tournament?.boards ? 1 : 3) &&
+        (!t.tournament?.boards || t.tournament.roundSettled)) {
+      await this.publishActivity()
+      if (t.retryActivity) t.nextHand = Date.now() + 15000
+    }
+    const canDeal = !t.tournament || prepareTournamentHand(t)
+    if (t.tournament?.boards) return this.tournamentRound(canDeal)
+    const started = canDeal && !t.nextHand && startHand(t)
+    await this.save()
+    if (started) {
+      this.broadcast('game_started', { ...t.game, players: this.players() })
+      for (const { ws, info } of this.sockets()) this.privateCards(ws, info.playerId)
+    }
+    this.announce(t)
     if (!running(t)) {
       await this.flushExits()
       if (t.tournament) {
         const wasFinished = !!t.tournament.finishedAt
-        await settleTournament(t, p => this.release(p))
+        await settleTournament(t, (p, amount) => this.release(p, amount))
         if (!wasFinished && t.tournament.finishedAt)
           this.broadcast('tournament_complete', tournamentView(t))
       } else {
@@ -575,8 +640,16 @@ export class GameTableDurableObject {
       now = Date.now()
     let dirty = false
     if (t.tournament?.status === 'registering' && now >= t.tournament.expiresAt) {
-      t.tournament.status = 'cancelled'
+      if (t.tournament.startsAt && t.players.size >= (t.tournament.minPlayers ?? 2)) startTournament(t)
+      else t.tournament.status = 'cancelled'
       await this.changed()
+    } else await this.promote()
+    for (const board of t.tournament?.boards ?? []) {
+      const game = board.game
+      if (game?.deadline && game.deadline <= now && game.activePlayerId) {
+        const p = t.players.get(game.activePlayerId)!
+        await this.action(p.id, p.currentBet === game.currentBet ? 'check' : 'fold', undefined, undefined, true)
+      }
     }
     for (const [index, r] of t.seatReservations)
       if (r.expiresAt <= now) {
@@ -687,11 +760,13 @@ export class GameTableDurableObject {
       const exists = await this.load()
       if (path === '/create' || path === '/create-tournament') {
         if (exists) return failure('Table already created', 409)
-        const { config, handsPerLevel } = await request.json<{ config: TableConfig; handsPerLevel?: number }>()
+        const { config, handsPerLevel, settings = {} } = await request.json<{
+          config: TableConfig; handsPerLevel?: number; settings?: EventSettings
+        }>()
         const event = path === '/create-tournament'
         const creatorId = request.headers.get('X-Creator-ID')
         if (event && (!creatorId || config.gameFormat !== 'tournament' ||
-            config.maxPlayers < 2 || config.maxPlayers > 9 ||
+            !validSettings(config.maxPlayers, settings) ||
             !Number.isSafeInteger(handsPerLevel) || !handsPerLevel || handsPerLevel < 1 || handsPerLevel > 100 ||
             config.minBuyIn !== config.maxBuyIn || config.minBuyIn < config.bigBlind ||
             config.bigBlind < 2 || config.minBuyIn > 50000))
@@ -733,7 +808,7 @@ export class GameTableDurableObject {
         if (event) {
           this.state.tournament = {
             creatorId: creatorId!, handsPerLevel: handsPerLevel!, initialBlind: config.bigBlind,
-            expiresAt: Date.now() + 1800000, status: 'registering', field: [], eliminated: [],
+            ...settings, expiresAt: settings.startsAt ?? Date.now() + 1800000, status: 'registering', field: [], eliminated: [],
           }
         }
         await this.changed()
@@ -755,26 +830,61 @@ export class GameTableDurableObject {
         const t = this.state
         const event = t.tournament
         if (!event) return failure('Tournament not found', 404)
-        if (path !== '/tournament') {
-          if (!id || !username) return failure('Missing identity', 401)
-          if (event.status !== 'registering') return failure('Registration closed', 409)
-          if (path === '/tournament/cancel') {
-            if (event.creatorId !== id) return failure('Only the creator can cancel', 403)
-            event.status = 'cancelled'
+        if (path === '/tournament') return Response.json(tournamentView(t))
+        if (!id || !username) return failure('Missing identity', 401)
+        const queue = event.waitlist ??= []
+        if (path === '/tournament/registrations') {
+          return Response.json({
+            ...tournamentView(t), registeredMe: t.players.has(id),
+            waitlistPosition: queue.findIndex(w => w.id === id) + 1,
+            ...(event.creatorId === id ? { waitlist: queue.map(w => w.id) } : {}),
+          })
+        }
+        if (event.status !== 'registering') return failure('Registration closed', 409)
+        if (path === '/tournament/register') {
+          const result = await this.join(id, username, t.config.minBuyIn, undefined, undefined, true)
+          if (!result.ok) return result
+        } else if (path === '/tournament/waitlist') {
+          if (!event.startsAt || event.paused || t.players.size < t.config.maxPlayers ||
+              t.players.has(id) || queue.some(w => w.id === id) || queue.length >= t.config.maxPlayers)
+            return failure('Waitlist unavailable', 409)
+          queue.push({id, username})
+          await this.changed()
+        } else if (path === '/tournament/unregister' || path === '/tournament/remove') {
+          let target = id
+          if (path === '/tournament/remove') {
+            if (event.creatorId !== id) return failure('Only the creator can remove registrations', 403)
+            target = (await request.json<{playerId: string}>()).playerId
+          }
+          const index = queue.findIndex(w => w.id === target)
+          if (index >= 0) {
+            queue.splice(index, 1)
             await this.changed()
           } else {
-            const response = path === '/tournament/register'
-              ? await this.join(id, username, t.config.minBuyIn, undefined, undefined, true)
-              : path === '/tournament/unregister' ? await this.leave(id) : failure('Unknown operation', 404)
-            if (!response.ok) return response
+            const result = await this.leave(target)
+            if (!result.ok) return result
           }
+        } else {
+          if (event.creatorId !== id) return failure('Only the creator can manage registration', 403)
+          if (path === '/tournament/cancel') event.status = 'cancelled'
+          else if (path === '/tournament/pause') event.paused = true
+          else if (path === '/tournament/resume') event.paused = false
+          else if (path === '/tournament/start') {
+            if (event.startsAt || t.players.size < (event.minPlayers ?? 2)) return failure('Cannot start yet', 409)
+            startTournament(t)
+          } else return failure('Unknown operation', 404)
+          await this.changed()
+          await this.promote()
         }
         return Response.json(tournamentView(t))
       }
       if (path === '/state') {
         await this.publishActivity()
         await this.publishListing()
-        return Response.json(this.view())
+        const number = Number(new URL(request.url).searchParams.get('table') ?? 1)
+        if (!Number.isInteger(number) || number < 1 || number > (this.state.tournament?.boards?.length ?? 1))
+          return failure('Table not found', 404)
+        return Response.json(this.view('', number))
       }
       if (path === '/action') {
         if (!id) return failure('Missing identity', 401)
@@ -791,8 +901,7 @@ export class GameTableDurableObject {
     })
   }
 
-  private players() {
-    const t = this.state
+  private players(t = this.state) {
     return ordered(t).map(p => ({
       id: p.id,
       username: p.username,
@@ -817,13 +926,16 @@ export class GameTableDurableObject {
     }))
   }
 
-  private view() {
-    const t = this.state,
-      g = t.game,
-      players = this.players()
+  private assigned(id: string) {
+    return this.state.tournament?.boards?.find(b => b.ids.includes(id) && this.state.players.has(id))
+  }
+
+  private view(id = '', number = 1) {
+    const b = this.assigned(id) ?? this.state.tournament?.boards?.[number - 1]
+    const t = boardState(this.state, b), g = t.game, players = this.players(t)
     return {
       tableId: t.tableId,
-      ...(t.tournament ? { tournament: tournamentView(t) } : {}),
+      ...(t.tournament ? { tournament: tournamentView(this.state), tableNumber: b?.number ?? 1 } : {}),
       config: { ...t.config, password: undefined },
       players,
       playerCount: players.length,
@@ -842,14 +954,13 @@ export class GameTableDurableObject {
     }
   }
 
-  private seats() {
-    const t = this.state
+  private seats(t = this.state) {
     return Array.from({ length: t.config.maxPlayers }, (_, seatIndex) => {
       const p = ordered(t).find(p => p.position!.seat === seatIndex)
       const reserved = t.seatReservations.has(seatIndex)
       return {
         seatIndex,
-        available: !p && !reserved,
+        available: !t.tournament && !p && !reserved,
         reserved,
         playerId: p?.id,
         username: p?.username,
@@ -882,13 +993,16 @@ export class GameTableDurableObject {
       /* the close handler starts durable recovery */
     }
   }
-  private broadcast(type: string, payload: object) {
-    for (const { ws } of this.sockets()) this.send(ws, type, payload)
+  private broadcast(type: string, payload: object, tableNumber?: number) {
+    for (const { ws, info } of this.sockets()) {
+      if (tableNumber && (this.assigned(info.playerId)?.number ?? 1) !== tableNumber) continue
+      this.send(ws, type, tableNumber ? { ...payload, tableNumber } : payload)
+    }
   }
   private privateCards(ws: WebSocket, id: string) {
     const cards = this.state.players.get(id)?.holeCards
-    if (cards?.length && this.state.game)
-      this.send(ws, 'hole_cards', { cards, gameId: this.state.game.gameId })
+    const game = this.assigned(id)?.game ?? this.state.game
+    if (cards?.length && game) this.send(ws, 'hole_cards', { cards, gameId: game.gameId })
   }
 
   private async connect(playerId: string, username: string) {
@@ -999,17 +1113,19 @@ export class GameTableDurableObject {
         case 'heartbeat':
           return this.send(ws, 'heartbeat_ack', { timestamp: Date.now() })
         case 'sync_state':
-        case 'request_state_sync':
+        case 'request_state_sync': {
+          const view = this.view(id)
           this.privateCards(ws, id)
-          this.send(ws, 'seat_availability_bulk', { seats: this.seats() })
+          this.send(ws, 'seat_availability_bulk', { seats: this.seats(boardState(t, this.assigned(id) ?? t.tournament?.boards?.[0])) })
           return this.send(ws, 'state_sync_response', {
-            tableState: this.view(),
+            tableState: view,
             isPlayer: t.players.has(id),
             isSpectator: t.spectators.has(id),
             currentVersion: t.lobbyRevision,
-            syncResult: { type: 'full', snapshot: this.view() },
-            playerData: this.players().find(p => p.id === id),
+            syncResult: { type: 'full', snapshot: view },
+            playerData: view.players.find(p => p.id === id),
           })
+        }
         case 'chat_message':
           if (typeof data.message === 'string' && data.message.length <= 200) {
             this.broadcast('chat_message', {
@@ -1017,12 +1133,12 @@ export class GameTableDurableObject {
               username,
               message: data.message,
               timestamp: Date.now(),
-            })
+            }, this.assigned(id)?.number ?? t.tournament?.boards?.[0]?.number)
           }
           return
         case 'spectate_table':
           if (t.players.has(id)) return this.send(ws, 'error', { error: 'Stand up first' })
-          return this.send(ws, 'spectator_joined', { tableState: this.view(), tableId: t.tableId })
+          return this.send(ws, 'spectator_joined', { tableState: this.view(id), tableId: t.tableId })
         case 'leave_spectator':
           if (!t.players.has(id)) ws.close(1000)
           return

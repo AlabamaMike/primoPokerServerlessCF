@@ -118,20 +118,22 @@ describe('Performance Monitor Middleware', () => {
   });
 
   describe('Performance Thresholds', () => {
-    it('should flag slow requests', async () => {
-      // Simulate slow request
-      mockNext.mockImplementation(async () => {
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        return new Response('OK', { status: 200 });
-      });
-      
-      await performanceMonitor.middleware(mockRequest, mockEnv, mockNext);
-      
-      expect(mockMetricsCollector.recordResponseTime).toHaveBeenCalledWith(
-        expect.any(Number),
-        '/api/test'
-      );
-      expect(mockMetricsCollector.recordResponseTime.mock.calls[0][0]).toBeGreaterThanOrEqual(1000);
+    it('should record a one-second request at the slow threshold', async () => {
+      // A real timeout can fire just before the next millisecond boundary.
+      let now = Date.now();
+      const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        mockNext.mockImplementation(async () => {
+          now += 1000;
+          return new Response('OK', { status: 200 });
+        });
+
+        await performanceMonitor.middleware(mockRequest, mockEnv, mockNext);
+
+        expect(mockMetricsCollector.recordResponseTime).toHaveBeenCalledWith(1000, '/api/test');
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it('should track percentiles', async () => {

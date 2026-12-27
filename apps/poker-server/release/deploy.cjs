@@ -12,7 +12,7 @@ async function request({ method, path, body }) {
   const response = await fetch('https://api.cloudflare.com/client/v4' + path, {
     method,
     body,
-    headers: { Authorization: 'Bearer ' + token },
+    headers: { Authorization: 'Bearer ' + token, ...(typeof body==='string'?{'Content-Type':'application/json'}:{}) },
   });
   if (!response.ok) throw Error('Cloudflare ' + method + ' failed with HTTP ' + response.status);
   return response.json();
@@ -45,6 +45,7 @@ async function ready(stage, sha) {
         ['lobby/tables', 200],
         ['profiles', 200],
         ['wallet/balance', 401],
+        ['admin/me', 401],
       ]) {
         if (
           (await fetch(url(stage) + path, { signal: AbortSignal.timeout(10000) })).status !== status
@@ -64,9 +65,13 @@ async function release() {
   const js = readFileSync(__dirname + '/dist/backend.mjs');
   const sha = createHash('sha256').update(js).digest('hex');
   const prod = await current(false);
-  console.log(await upload(request, base, true, js, sha, await current(true)));
+  const stage = await current(true);
+  const operationsDB = require('./operations-db.cjs');
+  const query = await operationsDB(request,base,true,stage);
+  console.log(await upload(request, base, true, js, sha, stage));
   await ready(true, sha);
   const tested = await current(true);
+  await require('./admin-cases.cjs')(url(true),query);
   execFileSync(process.execPath, ['staging.cjs', 'stage'], {
     cwd: __dirname,
     stdio: 'inherit',
@@ -75,6 +80,8 @@ async function release() {
   });
   if (tested !== (await current(true))) throw Error('Staging changed during tests');
   await ready(true, sha);
+  if (tested !== (await current(true))) throw Error('Staging changed after verification');
+  await operationsDB(request,base,false,prod);
   console.log(await upload(request, base, false, js, sha, prod));
   await ready(false, sha);
 }

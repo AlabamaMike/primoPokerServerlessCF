@@ -10,7 +10,7 @@ npm test
 npm run test:staging
 ```
 
-The build writes `dist/backend.mjs`. The staging command creates eleven synthetic players with random credentials on the staging Worker. It exercises password login, access and refresh tokens, public and hidden tables, live seat counts, friend invitations and removal, profile visibility and deletion, wallet operations with play chips, two WebSockets, a showdown, a fold on the next hand, and logout. It uses no production accounts. The synthetic player rows remain in staging.
+The build writes `dist/backend.mjs`. The staging command creates synthetic players with random credentials on the staging Worker. It exercises password login, access and refresh tokens, public and hidden tables, live seat counts, friend invitations and removal, profile visibility and deletion, wallet operations with play chips, two WebSockets, a showdown, a fold on the next hand, and logout. It uses no production accounts. The synthetic player rows remain in staging.
 
 ## Staging redeploy check
 
@@ -20,11 +20,11 @@ Run `npm run test:staging -- redeploy <target-version>` against the previous sta
 
 Use Node 24 and Python 3. The local suite runs engine and storage tests, then starts an isolated Miniflare instance with the D1 migration sequence. It exercises the same clients as staging against the bundled Worker. No production traffic is sent by either test command.
 
-The release job uploads the tested ES module and its SHA-256 digest. On main, the deployment job checks the digest, verifies that main has not moved and runs `node deploy.cjs`. Provide `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` through the production environment's secrets. The API token needs access to read and update both Workers. Only the deployment step needs these secrets. The same immutable bytes must pass the staging health and integration checks before production is updated. Concurrent version changes or unexpected bindings stop deployment. A repeated upload of an already live digest leaves the Worker unchanged.
+The release job uploads the tested ES module and its SHA-256 digest. On main, the deployment job checks the digest, verifies that main has not moved and runs `node deploy.cjs`. Provide `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` through the production environment's secrets. The API token needs access to read and update both Workers and their D1 databases. Only the deployment step needs these secrets. The same immutable bytes must pass the staging health and integration checks before production is updated. Concurrent version changes or unexpected bindings stop deployment. A repeated upload of an already live digest leaves the Worker unchanged.
 
 ## Deployment compatibility
 
-D1 is at `0010_game_players_fk.sql` and both Workers use Durable Object migration v7. This change requires no new namespace or D1 migration. The deployment helper uses the Cloudflare Workers API to preserve each target's bindings and secret values. Review this helper when adding a binding or migration.
+Both Workers use Durable Object migration v7. The release applies additive D1 migration `0011_operations.sql` to staging, runs admin acceptance using short-lived D1 grants for synthetic staging users, removes and verifies those grants, and runs the general acceptance suite. Production receives the same migration and Worker only after staging passes. No production roles are seeded. See [staff operations](frontend.md#staff-operations). The deployment helper uses the Cloudflare Workers API to preserve each target's bindings and secret values. Review this helper when adding a binding or migration.
 
 Cloudflare received the same ES module for both environments with separate bindings. Production retains its original D1 database, sessions KV, existing Durable Objects, queue, analytics, encryption key, and two R2 bindings. Migration v7 adds the SQLite-backed `LobbyDirectory` under `LOBBY_COORDINATOR`. It uses no new D1 tables. See the [frontend guide](frontend.md) for endpoints, privacy defaults and limitations. JWT and wallet signing keys are Cloudflare secrets. Never restore the old public signing key.
 

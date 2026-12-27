@@ -2,6 +2,7 @@
 require('../../../../apps/poker-server/release/cash-cases.cjs')(test, {
   exports: {
     ...require('../cash-engine'),
+    ...require('../signed-wallet'),
     ...require('../game-table-do'),
     ...require('../wallet-manager-do'),
     Hand: require('@primo-poker/core').Hand,

@@ -32,7 +32,7 @@ export interface TableFunds {
 export interface WalletTransaction {
   id: string
   playerId: string
-  type: 'buy_in' | 'cash_out' | 'win' | 'loss' | 'deposit' | 'withdrawal' | 'transfer' | 'refund' | 'rake'
+  type: 'buy_in' | 'cash_out' | 'win' | 'loss' | 'deposit' | 'withdrawal' | 'transfer' | 'refund' | 'adjustment' | 'rake'
   amount: number
   balance: number // Balance after transaction
   tableId?: string
@@ -286,6 +286,9 @@ export class WalletManagerDurableObject {
 
       let response: Response
       switch (path) {
+        case '/wallet/staff':
+          if (request.method !== 'POST') return this.createErrorResponse('POST required', 405)
+          return await this.staffWallet(request)
         case '/wallet/spendable': {
           const id = url.searchParams.get('playerId')
           if (!id) return this.createErrorResponse('Player ID required')
@@ -629,6 +632,66 @@ export class WalletManagerDurableObject {
         this.state.idempotencyKeys.delete(key)
       }
     }
+  }
+
+  // Only internal, signed requests reach this handler. No reason, staff identity
+  // or audit metadata is exposed through a player's public transaction history.
+  private async staffWallet(request: Request) {
+    const { playerId, actor, action, amount, transactionId, id } = await request.json<{
+      playerId: string; actor: string; action: string; amount?: number; transactionId?: string; id: string
+    }>()
+    if (!playerId || !actor || !id || actor === playerId) return this.createErrorResponse('Invalid target', 400)
+    const key = 'staff:' + id
+    const frozen = this.calculateFrozenAmount(playerId)
+    const transactions = this.state.transactions.get(playerId) ?? []
+    if (action === 'wallet') {
+      const balance = this.state.wallets.get(playerId)?.balance ?? this.config.defaultInitialBalance
+      return this.createSuccessResponse({
+        balance, frozen, available: balance - frozen,
+        transactions: transactions.slice(-100).reverse().map(({id,type,amount,balance,timestamp}) =>
+          ({id,type,amount,balance,timestamp})),
+      })
+    }
+    const fingerprint = JSON.stringify([actor,playerId,action,amount,transactionId])
+    const storage = this.durableObjectState.storage
+    const previous = await storage.get<{fingerprint:string; data?:object; error?:string; status?:number}>(key)
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) return this.createErrorResponse('Operation mismatch',409)
+      return previous.error ? this.createErrorResponse(previous.error,previous.status) : this.createSuccessResponse(previous.data)
+    }
+    // A later deposit must not change the result of a rejected debit on replay.
+    const reject = async (error:string,status:number) => {
+      await storage.put(key,{fingerprint,error,status})
+      return this.createErrorResponse(error,status)
+    }
+    const wallet = await this.getOrCreateWallet(playerId)
+    let delta = amount
+    const extra: Record<string, unknown> = {}
+    if (action === 'refund') {
+      const original = transactions.find(t => t.id === transactionId && t.type === 'withdrawal')
+      if (!original || original.amount >= 0) return reject('Withdrawal not found',404)
+      const refund = 'refunded:' + playerId + ':' + original.id
+      if (await storage.get(refund)) return reject('Already refunded',409)
+      delta = -original.amount
+      extra[refund] = id
+    } else if (action !== 'adjust' || !delta || Math.abs(delta) > 50000) {
+      return reject('Invalid adjustment',400)
+    }
+    if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(wallet.balance + delta))
+      return reject('Invalid amount',400)
+    if (wallet.balance + delta < frozen) return reject('Insufficient available balance',409)
+    wallet.balance += delta
+    wallet.lastUpdated = new Date()
+    const data = { id, playerId, amount: delta, balance: wallet.balance, transactionId: crypto.randomUUID() }
+    await this.recordTransaction({
+      id: data.transactionId, playerId, type: action === 'refund' ? 'refund' : 'adjustment',
+      amount: delta, balance: wallet.balance, timestamp: Date.now(),
+      description: action === 'refund' ? 'Withdrawal reversed' : 'Balance correction',
+    })
+    // The balance, transaction, original withdrawal marker and replay receipt
+    // are one storage write, including if the caller loses the response.
+    await this.saveState({ ...extra, [key]: {fingerprint, data} })
+    return this.createSuccessResponse(data)
   }
 
   // The table journals an operation before calling us. Commit its receipt and

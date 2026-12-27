@@ -1,3 +1,5 @@
+import { adminConsole } from './admin-console'
+import { admin } from './admin'
 // Version: 1.0.3 - Request size limits and input sanitization
 import { PokerAPIRoutes, WebSocketManager, RNGApiHandler, createRNGApiRouter, RNG_API_ROUTES, CacheHeadersMiddleware, CacheableRequest } from '@primo-poker/api';
 import {
@@ -99,6 +101,7 @@ export default {
         return handleWebSocketUpgrade(request, env);
       }
 
+      if (url.pathname === '/admin' && request.method === 'GET') return adminConsole()
       // Handle API routes
       if (url.pathname.startsWith('/api/')) {
         // Apply global request size limit for POST/PUT/PATCH requests
@@ -130,6 +133,9 @@ export default {
           }
         }
         
+        if (url.pathname.startsWith('/api/admin/') && !url.pathname.startsWith('/api/admin/statistics/'))
+          return admin(request,env)
+
         // Check if it's an RNG API route
         for (const [path, operation] of Object.entries(RNG_API_ROUTES)) {
           if (url.pathname === path) {

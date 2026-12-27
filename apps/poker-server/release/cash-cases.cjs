@@ -172,6 +172,27 @@ module.exports = function register(test, engine) {
     };
     return { storage, blockConcurrencyWhile: fn => fn(), getWebSockets: () => [] };
   }
+  test('staff wallet receipts survive a restart and preserve rejected debits', async () => {
+    const { WalletManagerDurableObject, sendWallet } = engine.exports;
+    const state = memoryObject(), env = { WALLET_HMAC_SECRET: crypto.randomUUID() };
+    const wallet = () => new WalletManagerDurableObject(state,env);
+    const debit = { actor:crypto.randomUUID(), playerId:crypto.randomUUID(), action:'adjust',
+      amount:-10001, id:crypto.randomUUID() };
+    const request = body=>new Request('https://wallet/wallet/staff',{method:'POST',body:JSON.stringify(body)});
+    const send = body=>sendWallet(wallet(),request(body),env);
+    assert.equal((await wallet().fetch(request(debit))).status,401);
+    assert.equal((await send(debit)).status,409);
+    const credit = {...debit,id:crypto.randomUUID(),amount:100};
+    const result = await (await send(credit)).json();
+    assert.equal(result.data.balance,10100);
+    assert.equal((await (await send(credit)).json()).data.transactionId,result.data.transactionId);
+    assert.equal((await send({...credit,amount:200})).status,409);
+    assert.equal((await send(debit)).status,409);
+    const ledger = await (await send({...debit,action:'wallet'})).json();
+    assert.equal(ledger.data.available,10100);
+    assert.equal(ledger.data.transactions.filter(t=>t.type==='adjustment').length,1);
+  });
+
   test('lost reserve and settlement responses replay exactly once after both objects restart', async () => {
     const { GameTableDurableObject, WalletManagerDurableObject } = engine.exports;
     const seatState = memoryObject(),

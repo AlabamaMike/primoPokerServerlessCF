@@ -77,6 +77,8 @@ export class LobbyDirectory {
     this.state = state
     this.sql = state.storage.sql
     initializeActivity(this.sql)
+    this.sql.exec('CREATE TABLE IF NOT EXISTS staff_rooms (id TEXT PRIMARY KEY, updated INTEGER, summary TEXT)')
+    this.sql.exec('CREATE INDEX IF NOT EXISTS staff_updated ON staff_rooms(updated DESC,id)')
     this.sql.exec(`CREATE TABLE IF NOT EXISTS listings (
       id TEXT PRIMARY KEY, activity INTEGER, revision INTEGER, summary TEXT
     )`)
@@ -92,15 +94,36 @@ export class LobbyDirectory {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
+    if (path === '/staff') {
+      const {kind, id, limit, offset} = await request.json<{
+        kind:string; id:string; limit:number; offset:number
+      }>()
+      if (kind === 'connections') return Response.json(this.sql.exec(
+        'SELECT room FROM online WHERE player=? LIMIT 40',id).toArray())
+      if (kind === 'rooms') return Response.json(this.sql.exec<{summary:string;updated:number}>(
+        `SELECT summary,updated FROM staff_rooms WHERE updated>? OR
+         (json_extract(summary,'$.status')='registering' AND json_extract(summary,'$.startsAt')>?)
+         ORDER BY updated DESC,id LIMIT ? OFFSET ?`,Date.now()-86400000,Date.now(),limit,offset)
+        .toArray().map(row=>({...JSON.parse(row.summary),updated:row.updated})))
+      if (kind === 'hands') return Response.json(this.sql.exec<{data:string}>(
+        `SELECT data FROM hands WHERE played>=? AND (?='' OR game=? OR game IN
+          (SELECT game FROM dealt WHERE player=?) OR json_extract(data,'$.tableId')=?)
+         ORDER BY played DESC,game DESC LIMIT ? OFFSET ?`,
+        Date.now()-90*86400000,id,id,id,id,limit,offset).toArray().map(row=>JSON.parse(row.data)))
+      return new Response(null,{status:404})
+    }
     if (['/events','/history','/monitor'].includes(path)) return activityQuery(this.sql, path, request)
     if (path === '/activity' && request.method === 'PUT') {
-      const { room, online, results, event } = await request.json<{
+      const { room, online, results, event, summary } = await request.json<{
         room: string
+        summary?: object
         online: string[]
         results: Result[]
         event?: ReturnType<typeof tournamentView>
       }>()
       this.state.storage.transactionSync(() => {
+        if (summary) this.sql.exec('INSERT OR REPLACE INTO staff_rooms VALUES(?,?,?)',
+          room,Date.now(),JSON.stringify(summary))
         if (event) publishEvent(this.sql, event)
         this.sql.exec('DELETE FROM online WHERE room=?', room)
         for (const id of online)

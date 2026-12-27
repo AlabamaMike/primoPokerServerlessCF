@@ -2,11 +2,12 @@ name: Claude Code Review
 
 on:
   pull_request:
-    types: [opened, synchronize]
+    types: [opened, synchronize, reopened]
 
 jobs:
   claude-review:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
@@ -33,7 +34,10 @@ jobs:
           # the review without requesting a separate OIDC app token.
           github_token: ${{ github.token }}
           path_to_bun_executable: ${{ runner.temp }}/review/node_modules/@oven/bun-linux-x64/bin/bun
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Supply exactly one supported credential. Prefer a repository API key
+          # when configured, otherwise use the Claude Code setup token.
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.ANTHROPIC_API_KEY == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           prompt: |
             Review the changes for ${{ github.repository }} pull request #${{ github.event.pull_request.number }}.
             Please review this pull request and provide feedback on:
@@ -48,6 +52,7 @@ jobs:
       - name: Verify Claude completed the review
         if: ${{ always() && !cancelled() }}
         env:
+          AUTH_METHOD: ${{ secrets.ANTHROPIC_API_KEY != '' && 'ANTHROPIC_API_KEY' || 'CLAUDE_CODE_OAUTH_TOKEN' }}
           REPORT: ${{ steps.claude-review.outputs.execution_file }}
         shell: bash
         run: |
@@ -74,9 +79,10 @@ jobs:
               sys.exit(0)
           errors = [r for r in records if isinstance(r, dict) and r.get("error")]
           detail = json.dumps([result, errors]).lower()
+          credential = os.environ["AUTH_METHOD"]
           for pattern, message in [
-              (r"expired|revoked", "Claude credentials have expired or been revoked. Renew CLAUDE_CODE_OAUTH_TOKEN."),
-              (r"unauthorized|authentication_error|invalid (?:oauth|api)|not logged in|401", "Claude rejected its credentials. Check CLAUDE_CODE_OAUTH_TOKEN."),
+              (r"expired|revoked", f"Claude credentials have expired or been revoked. Renew {credential}."),
+              (r"unauthorized|authentication_error|invalid (?:oauth|api)|not logged in|401", f"Claude rejected its credentials. Check {credential}."),
               (r"rate.limit|usage.limit|hit your|429", "Claude usage limit reached. Retry after the limit resets."),
               (r"billing|credit balance|quota", "Check Claude account billing or quota."),
               (r"permission_error|forbidden|403", "Claude access was denied. Check account and organization permissions."),

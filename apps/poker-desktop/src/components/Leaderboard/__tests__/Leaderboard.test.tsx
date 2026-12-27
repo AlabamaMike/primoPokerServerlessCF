@@ -177,7 +177,7 @@ describe('Leaderboard', () => {
 
     fireEvent.click(screen.getByText('Sort by username'));
 
-    expect(screen.getByText('Sort: username - desc')).toBeInTheDocument();
+    expect(await screen.findByText('Sort: username - desc')).toBeInTheDocument();
   });
 
   it('handles pagination changes', async () => {
@@ -284,6 +284,9 @@ describe('Leaderboard', () => {
   });
 
   it('hides pagination when only one page', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true, json: async () => ({ ...mockPlayersResponse, total: 2 })
+    });
     render(<Leaderboard {...defaultProps} />);
 
     await waitFor(() => {

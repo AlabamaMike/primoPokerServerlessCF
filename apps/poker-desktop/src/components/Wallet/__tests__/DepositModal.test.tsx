@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { DepositModal } from '../DepositModal';
@@ -115,7 +115,7 @@ describe('DepositModal', () => {
     );
     
     expect(screen.getByText('Processing...')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /deposit/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /processing/i })).toBeDisabled();
   });
 
   it('should display preset amounts', async () => {
@@ -149,7 +149,7 @@ describe('DepositModal', () => {
     const input = screen.getByLabelText('Deposit Amount');
     await user.type(input, 'abc');
     
-    expect(input).toHaveValue(0);
+    expect(input).toHaveValue(null);
   });
 
   it('should close modal on cancel', async () => {
@@ -303,9 +303,8 @@ describe('DepositModal', () => {
       );
       
       const preset100 = screen.getByText('$100');
-      preset100.focus();
-      
-      fireEvent.keyDown(preset100, { key: 'Enter' });
+      act(() => preset100.focus());
+      await userEvent.keyboard('{Enter}');
       
       const input = screen.getByLabelText('Deposit Amount');
       expect(input).toHaveValue(100);
@@ -394,7 +393,7 @@ describe('DepositModal', () => {
       );
       
       const preset = screen.getByText('$25');
-      preset.focus();
+      act(() => preset.focus());
       
       // Should have focus ring class when focused
       expect(preset).toHaveClass('ring-2', 'ring-blue-500', 'ring-offset-2');
@@ -451,7 +450,7 @@ describe('DepositModal', () => {
       const skipToSubmit = screen.getByText('Skip to submit button');
       await user.click(skipToSubmit);
       
-      const submitButton = screen.getByRole('button', { name: /deposit/i });
+      const submitButton = screen.getByRole('button', { name: /^deposit$/i });
       expect(document.activeElement).toBe(submitButton);
     });
   });

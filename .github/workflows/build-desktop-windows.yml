@@ -56,7 +56,6 @@ jobs:
 
       - name: Run tests
         run: npm run test:ci
-        continue-on-error: true # Don't fail build if tests fail for now
 
       - name: Build Tauri app
         run: npm run tauri -- build

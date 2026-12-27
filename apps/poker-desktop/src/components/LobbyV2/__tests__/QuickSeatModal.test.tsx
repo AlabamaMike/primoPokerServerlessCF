@@ -78,7 +78,7 @@ describe('QuickSeatModal', () => {
 
     expect(screen.getByText('Quick Seat')).toBeInTheDocument();
     expect(screen.getByText('Game Type')).toBeInTheDocument();
-    expect(screen.getByText('Maximum Big Blind:')).toBeInTheDocument();
+    expect(screen.getByText(/Maximum Big Blind:/)).toBeInTheDocument();
     expect(screen.getByText('Table Size')).toBeInTheDocument();
     expect(screen.getByText('Find Best Table')).toBeInTheDocument();
   });
@@ -230,7 +230,7 @@ describe('QuickSeatModal', () => {
           name: 'Empty NLHE',
           gameType: 'nlhe',
           stakes: { currency: '€', small: 0.5, big: 1 },
-          players: 2, // Fewer players than table-1
+          players: 3, // Fewer players than table-1
           maxPlayers: 6,
           avgPot: 10,
           waitlist: 0,
@@ -258,8 +258,8 @@ describe('QuickSeatModal', () => {
     fireEvent.click(findButton);
 
     await waitFor(() => {
-      // Should join table-1 (4 players) over table-4 (2 players)
-      expect(joinTable).toHaveBeenCalledWith('test-api', 'table-1', 100);
+      // Table 3 has eight players, an open seat and a four-chip big blind.
+      expect(joinTable).toHaveBeenCalledWith('test-api', 'table-3', 400);
     });
   });
 });

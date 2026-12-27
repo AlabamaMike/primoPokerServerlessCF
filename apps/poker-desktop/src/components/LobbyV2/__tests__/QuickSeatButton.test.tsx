@@ -138,7 +138,7 @@ describe('QuickSeatButton', () => {
       const button = screen.getByRole('button');
       fireEvent.click(button);
       
-      expect(button).toBeDisabled();
+      expect(screen.getByText('Finding seat...').closest('button')).toBeDisabled();
     });
 
     it('should show cancel option while searching', async () => {
@@ -220,7 +220,7 @@ describe('QuickSeatButton', () => {
       fireEvent.click(button);
       
       await waitFor(() => {
-        expect(screen.getByText('No seats available')).toBeInTheDocument();
+        expect(screen.getByText('No available seats found')).toBeInTheDocument();
       });
     });
 
@@ -334,7 +334,7 @@ describe('QuickSeatButton', () => {
       const button = screen.getByRole('button');
       fireEvent.click(button);
       
-      expect(button).toHaveAttribute('aria-busy', 'true');
+      expect(screen.getByText('Finding seat...').closest('button')).toHaveAttribute('aria-busy', 'true');
     });
   });
 });

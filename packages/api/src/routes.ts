@@ -20,7 +20,7 @@ import { playerNotesRoutes } from './routes/player-notes';
 import { profileRoutes } from './routes/profiles';
 import { createStatisticsAdminRoutes } from './routes/admin/statistics';
 import { statisticsRoutes } from './routes/statistics';
-import { createMetricsRoutes } from './routes/metrics';
+import { metricsRoutes } from './routes/metrics';
 import { walletRoutes } from './routes/wallet-routes';
 import { 
   DepositRequestSchema, 
@@ -71,6 +71,7 @@ export class PokerAPIRoutes {
     this.router.put('/api/players/me', this.authenticateRequest.bind(this), this.handleUpdateProfile.bind(this));
 
     // Enhanced Wallet routes - mount the sub-router with authentication
+    this.router.all('/api/wallet', this.authenticateRequest.bind(this), walletRoutes.getRouter().handle);
     this.router.all('/api/wallet/*', this.authenticateRequest.bind(this), walletRoutes.getRouter().handle);
 
     // Table routes
@@ -108,14 +109,13 @@ export class PokerAPIRoutes {
 
     // Admin statistics routes - mount the sub-router
     const statisticsAdminRoutes = createStatisticsAdminRoutes();
-    this.router.all('/api/admin/statistics/*', statisticsAdminRoutes.handle);
+    this.router.all('/api/admin/statistics/*', this.authenticateRequest.bind(this), statisticsAdminRoutes.handle);
 
     // Public statistics routes - mount the sub-router
     this.router.all('/api/players/:playerId/statistics', this.authenticateRequest.bind(this), statisticsRoutes.handle);
     this.router.all('/api/leaderboards', statisticsRoutes.handle);
 
     // Performance metrics routes
-    const metricsRoutes = createMetricsRoutes();
     this.router.all('/api/metrics/*', metricsRoutes.handle);
 
     // OpenAPI documentation routes
@@ -145,7 +145,7 @@ export class PokerAPIRoutes {
     
     // Initialize auth manager with secret from env
     if (request.env?.JWT_SECRET) {
-      this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+      this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
     }
 
     const result = await this.authManager.verifyAccessToken(token);
@@ -239,7 +239,7 @@ export class PokerAPIRoutes {
 
         // Initialize auth manager and generate tokens for the new user
         if (request.env?.JWT_SECRET) {
-          this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+          this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
         }
 
         // Generate tokens for the new user
@@ -294,7 +294,7 @@ export class PokerAPIRoutes {
 
       // Initialize auth manager
       if (request.env?.JWT_SECRET) {
-        this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
       }
 
       const result = await this.authManager.authenticate({
@@ -334,7 +334,7 @@ export class PokerAPIRoutes {
       }
 
       if (request.env?.JWT_SECRET) {
-        this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
       }
 
       const result = await this.authManager.refreshTokens(body.refreshToken);
@@ -956,7 +956,7 @@ export class PokerAPIRoutes {
 
       const result = await this.walletManager.transfer(
         request.user.userId,
-        validation.data.to_table_id,
+        validation.data.toPlayerId,
         validation.data.amount
       );
 

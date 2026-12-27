@@ -37,7 +37,7 @@ export class RequestContext {
 
   static {
     // Start cleanup timer in Cloudflare Workers environment
-    if (typeof globalThis !== 'undefined') {
+    if (typeof WebSocketPair === 'undefined') {
       this.startCleanupTimer();
     }
   }

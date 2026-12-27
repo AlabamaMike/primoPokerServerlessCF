@@ -34,7 +34,7 @@ export class ErrorReporter {
     };
 
     // Set up periodic flush
-    if (typeof setInterval !== 'undefined') {
+    if (typeof WebSocketPair === 'undefined' && typeof setInterval !== 'undefined') {
       this.flushInterval = setInterval(() => {
         this.flush().catch(console.error);
       }, 30000) as any; // Flush every 30 seconds

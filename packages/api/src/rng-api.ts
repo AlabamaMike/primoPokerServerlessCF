@@ -555,7 +555,7 @@ export class RNGApiHandler {
       return { success: false, error: 'Authentication not configured' };
     }
 
-    const authManager = new AuthenticationManager(this.env.JWT_SECRET);
+    const authManager = new AuthenticationManager(this.env.JWT_SECRET, this.env.DB);
 
     // Verify JWT token
     try {

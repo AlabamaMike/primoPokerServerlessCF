@@ -27,7 +27,7 @@ export class AuthenticationManager {
   private readonly refreshTokenTTL = 604800; // 7 days
   private readonly activeSessions = new Map<string, Set<string>>();
   
-  constructor(secretKey: string) {
+  constructor(secretKey: string, private readonly db?: D1Database) {
     this.secretKey = new TextEncoder().encode(secretKey);
   }
 
@@ -78,13 +78,13 @@ export class AuthenticationManager {
       
       const tokenPayload = payload as TokenPayload;
       
-      // TODO: Implement proper session validation using KV store
-      // For now, skip session validation to test basic JWT functionality
-      // Check if session is still active
-      // const userSessions = this.activeSessions.get(tokenPayload.userId);
-      // if (!userSessions?.has(tokenPayload.sessionId)) {
-      //   return { valid: false, error: 'Session expired' };
-      // }
+      if (payload.tokenType || !tokenPayload.userId || !tokenPayload.sessionId ||
+          !Array.isArray(tokenPayload.roles)) {
+        return { valid: false, error: 'Access token required' };
+      }
+      if (this.db && !await this.sessionUser(tokenPayload)) {
+        return { valid: false, error: 'Session expired' };
+      }
 
       return { valid: true, payload: tokenPayload };
     } catch (error) {
@@ -104,17 +104,18 @@ export class AuthenticationManager {
       const { payload } = await jwtVerify(refreshToken, this.secretKey);
       const refreshPayload = payload as RefreshTokenPayload;
 
-      // Verify session is still active
-      const userSessions = this.activeSessions.get(refreshPayload.userId);
-      if (!userSessions?.has(refreshPayload.sessionId)) {
+      if (refreshPayload.tokenType !== 'refresh') {
+        return { success: false, error: 'Refresh token required' };
+      }
+      const user = this.db ? await this.sessionUser(refreshPayload) : null;
+      if (this.db ? !user : !this.activeSessions.get(refreshPayload.userId)?.has(refreshPayload.sessionId)) {
         return { success: false, error: 'Session expired' };
       }
 
-      // Generate new tokens with same session
       const tokens = await this.generateTokens({
         userId: refreshPayload.userId,
-        username: 'user', // In real app, fetch from DB
-        email: 'user@example.com',
+        username: user?.username ?? 'user',
+        email: user?.email ?? 'user@example.com',
         roles: ['player'],
         sessionId: refreshPayload.sessionId,
       });
@@ -128,7 +129,16 @@ export class AuthenticationManager {
     }
   }
 
+  private async sessionUser({ userId, sessionId }: { userId: string; sessionId: string }) {
+    return this.db!.prepare(`
+      SELECT p.username, p.email FROM sessions s JOIN players p ON p.id = s.player_id
+      WHERE s.id = ? AND s.player_id = ? AND s.expires_at > datetime('now')
+    `).bind(sessionId, userId).first<{username: string; email: string}>();
+  }
+
   async revokeSession(userId: string, sessionId: string): Promise<void> {
+    if (this.db) await this.db.prepare('DELETE FROM sessions WHERE id=? AND player_id=?')
+      .bind(sessionId, userId).run();
     const userSessions = this.activeSessions.get(userId);
     if (userSessions) {
       userSessions.delete(sessionId);
@@ -139,6 +149,7 @@ export class AuthenticationManager {
   }
 
   async revokeAllSessions(userId: string): Promise<void> {
+    if (this.db) await this.db.prepare('DELETE FROM sessions WHERE player_id=?').bind(userId).run();
     this.activeSessions.delete(userId);
   }
 
@@ -187,6 +198,14 @@ export class AuthenticationManager {
       .setIssuedAt(now)
       .setExpirationTime(refreshTokenExp)
       .sign(this.secretKey);
+
+    // Use a shared session id across isolates. Never persist bearer credentials.
+    if (this.db) {
+      await this.db.prepare(`
+        INSERT INTO sessions(id, player_id, access_token, refresh_token, expires_at)
+        VALUES (?, ?, '', '', datetime(?, 'unixepoch')) ON CONFLICT(id) DO NOTHING
+      `).bind(payload.sessionId, payload.userId, refreshTokenExp).run();
+    }
 
     return {
       accessToken,

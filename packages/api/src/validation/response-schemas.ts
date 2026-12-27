@@ -3,10 +3,17 @@ import {
   PlayerSchema,
   TableConfigSchema,
   GameStateSchema,
-  TournamentSchema,
-  PlayerWalletSchema,
-  WalletTransactionSchema
+  TournamentSchema
 } from '@primo-poker/shared';
+
+const PlayerWalletSchema = z.object({
+  playerId: z.string(), balance: z.number(), currency: z.string(),
+  frozen: z.number(), lastUpdated: z.coerce.date()
+});
+const WalletTransactionSchema = z.object({
+  id: z.string(), playerId: z.string(), type: z.string(), amount: z.number(),
+  balance: z.number(), timestamp: z.number(), description: z.string()
+});
 
 /**
  * Base API Response Schema

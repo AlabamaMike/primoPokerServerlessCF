@@ -1,12 +1,11 @@
 name = "primo-poker-server"
 main = "src/index.ts"
-compatibility_date = "2024-01-17"
+compatibility_date = "2025-09-30"
 compatibility_flags = ["nodejs_compat"]
 
 # Environment variables
 [vars]
 ENVIRONMENT = "production"
-JWT_SECRET = "your-super-secret-jwt-key-for-development-only-change-in-production"
 ALLOWED_ORIGINS = "https://localhost:3000,tauri://localhost"
 MAX_AVATAR_SIZE = "5242880"  # 5MB in bytes
 CDN_BASE_URL = "https://avatars.primo-poker.com"
@@ -111,15 +110,15 @@ new_classes = ["SecureRNGDurableObject", "RateLimitDurableObject"]
 
 [[migrations]]
 tag = "v4"
-new_classes = ["ProfileDurableObject"]
+new_sqlite_classes = ["ProfileDurableObject"]
 
 [[migrations]]
 tag = "v5"
-new_classes = ["CacheDO"]
+new_sqlite_classes = ["CacheDO"]
 
 [[migrations]]
 tag = "v6"
-new_classes = ["WalletManagerDurableObject"]
+new_sqlite_classes = ["WalletManagerDurableObject"]
 # Build configuration ensures dist/index.js is created
 
 # Queue for tournament processing
@@ -141,6 +140,7 @@ dataset = "primo-poker-metrics"
 
 # Secrets (set via wrangler secret put)
 # JWT_SECRET
+# WALLET_HMAC_SECRET
 # DATABASE_ENCRYPTION_KEY
 # ANTHROPIC_API_KEY (for AI features)
 

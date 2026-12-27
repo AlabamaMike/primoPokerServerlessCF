@@ -33,7 +33,7 @@ export class IdempotencyManager {
     }
     
     // Clean up expired entries every hour
-    setInterval(() => this.cleanup(), 60 * 60 * 1000);
+    if (typeof WebSocketPair === 'undefined') setInterval(() => this.cleanup(), 60 * 60 * 1000);
   }
 
   /**

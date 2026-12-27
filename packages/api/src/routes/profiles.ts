@@ -66,7 +66,7 @@ async function authenticateRequest(request: AuthenticatedRequest): Promise<Respo
   const token = authHeader.slice(7);
   
   if (request.env?.JWT_SECRET) {
-    const authManager = new AuthenticationManager(request.env.JWT_SECRET);
+    const authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
     const result = await authManager.verifyAccessToken(token);
     
     if (!result.valid) {

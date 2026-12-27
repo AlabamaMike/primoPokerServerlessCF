@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
 
     strategy:
+      fail-fast: false
       matrix:
         node-version: [22.x, 24.x]
 
@@ -40,7 +41,15 @@ jobs:
       run: npm run type-check
 
     - name: Run tests with coverage
-      run: npm run test:ci
+      run: bash scripts/ci-workspace-tests.sh
+
+    - name: Upload complete workspace test log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: workspace-tests-node-${{ matrix.node-version }}
+        path: workspace-tests.log
+        retention-days: 7
 
     - name: Upload coverage reports
       uses: codecov/codecov-action@v5

@@ -1,247 +1,134 @@
-import { Router } from 'itty-router';
-import { 
-  StatsQuery,
-  StatsQuerySchema,
-  PlayerStatsViewSchema,
-  PlayerStatisticsSchema,
-  StatsPeriod,
-  StatsGameType
-} from '@primo-poker/shared';
-import { logger } from '@primo-poker/core';
-import { D1PlayerStatisticsRepository } from '@primo-poker/persistence';
-import { createSuccessResponse, createErrorResponse } from '../utils/response-helpers';
+import { Router, IRequest } from 'itty-router';
+import { StatsQuerySchema, StatsQuery, WorkerEnvironment } from '@primo-poker/shared';
+import {
+  createSuccessResponse as ok,
+  createErrorResponse as error,
+} from '../utils/response-helpers';
 import { statisticsRateLimiter } from '../middleware/rate-limiter';
 import { z } from 'zod';
 
-interface AuthenticatedRequest extends Request {
-  user?: {
-    userId: string;
-    username: string;
-    email: string;
-    roles?: string[];
-  };
-  env?: Env;
-  params?: Record<string, string>;
-  query?: Record<string, string>;
-}
-
-interface Env {
-  DB: D1Database;
-  [key: string]: unknown;
-}
-
-
-// Cache headers configuration
-const getCacheHeaders = (maxAge: number = 300): Record<string, string> => {
-  return {
-    'Cache-Control': `public, max-age=${maxAge}, s-maxage=${maxAge}`,
-    'CDN-Cache-Control': `max-age=${maxAge}`,
-    'Surrogate-Control': `max-age=${maxAge}`,
-  };
+type Score = {
+  playerId: string;
+  handsPlayed: number;
+  handsWon: number;
+  winnings: number;
+  winRate: number;
+  roi: number;
+  lastActiveAt: number | null;
 };
+type Profile = { playerId: string; displayName: string; isPublic: boolean; deletedAt?: string };
+type Env = WorkerEnvironment & { PROFILE_DO: DurableObjectNamespace };
 
-// Create statistics router
-export function createStatisticsRoutes(): Router<AuthenticatedRequest> {
-  const router = Router<AuthenticatedRequest>();
+function range(query: StatsQuery) {
+  const date = new Date();
+  date.setUTCHours(0, 0, 0, 0);
+  switch (query.period) {
+    case 'weekly':
+      date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+      break;
+    case 'monthly':
+      date.setUTCDate(1);
+      break;
+    case 'yearly':
+      date.setUTCMonth(0, 1);
+      break;
+    case 'daily':
+      break;
+    default:
+      date.setTime(0);
+  }
+  return {
+    start: Math.floor((query.startDate ?? date).getTime() / 86400000),
+    end: Math.floor((query.endDate?.getTime() ?? Date.now()) / 86400000),
+  };
+}
 
-  // GET /api/players/{id}/statistics - Get player statistics
-  router.get('/api/players/:playerId/statistics', statisticsRateLimiter.middleware(), async (request: AuthenticatedRequest) => {
-    // Authentication is handled by the parent router
-    if (!request.user) {
-      return createErrorResponse('Not authenticated', 401, 'UNAUTHORIZED');
-    }
-    try {
-      const { playerId } = request.params;
-      const url = new URL(request.url);
-      
-      // Parse query parameters
-      const period = url.searchParams.get('period') as StatsPeriod | null;
-      const gameType = url.searchParams.get('gameType') as StatsGameType | null;
-      
-      // Validate player ID
-      if (!z.string().uuid().safeParse(playerId).success) {
-        return createErrorResponse('Invalid player ID format', 400, 'INVALID_PLAYER_ID');
-      }
-
-      // Check if user can access these statistics
-      // Users can access their own stats, admins can access all stats
-      const isOwnStats = request.user.userId === playerId;
-      const isAdmin = request.user.roles?.includes('admin');
-      
-      if (!isOwnStats && !isAdmin) {
-        return createErrorResponse('Forbidden', 403, 'FORBIDDEN');
-      }
-
-      if (!request.env?.DB) {
-        logger.error('Database not available');
-        return createErrorResponse('Database not available', 500, 'DATABASE_ERROR');
-      }
-
-      const statsRepo = new D1PlayerStatisticsRepository(request.env.DB);
-      
-      // Fetch player statistics
-      const stats = await statsRepo.findByPlayer(
-        playerId,
-        period || undefined,
-        gameType || undefined
-      );
-
-      if (stats.length === 0) {
-        // For security, return same error as forbidden to avoid player enumeration
-        if (!isOwnStats && !isAdmin) {
-          return createErrorResponse('Forbidden', 403, 'FORBIDDEN');
-        }
-        return createErrorResponse('No statistics found', 404, 'STATS_NOT_FOUND');
-      }
-
-      // Transform and validate response
-      const validatedStats = stats.map(stat => PlayerStatisticsSchema.parse(stat));
-
-      logger.info('Player statistics retrieved', {
-        playerId,
-        period,
-        gameType,
-        statsCount: validatedStats.length
-      });
-
-      // Add cache headers for statistics (5 minutes)
-      const response = createSuccessResponse({
-        playerId,
-        statistics: validatedStats,
-        period: period || 'all',
-        gameType: gameType || 'all'
-      });
-
-      // Add cache headers
-      Object.entries(getCacheHeaders(300)).forEach(([key, value]) => {
-        response.headers.set(key, value);
-      });
-
-      // Add rate limit headers
-      const remaining = Math.max(0, 30 - 1); // Simplified - in production, track actual usage
-      response.headers.set('X-RateLimit-Limit', '30');
-      response.headers.set('X-RateLimit-Remaining', remaining.toString());
-      response.headers.set('X-RateLimit-Reset', new Date(Date.now() + 60000).toISOString());
-
-      return response;
-
-    } catch (error) {
-      logger.error('Failed to get player statistics', error as Error);
-      
-      if (error instanceof z.ZodError) {
-        return createErrorResponse('Invalid request', 400, 'VALIDATION_ERROR');
-      }
-      
-      return createErrorResponse('Service unavailable', 500, 'INTERNAL_ERROR');
-    }
+async function read(req: IRequest, env: Env = req.env) {
+  const url = new URL(req.url);
+  const leaderboard = url.pathname === '/api/leaderboards';
+  const id = req.params?.playerId === 'me' ? req.user?.userId : req.params?.playerId;
+  if (!leaderboard && !z.string().uuid().safeParse(id).success)
+    return error('Invalid player ID', 400, 'INVALID_PLAYER_ID');
+  const params: Record<string, unknown> = {};
+  url.searchParams.forEach((v, k) => {
+    if (k === 'limit' || k === 'offset') params[k] = Number(v);
+    else if (k === 'playerIds') params[k] = v.split(',');
+    else if (k === 'startDate' || k === 'endDate') params[k] = new Date(v);
+    else params[k] = v;
   });
-
-  // GET /api/leaderboards - Get leaderboard data
-  router.get('/api/leaderboards', statisticsRateLimiter.middleware(), async (request: Request) => {
-    try {
-      const url = new URL(request.url);
-      
-      // Parse and validate query parameters
-      const queryParams: Record<string, unknown> = {};
-      
-      // Extract query parameters
-      url.searchParams.forEach((value, key) => {
-        if (key === 'limit' || key === 'offset') {
-          queryParams[key] = parseInt(value);
-        } else if (key === 'playerIds') {
-          queryParams[key] = value.split(',');
-        } else if (key === 'startDate' || key === 'endDate') {
-          queryParams[key] = new Date(value);
-        } else {
-          queryParams[key] = value;
-        }
-      });
-
-      // Validate query parameters
-      const validationResult = StatsQuerySchema.safeParse(queryParams);
-      
-      if (!validationResult.success) {
-        return createErrorResponse(
-          'Invalid query parameters: ' + validationResult.error.errors.map(e => e.message).join(', '),
-          400,
-          'INVALID_QUERY'
-        );
-      }
-
-      const query = validationResult.data;
-
-      // Cast request to AuthenticatedRequest for env access
-      const authReq = request as AuthenticatedRequest;
-      if (!authReq.env?.DB) {
-        logger.error('Database not available');
-        return createErrorResponse('Service unavailable', 500, 'DATABASE_ERROR');
-      }
-
-      const statsRepo = new D1PlayerStatisticsRepository(authReq.env.DB);
-      
-      // Fetch leaderboard data
-      const leaderboard = await statsRepo.getLeaderboard(query);
-
-      // Validate response data
-      const validatedLeaderboard = leaderboard.map(entry => PlayerStatsViewSchema.parse(entry));
-
-      logger.info('Leaderboard retrieved', {
-        period: query.period,
-        gameType: query.gameType,
-        limit: query.limit,
-        offset: query.offset,
-        sortBy: query.sortBy,
-        resultsCount: validatedLeaderboard.length
-      });
-
-      // Calculate pagination metadata
-      const hasMore = validatedLeaderboard.length === query.limit;
-      const nextOffset = hasMore ? query.offset + query.limit : null;
-
-      const response = createSuccessResponse({
-        leaderboard: validatedLeaderboard,
-        query: {
-          period: query.period || StatsPeriod.ALL_TIME,
-          gameType: query.gameType || StatsGameType.ALL,
-          sortBy: query.sortBy,
-          sortOrder: query.sortOrder,
-          limit: query.limit,
-          offset: query.offset
-        },
-        pagination: {
-          limit: query.limit,
-          offset: query.offset,
-          hasMore,
-          nextOffset
-        }
-      });
-
-      // Add cache headers for leaderboard (1 minute for more frequent updates)
-      Object.entries(getCacheHeaders(60)).forEach(([key, value]) => {
-        response.headers.set(key, value);
-      });
-
-      // Add rate limit headers
-      const remaining = Math.max(0, 30 - 1); // Simplified - in production, track actual usage
-      response.headers.set('X-RateLimit-Limit', '30');
-      response.headers.set('X-RateLimit-Remaining', remaining.toString());
-      response.headers.set('X-RateLimit-Reset', new Date(Date.now() + 60000).toISOString());
-
-      return response;
-
-    } catch (error) {
-      logger.error('Failed to get leaderboard', error as Error);
-      
-      if (error instanceof z.ZodError) {
-        return createErrorResponse('Invalid request', 400, 'VALIDATION_ERROR');
-      }
-      
-      return createErrorResponse('Service unavailable', 500, 'INTERNAL_ERROR');
+  const parsed = StatsQuerySchema.safeParse(params);
+  if (!parsed.success) return error('Invalid statistics query', 400, 'INVALID_QUERY');
+  const query = parsed.data;
+  const { start, end } = range(query);
+  if (start > end) return error('Invalid period');
+  const period = query.period ?? 'all_time',
+    gameType = query.gameType ?? 'all';
+  try {
+    const names = new Map<string, string>();
+    if (leaderboard || (id !== req.user?.userId && !req.user?.roles?.includes('admin'))) {
+      const ns = env.PROFILE_DO;
+      const response = await ns.get(ns.idFromName('profiles')).fetch('http://internal/profiles');
+      if (!response.ok) throw Error('Profiles unavailable');
+      for (const p of await response.json<Profile[]>())
+        if (p.isPublic === true && !p.deletedAt) names.set(p.playerId, p.displayName);
+      if (!leaderboard && !names.has(id)) return error('Forbidden', 403, 'FORBIDDEN');
     }
-  });
+    const lobby = env.LOBBY_COORDINATOR!;
+    let rows: Score[] = [];
+    if (gameType === 'all' || gameType === 'cash') {
+      const response = await lobby
+        .get(lobby.idFromName('main-lobby'))
+        .fetch('http://internal/scores', {
+          method: 'POST',
+          body: JSON.stringify({ start, end, player: leaderboard ? null : id }),
+        });
+      if (!response.ok) throw Error('Statistics unavailable');
+      rows = await response.json<Score[]>();
+    }
+    if (!leaderboard) {
+      const stats = rows[0] ?? {
+        playerId: id,
+        handsPlayed: 0,
+        handsWon: 0,
+        winnings: 0,
+        winRate: 0,
+        roi: 0,
+        lastActiveAt: null,
+      };
+      return ok({ playerId: id, statistics: [{ ...stats, period, gameType }], period, gameType });
+    }
+    const { offset, limit, sortBy, sortOrder } = query;
+    const visible = rows.filter(
+      r =>
+        names.has(r.playerId) &&
+        (!query.playerId || query.playerId === r.playerId) &&
+        (!query.playerIds || query.playerIds.includes(r.playerId))
+    );
+    visible.sort(
+      (a, b) =>
+        (sortOrder === 'asc' ? 1 : -1) * (a[sortBy] - b[sortBy]) ||
+        a.playerId.localeCompare(b.playerId)
+    );
+    const hasMore = offset + limit < visible.length;
+    return ok({
+      leaderboard: visible.slice(offset, offset + limit).map((r, i) => ({
+        ...r,
+        rank: offset + i + 1,
+        displayName: names.get(r.playerId),
+        value: r[sortBy],
+      })),
+      query: { period, gameType, sortBy, sortOrder, offset, limit },
+      pagination: { total: visible.length, hasMore, nextOffset: hasMore ? offset + limit : null },
+    });
+  } catch {
+    return error('Statistics temporarily unavailable', 503);
+  }
+}
 
+export function createStatisticsRoutes() {
+  const router = Router();
+  router.get('/api/players/:playerId/statistics', statisticsRateLimiter.middleware(), read);
+  router.get('/api/leaderboards', statisticsRateLimiter.middleware(), read);
   return router;
 }
-
-// Export a singleton instance
 export const statisticsRoutes = createStatisticsRoutes();

@@ -13,16 +13,18 @@ Use JSON and read successful responses from `data`. Send `Authorization: Bearer 
 | `GET /api/tables/<id>` | Resync a known table. An unknown ID returns 404. The older `GET /api/tables?tableId=<id>` lookup still works. |
 | `POST /api/tables/<id>/join` | Authenticate and supply `{"buyIn":100}`. Include `password` for password-protected tables. A missing or incorrect password returns 403. |
 
-Use `low` for big blinds up to 2, `medium` up to 10, and `high` above 10. Exact stakes such as `1/2` also work. Sort by `players` or `stakes` with `_asc` or `_desc`. The default order is recent activity. Limits default to 50 and cap at 100. Listings can move between pages as games change. Deduplicate by ID. Stakes are play chips. Hide the statistics and waitlist fields, which currently contain placeholders.
+Use `low` for big blinds up to 2, `medium` up to 10, and `high` above 10. Exact stakes such as `1/2` also work. Sort by `players`, `stakes`, `avgPot` or `handsPerHour` with `_asc` or `_desc`. The default order is newest creation first, with table ID breaking ties. Limits default to 50 and cap at 100. Use `cursor`, zero-based `offset` or one-based `page` in that order of precedence.
+
+`gameType`, `minStakes` and `maxStakes` (inclusive big blinds), `hasSeats=true` (open) or `false` (full), and `search` (case-insensitive name substring) can be combined. Table statistics report average pot in chips, hands completed in the last hour and average players reaching the flop per completed hand. The waitlist field remains a placeholder. A wrong password returns 403 with `error.message` equal to `Invalid table password`.
 
 Empty public tables remain discoverable for 24 hours after the last activity. Older tables can appear after a state read if recently active, or when players resume play. The directory does not scan existing table storage. Private tables require the ID to find them. Set a password as well to restrict joining. Keep join-by-ID available. Keep the last good list during network errors.
 
 ## Profiles
 
 - `GET /api/players/me` provides the account identity. Use authenticated `GET /api/profiles/me` for the editable profile. Before setup, the profile uses the username, an empty bio and `isPublic: false`.
-- `PUT /api/profiles/me` creates or updates the signed-in player's profile. Omitted fields retain their values. For example, send `{"displayName":"RiverAce","bio":"Heads-up player","countryCode":"US","isPublic":true}`. Display names accept 3–20 letters, digits, underscores or hyphens. Bios accept up to 500 characters. Country codes use two uppercase letters. Use an HTTP or HTTPS URL for `avatarUrl`. File upload is unavailable.
+- `PUT /api/profiles/me` creates or updates the signed-in player's profile. Omitted fields retain their values. For example, send `{"displayName":"RiverAce","bio":"Heads-up player","countryCode":"US","isPublic":true}`. Display names accept 3–20 letters, digits, spaces, underscores or hyphens. Read validation details under `error.fields`. Bios accept up to 500 characters. Country codes use two uppercase letters. Use an HTTP or HTTPS URL for `avatarUrl`. File upload is unavailable.
 - `GET /api/profiles?search=river&limit=20&offset=0` returns public profiles as an array. Search matches display names without regard to case. Use `playerId` for invitations. Names need not be unique.
-- `GET /api/profiles/<playerId>` returns 404 for private, deleted or missing profiles. Both single-profile GETs retain legacy top-level fields. Use `data` for new clients.
+- `GET /api/profiles/<playerId>` returns 404 for private, deleted or missing profiles. Both single-profile GETs now return fields under `data` only.
 - Authenticated `DELETE /api/profiles/me` returns 204 without a response body and removes the profile from discovery. The player account and wallet remain.
 
 ## Friends
@@ -33,11 +35,24 @@ All friend routes require an access token. Refresh both lists after a change.
 | --- | --- | --- |
 | Send | `POST /api/friends/request` with `{"receiverId":"<playerId>"}` | 201 with `data.id` for the pending request |
 | Incoming | `GET /api/friends/requests` | `data.requests[]` with `friendshipId` and sender `userId` |
-| Respond | `POST /api/friends/<friendshipId>/accept` or `/reject` with `{}` | Only the recipient can respond. A rejected invitation can be sent again with a new ID. |
+| Outgoing | `GET /api/friends/requests/sent` | `data.requests[]` contains the recipient. Aliases include `/sent` and `/outgoing` under `/api/friends`. |
+| Respond | `POST /api/friends/<friendshipId>/accept` or `/reject` (also `/decline`) with `{}` | Only the recipient can respond. A rejected invitation can be sent again with a new ID. |
 | List | `GET /api/friends` | `data.friends[]` includes `userId`, `username` and `friendshipId`. The display name here uses the account username. |
-| Remove | `DELETE /api/friends/<userId>` | Removes the friendship for both players |
+| Remove | `DELETE /api/friends/<userId>` | Also accepts `friendshipId`. An unknown or unrelated ID returns 404. |
 
 Self-invites and malformed requests return 400. Blocked invitations return 403. Unknown players, stale invitations and invitations belonging to another recipient return 404. A pending invitation in either direction or an existing friendship returns 409. Check incoming requests before inviting again.
+
+`isOnline` means a player has an authenticated table socket. Multiple tables count independently. Refresh the list for changes.
+
+- `GET /api/players/search?q=river` searches account usernames. Read `data.players`. Use at least two characters. A block hides both parties from each other in this search.
+- `POST /api/blocks` with `{"blockedId":"<playerId>"}` removes the friendship or pending request and prevents new invites. Use `GET /api/blocks` to list and `DELETE /api/blocks/<playerId>` to unblock.
+- `POST /api/notes` with `{"subjectId":"<playerId>","note":"..."}` creates or updates a private note. List with `GET /api/notes` and search with `GET /api/notes/search?q=...`. Read, edit or remove via `GET`, `PUT` or `DELETE` on `/api/notes/<subjectId>`.
+
+## Statistics and wallets
+
+Read authenticated `GET /api/players/me/statistics` or `/api/players/<playerId>/statistics`. `data.statistics[0]` includes hands played and won, net `winnings` in chips, `winRate` in big blinds per 100 hands and `roi` as percent net return on committed chips. New players start at zero. Data starts with hands completed after this upgrade. Private profiles are visible only to their owner and administrators. `GET /api/leaderboards` ranks public profiles with recorded hands. Choose `sortBy=winnings|handsPlayed|winRate|roi`, `sortOrder=asc|desc`, `limit` and `offset`. Both endpoints accept `period=all_time|daily|weekly|monthly|yearly` for UTC calendar periods. Weeks start Monday.
+
+Use bearer tokens without cookies. Preflights require no authentication. Read `GET /api/players/me` for spendable `chipCount`. The raw wallet balance includes reserved funds. Use whole chips for wallet operations. Deposit replays with the same `idempotencyKey` or `Idempotency-Key` header return the original transaction. Reusing a key for a different deposit returns 409. A daily deposit over 50,000 chips returns 400. On 429 wait for `Retry-After` seconds before retrying.
 
 ## Two-player flow
 
@@ -50,12 +65,12 @@ Self-invites and malformed requests return 400. Blocked invitations return 403. 
 
 The table owns each buy-in and cash-out. Call the join route once with a whole-chip buy-in. It reserves spendable wallet chips and seats the player. A player joining during a hand waits for the next deal. A duplicate join returns 409. Read `GET /api/wallet/balance` for spendable `balance` and reserved `pending`. Connect the authenticated WebSocket after joining.
 
-Send `all_in` to put in the remaining stack. A short `call` automatically uses the remaining stack. Bet and raise amounts are additional chips. `gameState.minRaise` is the minimum full raise increment. `gameState.deadline` is the current turn deadline in milliseconds since the Unix epoch. Timeout checks when free and otherwise folds. An insufficient all-in raise does not reopen betting for a player who already acted until the cumulative increase reaches a full raise.
+Send `all_in` to put in the remaining stack. A short `call` automatically uses the remaining stack. Bet and raise amounts are additional chips. `gameState.minRaise` is the minimum full raise increment. `gameState.deadline` is the current turn deadline in milliseconds since the Unix epoch. Set `timeBank` in seconds per action (1–120, default 30). Reconnecting preserves the deadline. On expiry the server checks when free and otherwise folds. An insufficient all-in raise does not reopen betting for a player who already acted until the cumulative increase reaches a full raise.
 
-Read `gameState.pots` for the contribution layers and eligible player IDs. `hand_complete` includes `gameId`, `communityCards`, `pots[].awards` and aggregate `winners`. A single eligible player's excess is returned to their stack. Odd chips go clockwise starting left of the button. Use the server's stack values and deduplicate events by game ID.
+Read `gameState.pots` for the contribution layers and eligible player IDs. `hand_complete` includes `gameId`, `communityCards`, `pots[].awards` and aggregate `winners`. At a contested showdown `hand_complete.payload.showdown` lists `{playerId,cards}` for live hands. Folded cards remain private. A fold win has an empty showdown. `refunds` lists unmatched chips returned separately at showdown. With 90 left facing 310 send `call`. A raise of the exact remaining 90 also acts as a call. Skip action prompts for seats marked `waiting`. Odd chips go clockwise starting left of the button. Use the server's stack values and deduplicate events by game ID.
 
 For a disconnect, reopen the socket within 30 seconds with the same account and table ID. Do not buy in again. The server sends a fresh state and that player's private cards. After grace, an active player folds and their uncommitted stack returns to the wallet. An all-in seat remains eligible through settlement. A REST-only seat with no socket expires after two minutes without a player action.
 
 Call authenticated `POST /api/tables/<id>/leave` once. `pending: true` means an all-in hand is still settling. Otherwise `cashedOut` gives the server-calculated return. A busted seat closes automatically. A socket `stand_up` after the hand returns the stack and allows the player to remain as a spectator. The legacy wallet buy-in and cash-out endpoints delegate to the same join and leave operations. Pick one route per operation. Client-provided payout amounts have no effect.
 
-This release covers no-limit Texas Hold'em cash games with whole-chip blinds and no antes. Previously seated play-only stacks stay separate until their players leave. Use a new table for funded games while a legacy table drains.
+Cash tables accept `texas_holdem` and `omaha` (High), with `no_limit` or `pot_limit`, whole-chip blinds and no antes. Omaha deals four private cards and uses exactly two with three board cards. The maximum additional bet in pot-limit is the current pot plus twice the amount due. Previously seated play-only stacks stay separate until their players leave. Use a new table for funded games while a legacy table drains.

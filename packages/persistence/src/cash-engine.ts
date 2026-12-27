@@ -1,4 +1,4 @@
-import { GamePhase, type GameState } from '@primo-poker/shared'
+import { GamePhase, type Card, type GameState } from '@primo-poker/shared'
 import { DeckManager, Hand } from '@primo-poker/core'
 import type { GameTablePlayer as Seat, GameTableState as Table } from './game-table-do'
 
@@ -10,10 +10,12 @@ export interface Pot {
 export type CashGame = GameState & {
   contributions: Record<string, number>
   pots: Pot[]
+  refunds?: { playerId: string; amount: number }[]
   winners?: { playerId: string; amount: number }[]
   deadline?: number
   legacyPot?: number
   announced?: boolean
+  flopPlayers?: number
 }
 
 export function ordered(t: Table) {
@@ -61,16 +63,55 @@ function updatePots(g: CashGame, live: Seat[]) {
   g.sidePots = g.pots.slice(1).map(p => p.amount)
 }
 
+// Omaha High requires exactly two private cards and three board cards.
+export function rankHand(hole: Card[], board: Card[]) {
+  if (hole.length === 2) return Hand.evaluate([...hole, ...board])
+  if (hole.length !== 4 || board.length !== 5) throw Error('Incomplete Omaha hand')
+  let best: ReturnType<typeof Hand.evaluate> | undefined
+  for (let i = 0; i < 4; i++)
+    for (let j = i + 1; j < 4; j++)
+      for (let a = 0; a < 5; a++)
+        for (let b = a + 1; b < 5; b++) {
+          const hand = Hand.evaluate([
+            hole[i]!,
+            hole[j]!,
+            ...board.filter((_, k) => k !== a && k !== b),
+          ])
+          if (!best || Hand.compareHands(hand, best) < 0) best = hand
+        }
+  return best!
+}
+
+// This projection is only sent to connected table clients at hand completion.
+export function showdownCards(t: Table) {
+  if (t.game?.phase !== GamePhase.FINISHED || t.game.communityCards.length !== 5) return []
+  const live = ordered(t).filter(
+    p => playing(p) && p.holeCards.length === (t.config.gameType === 'omaha' ? 4 : 2)
+  )
+  return live.length < 2 ? [] : live.map(p => ({ playerId: p.id, cards: p.holeCards }))
+}
+
 export function settle(t: Table) {
   const g = t.game!
   if (g.phase === GamePhase.FINISHED) return
   const live = ordered(t).filter(playing)
   if (!live.length) throw Error('Empty showdown')
+  // Return the uncalled portion separately. A player who loses every
+  // contested pot must not be reported as a winner for getting change.
+  g.refunds = []
+  if (live.length > 1) {
+    const [top, second] = Object.entries(g.contributions).sort((a, b) => b[1] - a[1])
+    if (top && second && top[1] > second[1] && live.some(p => p.id === top[0])) {
+      const amount = top[1] - second[1]
+      g.refunds.push({ playerId: top[0], amount })
+      g.contributions[top[0]] = second[1]
+      t.players.get(top[0])!.chips += amount
+      g.pot -= amount
+    }
+  }
   updatePots(g, live)
   const rankings = new Map(
-    live.length > 1
-      ? live.map(p => [p.id, Hand.evaluate([...p.holeCards, ...g.communityCards])] as const)
-      : []
+    live.length > 1 ? live.map(p => [p.id, rankHand(p.holeCards, g.communityCards)] as const) : []
   )
   const payouts = new Map<string, number>()
   // Break odd-chip ties clockwise starting left of the dealer.
@@ -108,6 +149,7 @@ function street(t: Table) {
   const g = t.game!
   t.deck.pop() // burn
   const flop = g.phase === GamePhase.PRE_FLOP
+  if (flop) g.flopPlayers = ordered(t).filter(playing).length
   g.phase = flop ? GamePhase.FLOP : g.phase === GamePhase.FLOP ? GamePhase.TURN : GamePhase.RIVER
   for (let i = 0; i < (flop ? 3 : 1); i++) g.communityCards.push(t.deck.pop()!)
   for (const p of t.players.values()) {
@@ -133,7 +175,7 @@ function advance(t: Table, seat: number) {
     if (due.length) {
       const actor = after(due, seat)
       if (actor.id !== g.activePlayerId || !g.deadline) {
-        g.deadline = Date.now() + Math.max(10, Math.min(120, t.config.timeBank || 30)) * 1000
+        g.deadline = Date.now() + Math.max(1, Math.min(120, t.config.timeBank || 30)) * 1000
       }
       g.activePlayerId = actor.id
       return
@@ -158,7 +200,9 @@ export function startHand(t: Table) {
   t.deck = new DeckManager().cards
   for (const p of t.players.values()) {
     p.waiting = !players.includes(p)
-    p.holeCards = p.waiting ? [] : [t.deck.pop()!, t.deck.pop()!]
+    p.holeCards = p.waiting
+      ? []
+      : Array.from({ length: t.config.gameType === 'omaha' ? 4 : 2 }, () => t.deck.pop()!)
     p.currentBet = 0
     p.isFolded = p.hasActed = false
   }
@@ -172,7 +216,7 @@ export function startHand(t: Table) {
     phase: GamePhase.PRE_FLOP,
     currentBet: t.config.bigBlind,
     minRaise: t.config.bigBlind,
-    contributions: {},
+    contributions: Object.fromEntries(players.map(p => [p.id, 0])),
     communityCards: [],
     sidePots: [],
     pots: [],
@@ -214,6 +258,8 @@ export function act(t: Table, id: string, action: string, amount?: number): stri
     const shove = action.startsWith('all')
     const add = shove ? p.chips : amount
     if (!add || !Number.isSafeInteger(add) || add <= 0 || add > p.chips) return 'Invalid bet amount'
+    if (t.config.bettingStructure === 'pot_limit' && add > g.pot + 2 * due)
+      return 'Bet exceeds pot limit'
     const raise = add - due
     if (raise <= 0 && !shove) return 'Raise must exceed current bet'
     if (raise > 0) {

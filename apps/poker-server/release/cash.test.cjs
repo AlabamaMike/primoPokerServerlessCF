@@ -41,12 +41,10 @@ const table = (...stacks) => ({
   tableId: crypto.randomUUID(),
 });
 const cards = s =>
-  s
-    .split(' ')
-    .map(c => ({
-      rank: c.slice(0, -1),
-      suit: { s: 'spades', c: 'clubs', h: 'hearts', d: 'diamonds' }[c.at(-1)],
-    }));
+  s.split(' ').map(c => ({
+    rank: c.slice(0, -1),
+    suit: { s: 'spades', c: 'clubs', h: 'hearts', d: 'diamonds' }[c.at(-1)],
+  }));
 test('folded contributions fund only their layers', () => {
   assert.deepEqual(splitPots({ a: 10, b: 30, c: 50, d: 20 }, ['a', 'b', 'c']), [
     { amount: 40, eligible: ['a', 'b', 'c'] },
@@ -65,8 +63,10 @@ test('strongest short stack wins main pot, second wins side, excess returned', (
   assert.equal(t.game.phase, 'finished');
   assert.deepEqual(
     t.game.pots.map(p => p.amount),
-    [30, 40, 20]
+    [30, 40]
   );
+  assert.deepEqual(t.game.refunds, [{ playerId: '2', amount: 20 }]);
+  assert(!t.game.winners.some(w => w.playerId === '2'));
   assert.deepEqual(
     [...t.players.values()].map(p => p.chips),
     [30, 40, 20]
@@ -87,6 +87,10 @@ test('tied pot splits with the odd chip left of dealer and no folded winner', ()
   g.communityCards = cards('As Ks Qs Js 10s');
   t.players.get('2').isFolded = true;
   settle(t);
+  assert.deepEqual(
+    engine.exports.showdownCards(t).map(p => p.playerId),
+    ['0', '1']
+  );
   assert.deepEqual(g.winners, [
     { playerId: '1', amount: 8 },
     { playerId: '0', amount: 7 },
@@ -266,4 +270,20 @@ test('lost reserve and settlement responses replay exactly once after both objec
     ledger.transactions[playerId].map(x => x.type),
     ['deposit', 'buy_in', 'cash_out']
   );
+});
+
+test('Omaha high must use two hole cards and three board cards, pot limit caps a raise', () => {
+  const t = table(100, 100);
+  Object.assign(t.config, { gameType: 'omaha', bettingStructure: 'pot_limit' });
+  startHand(t);
+  assert.equal(t.players.get('0').holeCards.length, 4);
+  assert.match(act(t, '0', 'raise', 6), /pot limit/i);
+  assert.equal(act(t, '0', 'raise', 5), undefined);
+  // The royal flush on board cannot be played. A single spade cannot make a flush.
+  t.players.get('0').holeCards = cards('9s Ah Ad 5c');
+  t.players.get('1').holeCards = cards('2s 3s 7h 6c');
+  assert.equal(act(t, '1', 'call'), undefined);
+  t.game.communityCards = cards('As Ks Qs Js 10s');
+  settle(t);
+  assert.deepEqual(t.game.winners, [{ playerId: '1', amount: 12 }]);
 });

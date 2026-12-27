@@ -89,12 +89,12 @@ export class FriendRepository implements IFriendRepository {
   }
 
   async removeFriend(userId: string, friendId: string): Promise<void> {
-    // Delete the friendship (works both ways)
-    await this.db.prepare(`
-      DELETE FROM friend_relationships 
-      WHERE ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
-        AND status = 'accepted'
-    `).bind(userId, friendId, friendId, userId).run();
+    const result = await this.db.prepare(`
+      DELETE FROM friend_relationships WHERE status='accepted'
+        AND (sender_id=?1 OR receiver_id=?1)
+        AND (CAST(id AS TEXT)=?2 OR (sender_id=?1 AND receiver_id=?2) OR (receiver_id=?1 AND sender_id=?2))
+    `).bind(userId,friendId).run();
+    if (!result.meta.changes) throw new FriendRequestNotFoundError();
   }
 
   async getFriends(userId: string): Promise<FriendWithUserInfo[]> {
@@ -123,20 +123,22 @@ export class FriendRepository implements IFriendRepository {
     return results.results.map(row => this.mapToFriendWithUserInfo(row as unknown as FriendWithUserInfoRow));
   }
 
-  async getPendingRequests(userId: string): Promise<FriendWithUserInfo[]> {
+  async getPendingRequests(userId: string, sent = false): Promise<FriendWithUserInfo[]> {
+    const other = sent ? 'receiver_id' : 'sender_id';
+    const owner = sent ? 'sender_id' : 'receiver_id';
     const results = await this.db.prepare(`
       SELECT 
         fr.id as friendship_id,
-        fr.sender_id as user_id,
+        fr.${other} as user_id,
         u.username,
         u.username as display_name,
         fr.status,
         fr.created_at,
         pos.is_online
       FROM friend_relationships fr
-      JOIN players u ON u.id = fr.sender_id
+      JOIN players u ON u.id = fr.${other}
       LEFT JOIN player_online_status pos ON pos.player_id = u.id
-      WHERE fr.receiver_id = ? AND fr.status = 'pending'
+      WHERE fr.${owner} = ? AND fr.status = 'pending'
       ORDER BY fr.created_at DESC
     `).bind(userId).all();
 

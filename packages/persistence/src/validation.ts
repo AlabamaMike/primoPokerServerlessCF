@@ -11,14 +11,16 @@ export const walletInitializeSchema = z.object({
 })
 
 export const walletDepositSchema = z.object({
+  idempotencyKey: z.string().min(1).max(128).optional(),
+  method: z.enum(['credit_card', 'bank']).optional(),
   playerId: z.string().min(1).max(100),
-  amount: z.number().positive().max(1000000),
+  amount: z.number().int().positive().max(1000000),
   description: z.string().max(500).optional()
 })
 
 export const walletWithdrawSchema = z.object({
   playerId: z.string().min(1).max(100),
-  amount: z.number().positive().max(1000000),
+  amount: z.number().int().positive().max(1000000),
   description: z.string().max(500).optional()
 })
 

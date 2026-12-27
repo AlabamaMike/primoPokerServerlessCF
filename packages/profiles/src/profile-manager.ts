@@ -50,8 +50,8 @@ export const AchievementSchema = z.object({
 
 export const CreateProfileDataSchema = z.object({
   playerId: z.string().uuid(),
-  displayName: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/, {
-    message: 'Display name can only contain letters, numbers, underscores, and hyphens'
+  displayName: z.string().trim().min(3).max(20).regex(/^[a-zA-Z0-9_ -]+$/, {
+    message: 'Display name can only contain letters, numbers, spaces, underscores, and hyphens'
   }),
   bio: z.string().max(500).optional(),
   avatarUrl: z.string().url().regex(/^https?:\/\//i).optional(),
@@ -62,8 +62,8 @@ export const CreateProfileDataSchema = z.object({
 });
 
 export const UpdateProfileDataSchema = z.object({
-  displayName: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/, {
-    message: 'Display name can only contain letters, numbers, underscores, and hyphens'
+  displayName: z.string().trim().min(3).max(20).regex(/^[a-zA-Z0-9_ -]+$/, {
+    message: 'Display name can only contain letters, numbers, spaces, underscores, and hyphens'
   }).optional(),
   bio: z.string().max(500).optional(),
   avatarUrl: z.string().url().regex(/^https?:\/\//i).optional(),

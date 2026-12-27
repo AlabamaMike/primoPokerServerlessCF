@@ -18,6 +18,13 @@ async function api(route, token, body, status = 200, method = body ? 'POST' : 'G
         agent: agent || false,
         method,
         headers: {
+          Origin: 'https://frontend.example',
+          ...(method === 'OPTIONS'
+            ? {
+                'Access-Control-Request-Method': 'POST',
+                'Access-Control-Request-Headers': 'authorization,content-type,idempotency-key',
+              }
+            : {}),
           ...(token ? { Authorization: 'Bearer ' + token } : {}),
           ...(body ? { 'Content-Type': 'application/json' } : {}),
         },
@@ -25,13 +32,25 @@ async function api(route, token, body, status = 200, method = body ? 'POST' : 'G
       r => {
         let b = '';
         r.on('data', c => (b += c));
-        r.on('end', () => ok([r.statusCode, b]));
+        r.on('end', () => ok([r.statusCode, b, r.headers]));
       }
     );
     req.setTimeout(14000, () => req.destroy(new Error('timeout')));
     req.on('error', fail);
     req.end(body ? JSON.stringify(body) : undefined);
   });
+  if (!route.startsWith('auth/'))
+    assert.equal(
+      res[2]['access-control-allow-origin'],
+      '*',
+      route + ' ' + method + ' ' + res[0] + ' CORS'
+    );
+  if (method === 'OPTIONS') {
+    for (const field of ['authorization', 'content-type', 'idempotency-key'])
+      assert(res[2]['access-control-allow-headers'].toLowerCase().includes(field));
+    assert(res[2]['access-control-allow-methods'].includes('POST'));
+  }
+  if (status === 429) assert(Number(res[2]['retry-after']) > 0, 'Retry-After required');
   if (status === 204 && res[0] === status) return;
   let out;
   try {
@@ -41,7 +60,9 @@ async function api(route, token, body, status = 200, method = body ? 'POST' : 'G
   }
   if (res[0] !== status || (status < 300 && !out.success))
     throw Error(route + ' returned ' + res[0] + ' ' + JSON.stringify(out.error)?.slice(0, 155));
-  return out.data;
+  if (route === 'profiles/me' && method === 'GET' && status === 200)
+    assert(!('displayName' in out));
+  return status >= 400 ? out.error : out.data;
 }
 async function user() {
   const username = 'test' + crypto.randomUUID().slice(0, 8),
@@ -56,12 +77,13 @@ async function user() {
   const me = await api('players/me', token);
   assert.equal(me.id, reg.user.id);
   console.log('PASS register, reject bad password, login, refresh, profile');
-  return { token, id: me.id, refresh: u.tokens.refreshToken };
+  assert.equal(me.chipCount, 10000);
+  return { token, username, id: me.id, refresh: u.tokens.refreshToken };
 }
 
 async function social(a, b) {
   const put = (data, status) => api('profiles/me', b.token, data, status, 'PUT');
-  const name = 'Name_' + b.id.slice(0, 8);
+  const name = 'Name ' + b.id.slice(0, 8);
   const search = () => api('profiles?search=' + name.toLowerCase(), a.token);
   const publicPath = 'profiles/' + b.id;
   await api('profiles/me', null, null, 401);
@@ -70,6 +92,10 @@ async function social(a, b) {
   const fresh = await api('profiles/me', b.token);
   assert.equal(fresh.playerId, b.id);
   assert.equal(fresh.isPublic, false);
+  assert((await put({ displayName: 'x' }, 400)).fields.displayName);
+  const stats = () => api('players/' + b.id + '/statistics', a.token);
+  assert.equal((await api('players/me/statistics', b.token)).statistics[0].handsPlayed, 0);
+  await api('players/' + b.id + '/statistics', a.token, null, 403);
   await put({ countryCode: 'bad' }, 400);
   const created = await put({ playerId: a.id, displayName: name, bio: 'hello', countryCode: 'US' });
   assert.equal(created.playerId, b.id);
@@ -77,6 +103,7 @@ async function social(a, b) {
   await api(publicPath, a.token, null, 404);
   assert.deepEqual(await search(), []);
   await put({ isPublic: true });
+  assert.equal((await stats()).statistics[0].handsPlayed, 0);
   const found = (await search())[0];
   assert.equal(found.playerId, b.id);
   assert.equal(found.bio, 'hello');
@@ -101,6 +128,8 @@ async function social(a, b) {
   await send(a, b.id, 409);
   await send(b, a.id, 409);
   assert.deepEqual(await requests(a), []);
+  for (const path of ['requests/sent', 'outgoing', 'sent'])
+    assert.equal((await api('friends/' + path, a.token)).requests[0].userId, b.id);
   const pending = (await requests(b))[0];
   assert.equal(pending.userId, a.id);
   assert.equal(pending.friendshipId, first.id);
@@ -123,6 +152,37 @@ async function social(a, b) {
     'PASS friend requests, validation, duplicate and crossed requests, reject, retry, accept, remove'
   );
 
+  const third = await send(a, b.id);
+  await decide(b, third.id, 'decline');
+  const fourth = await send(a, b.id);
+  await decide(b, fourth.id, 'accept');
+  await api('friends/' + crypto.randomUUID(), a.token, null, 404, 'DELETE');
+  await api('friends/' + fourth.id, a.token, null, 200, 'DELETE');
+  assert.deepEqual(await friends(b), []);
+  await api('friends/' + fourth.id, a.token, null, 404, 'DELETE');
+  const lookup = async () => (await api('players/search?q=' + b.username, a.token)).players;
+  assert.equal((await lookup())[0].playerId, b.id);
+  await api('notes', null, null, 401);
+  await api('notes', a.token, { subjectId: b.id, note: 'private text' }, 201);
+  assert.equal((await api('notes', a.token)).notes[0].note, 'private text');
+  assert.deepEqual((await api('notes', b.token)).notes, []);
+  await api('notes/' + b.id, b.token, null, 404);
+  await api('notes/' + b.id, a.token, { note: 'changed' }, 200, 'PUT');
+  assert.equal((await api('notes/search?q=changed', a.token)).notes[0].subjectId, b.id);
+  await api('notes/' + b.id, a.token, null, 200, 'DELETE');
+  assert.deepEqual((await api('notes', a.token)).notes, []);
+  await send(a, b.id);
+  await api('blocks', b.token, { blockedId: a.id });
+  assert.equal((await api('blocks', b.token)).blocks[0].blockedId, a.id);
+  assert.deepEqual(await requests(b), []);
+  assert.deepEqual(await lookup(), []);
+  await send(a, b.id, 403);
+  await api('players/' + a.id + '/block', b.token, null, 200, 'DELETE');
+  const last = await send(a, b.id);
+  await decide(b, last.id, 'accept');
+  console.log(
+    'PASS outgoing, decline, relationship ID removal, private notes, search and blocking'
+  );
   await put({ isPublic: false });
   assert.deepEqual(await search(), []);
   await api(publicPath, null, null, 404);
@@ -149,7 +209,10 @@ async function discovery(a, b, table) {
   assert.equal((await api('tables?tableId=' + id))[0].id, id);
   await api('tables/' + crypto.randomUUID(), b.token, null, 404);
   assert(!JSON.stringify(await api('tables/' + hidden.tableId)).includes(secret));
-  await api('tables/' + hidden.tableId + '/join', b.token, { buyIn: 100 }, 403);
+  assert.equal(
+    (await api('tables/' + hidden.tableId + '/join', b.token, { buyIn: 100 }, 403)).message,
+    'Invalid table password'
+  );
   await api('tables/' + hidden.tableId + '/join', b.token, { buyIn: 100, password: secret });
   await api('tables/' + hidden.tableId + '/leave', b.token, {});
   const lobby = await api('lobby/tables?stakes=low&seats_available=2-2&game_type=texas_holdem');
@@ -163,6 +226,13 @@ async function discovery(a, b, table) {
   assert(page.pagination.hasMore);
   const next = await api('lobby/tables?limit=1&cursor=' + page.pagination.cursor);
   assert.notEqual(page.tables[0].id, next.tables[0].id);
+  for (const key of ['page=2', 'offset=1'])
+    assert.equal((await api('lobby/tables?limit=1&' + key)).tables[0].id, next.tables[0].id);
+  const lookup = async extra =>
+    (await api('lobby/tables?search=' + encodeURIComponent(table.config.name) + extra)).tables;
+  assert.equal((await lookup('&gameType=texas_holdem&minStakes=2&hasSeats=true'))[0].id, id);
+  for (const extra of ['&gameType=omaha', '&minStakes=3', '&hasSeats=false'])
+    assert.equal((await lookup(extra)).length, 0);
   console.log(
     'PASS cross-player discovery, hidden and password-protected tables, filtering and pagination'
   );
@@ -226,6 +296,7 @@ async function play(players, table) {
   const other = players.find(u => u.id !== s.activePlayerId);
   try {
     for (const u of players) await connect(u, table);
+    assert.equal((await api('friends', players[0].token)).friends[0].isOnline, true);
     await api(route + '/action', other.token, { action: 'fold' }, 400);
     const cards = await Promise.all(players.map(u => wait(u, 'hole_cards')));
     assert.equal(new Set(cards.flatMap(c => c.cards.map(k => JSON.stringify(k)))).size, 4);
@@ -245,6 +316,11 @@ async function play(players, table) {
     assert.equal(phases.join(','), 'pre_flop,pre_flop,flop,flop,turn,turn,river,river');
     for (const u of players) {
       const result = await wait(u, 'hand_complete');
+      assert.deepEqual(
+        result.showdown,
+        players.map((p, i) => ({ playerId: p.id, cards: cards[i].cards }))
+      );
+      u.messages = [];
       assert.equal(
         result.winners.reduce((sum, p) => sum + p.amount, 0),
         4
@@ -263,6 +339,7 @@ async function play(players, table) {
     await api(route + '/action', actor.token, { action: 'fold' });
     s = await state();
     assert.equal(s.phase, 'finished');
+    for (const u of players) assert.deepEqual((await wait(u, 'hand_complete')).showdown, []);
     assert.equal(s.pot, 0);
     assert.equal(
       s.players.reduce((sum, p) => sum + p.chips, 0),
@@ -343,8 +420,9 @@ async function phaseOne(config) {
   const g = s.gameState;
   assert.equal(g.communityCards.length, 5);
   assert(g.sidePots.length >= 7);
+  const returns = [...g.winners, ...g.refunds];
   assert.equal(
-    g.winners.reduce((n, w) => n + w.amount, 0),
+    returns.reduce((n, w) => n + w.amount, 0),
     total
   );
   for (const pot of g.pots) {
@@ -362,12 +440,70 @@ async function phaseOne(config) {
   );
   fresh.forEach((u, i) =>
     assert.deepEqual(balances[i], [
-      10000 - stakes[i] + (g.winners.find(w => w.playerId === u.id)?.amount ?? 0),
+      10000 -
+        stakes[i] +
+        returns.filter(w => w.playerId === u.id).reduce((n, w) => n + w.amount, 0),
       0,
     ])
   );
   console.log(
     'PASS nine seats, duplicate and unfunded joins, late joiners, deferred all-in exit, layered awards and exact wallet conservation'
+  );
+
+  for (const action of ['call', 'raise']) {
+    const [short, big, late] = fresh.slice(5, 8);
+    const shortId = await create({ maxPlayers: 3, maxBuyIn: 500 });
+    const path = 'tables/' + shortId;
+    const move = (u, action, amount) => api(path + '/action', u.token, { action, amount });
+    await api(path + '/join', short.token, { buyIn: 92 });
+    await api(path + '/join', big.token, { buyIn: 312 });
+    await move(short, 'call');
+    await api(path + '/join', late.token, { buyIn: 100 });
+    await move(big, 'check');
+    const flop = await api(path);
+    assert.equal(flop.phase, 'flop');
+    assert.equal(flop.activePlayerId, big.id);
+    assert(flop.players.find(p => p.id === late.id).waiting);
+    await api(path + '/action', late.token, { action: 'fold' }, 400);
+    await move(big, 'bet', 310);
+    const facing = await api(path);
+    assert.equal(facing.activePlayerId, short.id);
+    assert.equal(facing.gameState.currentBet, 310);
+    assert.equal(facing.players.find(p => p.id === short.id).chips, 90);
+    assert(!JSON.stringify(facing).includes('holeCards'));
+    await connect(short, shortId);
+    try {
+      await wait(short, 'hole_cards');
+      short.socket.send(
+        JSON.stringify({
+          type: 'player_action',
+          payload: { action, ...(action === 'raise' ? { amount: 90 } : {}) },
+        })
+      );
+      const ack = await wait(short, 'action_success');
+      assert.equal(ack.action, 'call');
+      const complete = await wait(short, 'hand_complete');
+      assert.deepEqual(complete.refunds, [{ playerId: big.id, amount: 220 }]);
+      assert.equal(
+        complete.winners.reduce((n, p) => n + p.amount, 0),
+        184
+      );
+      assert.equal(complete.communityCards.length, 5);
+      assert.deepEqual(
+        complete.showdown.map(p => p.playerId),
+        [short.id, big.id]
+      );
+      assert(complete.showdown.every(p => p.cards.length === 2));
+      const final = await api(path);
+      assert(!JSON.stringify(final).includes('holeCards') && !final.gameState.showdown);
+      assert.equal(final.players.find(p => p.id === late.id).chips, 100);
+      await Promise.all(final.players.map(p => api(path + '/leave', find(p.id).token, {})));
+    } finally {
+      short.socket?.terminate();
+    }
+  }
+  console.log(
+    'PASS 90 facing 310 by call and stack-sized raise, 220 returned, 184 awarded, waiting seat excluded'
   );
 
   const [a, b] = fresh.slice(2, 4);
@@ -400,6 +536,7 @@ async function phaseOne(config) {
     await connect(actor, id);
     assert.deepEqual((await wait(actor, 'hole_cards')).cards, cards.cards);
     assert.equal((await snapshot()).gameState.gameId, s.gameState.gameId);
+    assert.equal((await snapshot()).gameState.deadline, s.gameState.deadline);
     assert.deepEqual(await balance(actor), [before - 100, 100]);
     actor.socket.send(JSON.stringify({ type: 'stand_up', payload: { playerId: other.id } }));
     assert.match((await wait(actor, 'error')).error, /identity/i);
@@ -425,11 +562,12 @@ async function phaseOne(config) {
     actor.socket?.terminate();
   }
   // An action timeout is separate from the disconnect grace period.
-  const timerId = await create({ timeBank: 10 });
+  const timerId = await create({ timeBank: 4 });
   const timerPath = 'tables/' + timerId;
   for (const u of [a, b]) await api(timerPath + '/join', u.token, { buyIn: 100 });
   const opening = await api(timerPath);
-  await pause(11000);
+  assert(opening.gameState.deadline - Date.parse(opening.gameState.timestamp) <= 4100);
+  await pause(4600);
   const timedOut = await api(timerPath);
   assert.equal(timedOut.phase, 'finished');
   assert.equal(timedOut.gameState.winners[0].playerId, opening.gameState.bigBlindId);
@@ -438,12 +576,98 @@ async function phaseOne(config) {
   await Promise.all(fresh.map(u => api('auth/logout', u.token, {})));
 }
 
+async function omaha(config) {
+  const pair = await Promise.all([extraUser(), extraUser()]);
+  const { tableId } = await api('tables', pair[0].token, {
+    ...config,
+    gameType: 'omaha',
+    maxBuyIn: 500,
+    bettingStructure: 'pot_limit',
+    isPrivate: true,
+  });
+  const route = 'tables/' + tableId;
+  try {
+    for (const u of pair) {
+      await api(route + '/join', u.token, { buyIn: 500 });
+      assert.equal((await api('players/me', u.token)).chipCount, 9500);
+      const balance = await api('wallet/balance', u.token);
+      assert.deepEqual([balance.balance, balance.pending], [9500, 500]);
+      await connect(u, tableId);
+    }
+    const hands = await Promise.all(pair.map(u => wait(u, 'hole_cards')));
+    assert.deepEqual(
+      hands.map(h => h.cards.length),
+      [4, 4]
+    );
+    assert.equal(new Set(hands.flatMap(h => h.cards).map(c => JSON.stringify(c))).size, 8);
+    const state = await api(route);
+    const actor = pair.find(u => u.id === state.activePlayerId);
+    await api(route + '/action', actor.token, { action: 'raise', amount: 6 }, 400);
+    await api(route + '/action', actor.token, { action: 'fold' });
+    for (const u of pair) {
+      const expected = u === actor ? 499 : 501;
+      await api(route + '/leave', u.token, {});
+      assert.equal((await api('wallet/balance', u.token)).balance, 9500 + expected);
+      const rows = (await api('wallet/transactions', u.token)).transactions.filter(
+        t => t.tableId === tableId
+      );
+      assert.deepEqual(
+        rows.map(t => t.amount).sort((a, b) => a - b),
+        [-500, expected]
+      );
+    }
+    console.log(
+      'PASS Omaha four private cards each, pot limit, 500 buy-in, win/loss, cash-out and ledger'
+    );
+  } finally {
+    for (const u of pair) u.socket?.terminate();
+  }
+}
+
+async function browserWallet() {
+  await Promise.all(
+    [
+      '',
+      '/balance',
+      '/transactions',
+      '/deposit',
+      '/withdraw',
+      '/buyin',
+      '/cashout',
+      '/transfer',
+    ].map(s => api('wallet' + s, null, null, 204, 'OPTIONS'))
+  );
+  await api('wallet', null, null, 401);
+  const { token } = await extraUser();
+  const post = (amount, status = 200, key) =>
+    api('wallet/deposit', token, { amount, method: 'bank', idempotencyKey: key }, status);
+  const key = crypto.randomUUID();
+  await post(10.5, 400);
+  const first = await post(50000, 200, key);
+  assert.deepEqual(await post(50000, 200, key), first);
+  await post(1, 409, key);
+  assert.match(JSON.stringify(await post(1, 400)), /daily deposit/i);
+  assert.equal((await api('players/me', token)).chipCount, 60000);
+  assert.equal(
+    (await api('wallet/transactions', token)).transactions.filter(
+      t => t.type === 'deposit' && t.id === first.transactionId
+    ).length,
+    1
+  );
+  for (let i = 0; i < 10; i++) assert.equal((await api('wallet', token)).wallet.balance, 60000);
+  await api('wallet', token, null, 429);
+  console.log(
+    'PASS wallet preflight, whole chips, receipt replay, key conflict, daily cap and 429'
+  );
+}
+
 async function main() {
+  await browserWallet();
   await api('players/me', null, null, 401);
   const a = await user(),
     b = await user();
   const table = await api('tables', a.token, {
-    name: 'Staging QA',
+    name: 'QA ' + crypto.randomUUID().slice(0, 10),
     gameType: 'texas_holdem',
     bettingStructure: 'no_limit',
     gameFormat: 'cash',
@@ -455,6 +679,7 @@ async function main() {
   });
   const id = table.tableId;
   assert.ok(id, 'table created');
+  await omaha(table.config);
   await discovery(a, b, table);
   await social(a, b);
   await wallet(a, id);
@@ -463,7 +688,24 @@ async function main() {
   assert.equal((await api('wallet/balance', b.token)).balance, 10020);
   assert.equal((await api('wallet/balance', a.token)).balance, 9980);
   console.log('PASS chip transfer and both balances');
+  await api('profiles/me', b.token, { isPublic: true }, 200, 'PUT');
   await play([a, b], id);
+  assert.equal((await api('friends', a.token)).friends[0].isOnline, false);
+  const own = (await api('players/' + a.id + '/statistics', a.token)).statistics[0];
+  const peer = (await api('players/' + b.id + '/statistics', a.token)).statistics[0];
+  assert.equal(own.handsPlayed, 2);
+  assert.equal(own.winnings + peer.winnings, 0);
+  const board = async () => (await api('leaderboards?playerIds=' + a.id + ',' + b.id)).leaderboard;
+  assert.deepEqual(
+    (await board()).map(r => r.playerId),
+    [b.id]
+  );
+  await api('profiles/me', b.token, { isPublic: false }, 200, 'PUT');
+  assert.deepEqual(await board(), []);
+  const stats = (await api('lobby/tables?search=' + encodeURIComponent(table.config.name)))
+    .tables[0].statistics;
+  assert.deepEqual(stats, { avgPot: 3.5, handsPerHour: 2, playersPerFlop: 1 });
+  console.log('PASS live presence, statistics, public-only rankings and live table metrics');
   const empty = (await api('tables')).find(t => t.id === id);
   assert.equal(empty.playerCount, 0);
   assert.equal(empty.isActive, false);

@@ -1,3 +1,6 @@
+import { initializeActivity, activityQuery, publishEvent, readScores, recordDetail } from './poker-activity'
+import type { tournamentView } from './sit-and-go'
+import type { GameTableState } from './game-table-do'
 // Only the game objects publish summaries. The Worker exposes read-only projections.
 export interface TableSummary {
   id: string
@@ -33,6 +36,22 @@ interface Query {
 }
 
 export type Result = {
+  detail?: {
+    gameId: string
+    gameType: string
+    format: 'cash' | 'tournament'
+    dealerId: string
+    smallBlindId: string
+    bigBlindId: string
+    smallBlind: number
+    actions: NonNullable<GameTableState['actions']>
+    truncated: boolean
+    communityCards: unknown[]
+    showdown: { playerId: string; cards: unknown[] }[]
+    pots: unknown[]
+    refunds: unknown[]
+    winners: unknown[]
+  }
   hand: number
   time: number
   blind: number
@@ -55,6 +74,7 @@ export class LobbyDirectory {
   constructor(state: DurableObjectState) {
     this.state = state
     this.sql = state.storage.sql
+    initializeActivity(this.sql)
     this.sql.exec(`CREATE TABLE IF NOT EXISTS listings (
       id TEXT PRIMARY KEY, activity INTEGER, revision INTEGER, summary TEXT
     )`)
@@ -70,13 +90,16 @@ export class LobbyDirectory {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
+    if (['/events','/history','/monitor'].includes(path)) return activityQuery(this.sql, path, request)
     if (path === '/activity' && request.method === 'PUT') {
-      const { room, online, results } = await request.json<{
+      const { room, online, results, event } = await request.json<{
         room: string
         online: string[]
         results: Result[]
+        event?: ReturnType<typeof tournamentView>
       }>()
       this.state.storage.transactionSync(() => {
+        if (event) publishEvent(this.sql, event)
         this.sql.exec('DELETE FROM online WHERE room=?', room)
         for (const id of online)
           this.sql.exec('INSERT OR IGNORE INTO online VALUES (?,?)', room, id)
@@ -91,6 +114,8 @@ export class LobbyDirectory {
             )
             .toArray()
           if (!written.length) continue
+          recordDetail(this.sql, room, r)
+          if (r.detail?.format === 'tournament') continue
           for (const { id, paid, award } of r.players) {
             this.sql.exec(
               `INSERT INTO scores VALUES (?,?,1,?,?,?,?,?)
@@ -114,25 +139,13 @@ export class LobbyDirectory {
         [...this.sql.exec('SELECT DISTINCT player FROM online')].map(r => r.player)
       )
     if (path === '/scores') {
-      const { start, end, player } = await request.json<{
+      const { start, end, player, gameType = 'all' } = await request.json<{
         start: number
         end: number
         player: string | null
+        gameType?: string
       }>()
-      return Response.json(
-        this.sql
-          .exec(
-            `SELECT player as playerId,sum(hands) as handsPlayed,sum(wins) as handsWon,
-        sum(net) as winnings,round(100.0*sum(bb)/sum(hands),2) as winRate,
-        coalesce(round(100.0*sum(net)/nullif(sum(paid),0),2),0) as roi,max(played) as lastActiveAt
-        FROM scores WHERE day BETWEEN ? AND ? AND (? IS NULL OR player=?) GROUP BY player`,
-            start,
-            end,
-            player,
-            player
-          )
-          .toArray()
-      )
+      return Response.json(readScores(this.sql, start, end, player, gameType))
     }
     if (path !== '/tables') return new Response(null, { status: 404 })
     const cutoff = Date.now() - 24 * 3600_000

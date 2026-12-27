@@ -671,6 +671,41 @@ export function generateOpenAPISpec(): string {
     description:rates, parameters:[...periods,query('limit',z.number()),query('offset',z.number()),query('sortOrder'),query('sortBy')],
     responses:{200:{description:'Ranked players and pagination'}}
   });
+  const paging = [query('limit', z.number().int().min(1).max(50)), query('offset', z.number().int().min(0))];
+  generator.addEndpoint('/api/tournaments','get',{
+    operationId:'listTournaments',summary:'List public sit-and-go tournaments',security:false,
+    parameters:[...paging, query('status')],responses:{200:{description:'Tournament list and pagination'}}
+  });
+  generator.addEndpoint('/api/tournaments','post',{
+    operationId:'createTournament',summary:'Create a single-table winner-take-all event',
+    requestBody:{schema:z.object({name:z.string().min(1).max(50),buyIn:z.number().int().min(10).max(50000),
+      maxPlayers:z.number().int().min(2).max(9).optional(),handsPerLevel:z.number().int().min(1).max(100).optional(),
+      gameType:z.enum(['texas_holdem','omaha']).optional(),bettingStructure:z.enum(['no_limit','pot_limit']).optional(),
+      bigBlind:z.number().int().min(2).optional(),timeBank:z.number().int().min(5).max(120).optional()})},
+    responses:{200:{description:'Registering tournament with tableId'},400:{description:'Invalid settings'}}
+  });
+  generator.addEndpoint('/api/tournaments/{id}','get',{
+    operationId:'getTournament',summary:'Read tournament status, seats, blinds and winner',security:false,
+    parameters:[param('id')],responses:{200:{description:'Current tournament'}}
+  });
+  for (const operation of ['register','unregister','cancel']) {
+    generator.addEndpoint('/api/tournaments/{id}/'+operation,'post',{
+      operationId:operation+'Tournament',summary:operation+' before the final seat is filled',parameters:[param('id')],
+      responses:{200:{description:'Updated tournament'},403:{description:'Creator required'},409:{description:'Registration conflict'}}
+    });
+  }
+  generator.addEndpoint('/api/players/me/hands','get',{
+    operationId:'myHands',summary:'My completed hands from the last 90 days',parameters:paging,
+    responses:{200:{description:'Newest first with actions, board, showdown and payouts'}}
+  });
+  generator.addEndpoint('/api/games/{gameId}/history','get',{
+    operationId:'handHistory',summary:'Read one completed hand as a participant',parameters:[param('gameId')],
+    responses:{200:{description:'Hand history'},404:{description:'Not found or not a participant'}}
+  });
+  generator.addEndpoint('/api/monitoring/summary','get',{
+    operationId:'monitoringSummary',summary:'Aggregate traffic and tournament health',security:false,
+    responses:{200:{description:'Aggregate operational metrics'},503:{description:'Directory unavailable'}}
+  });
   return generator.toJSON();
 }
 

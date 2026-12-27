@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { directory } from './routes/player-directory';
 import { IRequest, Router } from 'itty-router';
 import { 
@@ -86,10 +87,17 @@ export class PokerAPIRoutes {
     this.router.get('/api/games/:gameId', this.authenticateRequest.bind(this), this.handleGetGame.bind(this));
     this.router.get('/api/games/:gameId/history', this.authenticateRequest.bind(this), this.handleGetGameHistory.bind(this));
 
-    // Tournament routes
-    this.router.get('/api/tournaments', this.handleGetTournaments.bind(this));
-    this.router.post('/api/tournaments', this.authenticateRequest.bind(this), this.handleCreateTournament.bind(this));
-    this.router.post('/api/tournaments/:tournamentId/register', this.authenticateRequest.bind(this), this.handleRegisterTournament.bind(this));
+    this.router.get('/api/players/me/hands', this.authenticateRequest.bind(this), this.handleGetGameHistory.bind(this));
+    this.router.get('/api/monitoring/summary', (req: AuthenticatedRequest) => this.readActivity(req, 'monitor'));
+
+    // Single-table sit-and-go tournaments. Only trusted identity headers reach the table.
+    this.router.get('/api/tournaments', (req: AuthenticatedRequest) => this.readActivity(req, 'events'));
+    this.router.get('/api/tournaments/:tournamentId', (req: AuthenticatedRequest) => this.tournament(req));
+    this.router.post('/api/tournaments', this.authenticateRequest.bind(this), (req: AuthenticatedRequest) => this.tournament(req));
+    for (const operation of ['register','unregister','cancel']) {
+      this.router.post('/api/tournaments/:tournamentId/' + operation, this.authenticateRequest.bind(this),
+        (req: AuthenticatedRequest) => this.tournament(req, operation));
+    }
 
     // Lobby routes
     this.router.get('/api/lobby/tables', this.handleGetLobbyTables.bind(this));
@@ -727,38 +735,84 @@ export class PokerAPIRoutes {
   }
 
   private async handleGetGameHistory(request: AuthenticatedRequest): Promise<Response> {
-    const gameId = request.params?.gameId;
-    if (!gameId || !request.user) {
-      return this.errorResponse('Game ID and authentication required', 400);
-    }
-
-    // Implementation would fetch hand history from R2
-    return this.successResponse({ gameId, history: [] });
+    if (!request.user) return this.errorResponse('Authentication required', 401);
+    return this.readActivity(request, 'history');
   }
 
-  // Tournament handlers
-  private async handleGetTournaments(request: AuthenticatedRequest): Promise<Response> {
-    // Implementation would fetch tournaments from database
-    return this.successResponse([]);
+  private async readActivity(req: AuthenticatedRequest, kind: 'events' | 'history' | 'monitor') {
+    const lobby = req.env?.LOBBY_COORDINATOR;
+    if (!lobby) return this.errorResponse('Activity unavailable', 503);
+    const params = new URL(req.url).searchParams;
+    const game = req.params?.gameId;
+    const limit = Number(params.get('limit') ?? 20);
+    const offset = Number(params.get('offset') ?? 0);
+    const status = params.get('status');
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
+        !Number.isSafeInteger(offset) || offset < 0 || offset > 1000000 ||
+        (game && !z.string().uuid().safeParse(game).success) ||
+        (status !== null && !['registering','running','completed','cancelled','settling'].includes(status)))
+      return this.errorResponse('Invalid activity query', 400);
+    try {
+      const response = await lobby.get(lobby.idFromName('main-lobby')).fetch('https://internal/' + kind, {
+        method: 'POST',
+        body: JSON.stringify({ player: req.user?.userId, game, limit, offset, status })
+      });
+      if (!response.ok) throw Error('Directory unavailable');
+      const data = await response.json<{ history?: unknown[] }>();
+      if (game && !data.history?.length) return this.errorResponse('Hand not found', 404);
+      return this.successResponse(data);
+    } catch {
+      return this.errorResponse('Activity unavailable', 503);
+    }
   }
 
-  private async handleCreateTournament(request: AuthenticatedRequest): Promise<Response> {
-    if (!request.user) {
-      return this.errorResponse('Not authenticated', 401);
+  private async tournament(req: AuthenticatedRequest, operation?: string) {
+    const tables = req.env?.GAME_TABLES;
+    if (!tables) return this.errorResponse('Tables unavailable', 503);
+    let id = req.params?.tournamentId;
+    const creating = req.method === 'POST' && !operation;
+    if (req.method === 'POST' && !req.user) return this.errorResponse('Authentication required', 401);
+    let body = '{}';
+    if (creating) {
+      const result = z.object({
+        name: z.string().trim().min(1).max(50),
+        gameType: z.enum(['texas_holdem','omaha']).default('texas_holdem'),
+        bettingStructure: z.enum(['no_limit','pot_limit']).default('no_limit'),
+        buyIn: z.number().int().min(10).max(50000),
+        maxPlayers: z.number().int().min(2).max(9).default(6),
+        bigBlind: z.number().int().min(2).default(2),
+        handsPerLevel: z.number().int().min(1).max(100).default(5),
+        timeBank: z.number().int().min(5).max(120).default(30)
+      }).strict().safeParse(await req.json().catch(() => null));
+      if (!result.success || result.data.bigBlind > result.data.buyIn)
+        return this.errorResponse('Invalid sit-and-go settings', 400);
+      const { buyIn, handsPerLevel, ...settings } = result.data;
+      id = crypto.randomUUID();
+      const config = TableConfigSchema.parse({
+        ...settings, id, gameFormat: 'tournament', minBuyIn: buyIn, maxBuyIn: buyIn,
+        smallBlind: Math.floor(settings.bigBlind / 2)
+      });
+      body = JSON.stringify({ config, handsPerLevel });
     }
-
-    // Implementation would create tournament
-    return this.successResponse({ message: 'Tournament creation not implemented' });
-  }
-
-  private async handleRegisterTournament(request: AuthenticatedRequest): Promise<Response> {
-    const tournamentId = request.params?.tournamentId;
-    if (!tournamentId || !request.user) {
-      return this.errorResponse('Tournament ID and authentication required', 400);
+    if (!id || !z.string().uuid().safeParse(id).success) return this.errorResponse('Invalid tournament ID', 400);
+    const path = creating ? 'create-tournament' : operation ? 'tournament/' + operation : 'tournament';
+    const headers = new Headers();
+    if (req.user) {
+      headers.set('X-Player-ID', req.user.userId);
+      headers.set('X-Username', req.user.username);
+      headers.set('X-Creator-ID', req.user.userId);
     }
-
-    // Implementation would register player for tournament
-    return this.successResponse({ message: 'Tournament registration not implemented' });
+    try {
+      const res = await tables.get(tables.idFromName(id)).fetch('https://internal/' + path, {
+        method: 'POST', headers, body,
+      });
+      const data = await res.json<{ error?: string | { message?: string } }>();
+      if (!res.ok) return this.errorResponse(
+        (typeof data.error === 'string' ? data.error : data.error?.message) || 'Tournament operation rejected', res.status);
+      return this.successResponse(data);
+    } catch {
+      return this.errorResponse('Tournament temporarily unavailable. Check the table before retrying.', 503);
+    }
   }
 
   // Lobby handlers

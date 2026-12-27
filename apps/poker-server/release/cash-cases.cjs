@@ -363,4 +363,38 @@ module.exports = function register(test, engine) {
     assert.equal(received.at(-1).payload.isSpectator, true);
     assert.equal(received.at(-1).payload.isPlayer, false);
   });
+
+  test('registration expiry and interrupted tournament payouts recover through durable alarms', async () => {
+    const { GameTableDurableObject, WalletManagerDurableObject } = engine.exports;
+    const wallets = memoryObject(), seats = memoryObject();
+    const env = { WALLET_HMAC_SECRET: crypto.randomUUID() };
+    const wallet = () => new WalletManagerDurableObject(wallets, env);
+    let drop = false;
+    env.WALLET_DO = {idFromName:n=>n,get:()=>({fetch:async req=>{
+      const result = await wallet().fetch(req);
+      if (drop) { drop = false; throw Error('payout response lost'); }
+      return result;
+    }})};
+    const table = () => new GameTableDurableObject(seats, env);
+    const player = crypto.randomUUID(), id=crypto.randomUUID();
+    const call = (path,data={}) => table().fetch(new Request('https://internal/'+path,{
+      method:'POST',headers:{'X-Player-ID':player,'X-Creator-ID':player,'X-Username':'player'},
+      body:JSON.stringify(data)
+    }));
+    const config = {id,name:'test',gameType:'texas_holdem',gameFormat:'tournament',
+      bettingStructure:'no_limit',minBuyIn:50,maxBuyIn:50,smallBlind:1,bigBlind:2,ante:0,maxPlayers:2};
+    assert.equal((await call('create-tournament',{config,handsPerLevel:2})).status,200);
+    assert.equal((await call('tournament/register')).status,200);
+    const snapshot = await seats.storage.get('tableState');
+    snapshot.tournament.expiresAt = Date.now()-10;
+    await seats.storage.put('tableState',snapshot);
+    drop = true;
+    await table().alarm();
+    await table().alarm();
+    assert.equal((await (await call('tournament')).json()).status,'cancelled');
+    const funds = (await (await wallet().fetch(new Request('http://wallet/wallet?playerId='+player))).json()).data;
+    assert.equal(funds.availableBalance,10000);
+    assert.equal(funds.frozenAmount,0);
+    assert.equal((await call('tournament/register')).status,409);
+  });
 };

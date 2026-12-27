@@ -1,0 +1,75 @@
+// Exercise the release bundle with isolated Workers storage and the deployed D1 migration order.
+const { Miniflare } = require('miniflare');
+const { execFileSync, spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { randomBytes } = require('node:crypto');
+const statements = JSON.parse(
+  execFileSync(
+    'python3',
+    [
+      '-c',
+      `
+import sqlite3,json
+from pathlib import Path
+db=sqlite3.connect(':memory:')
+folder=Path('../migrations')
+order=['0001_simple_schema.sql','0001_initial.sql','0002_simple_schema.sql']
+for name in order+sorted(f.name for f in folder.glob('*.sql') if f.name not in order):
+    db.executescript((folder/name).read_text())
+print(json.dumps([row[0] for row in db.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type='index'")]))
+`,
+    ],
+    { cwd: __dirname, encoding: 'utf8' }
+  )
+);
+const key = () => randomBytes(32).toString('hex');
+async function run() {
+  const mf = new Miniflare({
+    modules: true,
+    scriptPath: __dirname + '/dist/backend.mjs',
+    compatibilityDate: '2025-09-30',
+    compatibilityFlags: ['nodejs_compat'],
+    host: '127.0.0.1',
+    port: 0,
+    bindings: {
+      ENVIRONMENT: 'test',
+      JWT_SECRET: key(),
+      WALLET_HMAC_SECRET: key(),
+      DATABASE_ENCRYPTION_KEY: key(),
+    },
+    durableObjects: {
+      TABLE_OBJECTS: 'TableDurableObject',
+      GAME_TABLES: 'GameTableDurableObject',
+      GAME_TABLE_DO: 'GameTableDurableObject',
+      RATE_LIMIT_DO: 'RateLimitDurableObject',
+      SECURE_RNG_DO: 'SecureRNGDurableObject',
+      PROFILE_DO: { className: 'ProfileDurableObject', useSQLite: true },
+      CACHE_DO: { className: 'CacheDO', useSQLite: true },
+      WALLET_DO: { className: 'WalletManagerDurableObject', useSQLite: true },
+      LOBBY_COORDINATOR: { className: 'LobbyDirectory', useSQLite: true },
+    },
+    d1Databases: ['DB'],
+    kvNamespaces: ['SESSION_STORE', 'METRICS_NAMESPACE'],
+    handleRuntimeStdio(stdout, stderr) {
+      stdout.resume();
+      stderr.resume();
+    },
+  });
+  try {
+    const db = await mf.getD1Database('DB');
+    await db.batch(statements.map(s => db.prepare(s)));
+    const proc = spawn(process.execPath, ['staging.cjs', 'local', (await mf.ready).port], {
+      cwd: __dirname,
+      stdio: 'inherit',
+      timeout: 150000,
+    });
+    const [code] = await once(proc, 'exit');
+    if (code !== 0) throw Error('Local Workers integration tests failed');
+  } finally {
+    await mf.dispose();
+  }
+}
+run().catch(e => {
+  console.error(e);
+  process.exitCode = 1;
+});

@@ -3,7 +3,8 @@
   "private": true,
   "scripts": {
     "build": "node build.cjs",
-    "test:staging": "node staging.cjs stage"
+    "test:staging": "node staging.cjs stage",
+    "test": "node --test --test-force-exit *.test.cjs && node local.cjs"
   },
   "dependencies": {
     "esbuild": "0.25.4",
@@ -13,5 +14,8 @@
     "jose": "5.10.0",
     "ws": "8.23.4",
     "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "miniflare": "4.20250924.0"
   }
 }

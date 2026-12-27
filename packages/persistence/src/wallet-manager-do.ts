@@ -7,8 +7,6 @@
 
 import { 
   PlayerWallet, 
-  BuyInRequest, 
-  BuyInResponse,
   createWebSocketMessage,
   WebSocketMessage 
 } from '@primo-poker/shared'
@@ -19,10 +17,17 @@ import {
   walletDepositSchema, 
   walletWithdrawSchema, 
   walletTransferSchema,
-  walletCashOutSchema,
   validateRequestBody 
 } from './validation'
 import { WalletSecurityManager, SecurityConfig, SecurityContext, AuditLogFilters } from './wallet-security'
+
+export interface TableFunds {
+  kind: 'reserve' | 'settle'
+  playerId: string
+  tableId: string
+  holdId: string
+  amount: number
+}
 
 export interface WalletTransaction {
   id: string
@@ -236,6 +241,10 @@ export class WalletManagerDurableObject {
    * Handle HTTP requests
    */
   async fetch(request: Request): Promise<Response> {
+    return this.durableObjectState.blockConcurrencyWhile(() => this.dispatch(request))
+  }
+
+  private async dispatch(request: Request): Promise<Response> {
     const startTime = Date.now()
     
     try {
@@ -283,11 +292,24 @@ export class WalletManagerDurableObject {
         case '/wallet/initialize':
           response = await this.handleInitializeWallet(request)
           break
-        case '/wallet/buy-in':
-          response = await this.handleBuyIn(request)
-          break
-        case '/wallet/cash-out':
-          response = await this.handleCashOut(request)
+        case '/wallet/legacy-release': {
+          if(request.method !== 'POST') return this.createErrorResponse('POST required',405)
+          const {playerId,tableId}=await request.json<{playerId:string,tableId:string}>()
+          const wallet=this.state.wallets.get(playerId)
+          const holds=this.state.frozenAmounts.get(playerId) || []
+          const legacy=holds.filter(h=>h.tableId===tableId && h.reason==='buy_in')
+          if(!wallet || !legacy.length) return this.createErrorResponse('No legacy hold',409)
+          // Older holds were independent of table stacks. Unfreeze only the
+          // original chips. No wallet balance adjustment or new seat credit.
+          const amount=legacy.reduce((sum,h)=>sum+h.amount,0)
+          this.state.frozenAmounts.set(playerId,holds.filter(h=>!legacy.includes(h)))
+          await this.recordTransaction({id:crypto.randomUUID(),playerId,tableId,type:'refund',
+            balance:wallet.balance,amount,timestamp:Date.now(),description:'Legacy buy-in released'})
+          await this.saveState()
+          return this.createSuccessResponse({cashedOut:amount})
+        }
+        case '/wallet/table-funds':
+          response = await this.tableFunds(request)
           break
         case '/wallet/process-winnings':
           response = await this.handleProcessWinnings(request)
@@ -361,6 +383,7 @@ export class WalletManagerDurableObject {
 
       return response
     } catch (error) {
+      this.initialized = false
       logger.error('WalletManager error:', error as Error)
       return this.createErrorResponse(
         error instanceof Error ? error.message : 'Unknown error',
@@ -390,7 +413,7 @@ export class WalletManagerDurableObject {
         logger.info('Loaded saved wallet state', { walletCount: this.state.wallets.size })
       }
     } catch (error) {
-      logger.error('Failed to load saved wallet state:', error as Error)
+      throw error
     }
 
     this.initialized = true
@@ -486,28 +509,23 @@ export class WalletManagerDurableObject {
   /**
    * Save state to storage with transaction
    */
-  private async saveState(): Promise<void> {
-    const txn = this.durableObjectState.storage.transaction(async () => {
-      try {
-        const stateToSave = {
-          ...this.state,
-          wallets: Object.fromEntries(this.state.wallets),
-          transactions: Object.fromEntries(this.state.transactions),
-          dailyLimits: Object.fromEntries(this.state.dailyLimits),
-          frozenAmounts: Object.fromEntries(this.state.frozenAmounts),
-          idempotencyKeys: Object.fromEntries(this.state.idempotencyKeys),
-          rakeStatistics: Object.fromEntries(this.state.rakeStatistics),
-          lastUpdated: Date.now()
-        }
-
-        await this.durableObjectState.storage.put('walletState', stateToSave)
-      } catch (error) {
-        logger.error('Failed to save wallet state:', error as Error)
-        throw error
-      }
-    })
-
-    await txn
+  private async saveState(extra: Record<string, unknown> = {}): Promise<void> {
+    const snapshot = {
+      ...this.state,
+      wallets: Object.fromEntries(this.state.wallets),
+      transactions: Object.fromEntries(this.state.transactions),
+      dailyLimits: Object.fromEntries(this.state.dailyLimits),
+      frozenAmounts: Object.fromEntries(this.state.frozenAmounts),
+      idempotencyKeys: Object.fromEntries(this.state.idempotencyKeys),
+      rakeStatistics: Object.fromEntries(this.state.rakeStatistics),
+      lastUpdated: Date.now()
+    }
+    try {
+      await this.durableObjectState.storage.put({ walletState: snapshot, ...extra })
+    } catch (error) {
+      this.initialized = false
+      throw error
+    }
   }
 
   /**
@@ -639,188 +657,56 @@ export class WalletManagerDurableObject {
     }
   }
 
-  /**
-   * Process buy-in request
-   */
-  private async handleBuyIn(request: Request): Promise<Response> {
-    if (request.method !== 'POST') {
-      return new Response('Method Not Allowed', { status: 405 })
+  // The table journals an operation before calling us. Commit its receipt and
+  // the wallet together so a lost response or object restart is safe to retry.
+  private async tableFunds(request: Request): Promise<Response> {
+    if (request.method !== 'POST') return this.createErrorResponse('POST required', 405)
+    const { kind, playerId, tableId, holdId, amount } = await request.json<TableFunds>()
+    if (!playerId || !tableId || !holdId || !['reserve','settle'].includes(kind) ||
+        !Number.isSafeInteger(amount) || amount < 0 || (kind === 'reserve' && amount === 0)) {
+      return this.createErrorResponse('Invalid table operation')
     }
-
-    // Check idempotency
-    const cachedResponse = await this.checkIdempotency(request)
-    if (cachedResponse) return cachedResponse
-
-    const buyInRequest = await request.json() as BuyInRequest
-
-    // Validate buy-in amount
-    if (buyInRequest.amount <= 0) {
-      return new Response(JSON.stringify({
-        success: false,
-        error: 'Buy-in amount must be positive'
-      }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' }
-      })
+    const receiptKey = 'seat:' + holdId
+    const receipt = await this.durableObjectState.storage.get<TableFunds>(receiptKey)
+    if (receipt && (receipt.playerId !== playerId || receipt.tableId !== tableId)) {
+      return this.createErrorResponse('Seat mismatch', 409)
     }
-
-    // Execute with lock to prevent race conditions
-    return this.executeWithLock(buyInRequest.playerId, async () => {
-      // Check daily limits
-      if (!await this.checkDailyLimit(buyInRequest.playerId, 'buyIns', buyInRequest.amount)) {
-        return new Response(JSON.stringify({
-          success: false,
-          error: 'Daily buy-in limit exceeded'
-        }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json' }
-        })
+    if (receipt?.kind === kind) {
+      return receipt.amount === amount ? this.createSuccessResponse({ amount }) :
+        this.createErrorResponse('Operation mismatch',409)
+    }
+    const holds = this.state.frozenAmounts.get(playerId) ?? []
+    const wallet = await this.getOrCreateWallet(playerId)
+    const now = Date.now()
+    if (kind === 'reserve') {
+      if (receipt || holds.some(h => h.tableId === tableId && h.reason === 'seat')) {
+        return this.createErrorResponse('Seat already funded or closed',409)
       }
-
-      const wallet = await this.getOrCreateWallet(buyInRequest.playerId)
-      const availableBalance = wallet.balance - this.calculateFrozenAmount(buyInRequest.playerId)
-
-      if (availableBalance < buyInRequest.amount) {
-        return new Response(JSON.stringify({
-          success: false,
-          error: `Insufficient funds. Available: $${availableBalance}, Required: $${buyInRequest.amount}`
-        }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json' }
-        })
+      if (wallet.balance - this.calculateFrozenAmount(playerId) < amount) {
+        return this.createErrorResponse('Insufficient available balance')
       }
-
-      // Freeze the buy-in amount
-      const frozenAmount: FrozenAmount = {
-        id: crypto.randomUUID(),
-        playerId: buyInRequest.playerId,
-        amount: buyInRequest.amount,
-        tableId: buyInRequest.tableId,
-        frozenAt: Date.now(),
-        reason: 'buy_in'
+      if (!await this.checkDailyLimit(playerId,'buyIns',amount)) {
+        return this.createErrorResponse('Daily buy-in limit exceeded')
       }
-
-      const playerFrozenAmounts = this.state.frozenAmounts.get(buyInRequest.playerId) || []
-      playerFrozenAmounts.push(frozenAmount)
-      this.state.frozenAmounts.set(buyInRequest.playerId, playerFrozenAmounts)
-
-      // Record transaction
-      await this.recordTransaction({
-        id: crypto.randomUUID(),
-        playerId: buyInRequest.playerId,
-        type: 'buy_in',
-        amount: -buyInRequest.amount,
-        balance: wallet.balance, // Balance doesn't change yet, just frozen
-        tableId: buyInRequest.tableId,
-        timestamp: Date.now(),
-        description: `Buy-in to table ${buyInRequest.tableId}`,
-        metadata: { frozenAmountId: frozenAmount.id }
-      })
-
-      // Update daily limit
-      await this.updateDailyLimit(buyInRequest.playerId, 'buyIns', buyInRequest.amount)
-
-      await this.saveState()
-
-      const responseData: BuyInResponse = {
-        success: true,
-        chipCount: buyInRequest.amount,
-        walletBalance: wallet.balance - this.calculateFrozenAmount(buyInRequest.playerId)
+      await this.updateDailyLimit(playerId,'buyIns',amount)
+      holds.push({ id: holdId, playerId, tableId, frozenAt: now, reason: 'seat', amount })
+    } else {
+      const index = holds.findIndex(h => h.id === holdId && h.tableId === tableId && h.reason === 'seat')
+      if (index < 0 || receipt?.kind !== 'reserve' || receipt.amount !== holds[index]!.amount) {
+        return this.createErrorResponse('No matching seat hold',409)
       }
-
-      const response = new Response(JSON.stringify(responseData), {
-        headers: { 'Content-Type': 'application/json' }
-      })
-
-      // Store for idempotency
-      await this.storeIdempotentResponse(request, response)
-
-      return response
-    })
-  }
-
-  /**
-   * Process cash-out
-   */
-  private async handleCashOut(request: Request): Promise<Response> {
-    if (request.method !== 'POST') {
-      return new Response('Method Not Allowed', { status: 405 })
+      wallet.balance += amount - holds[index]!.amount
+      holds.splice(index,1)
     }
-
-    try {
-      const { playerId, tableId, chipAmount } = await validateRequestBody(request, walletCashOutSchema)
-
-      const wallet = this.state.wallets.get(playerId)
-    if (!wallet) {
-      return new Response(JSON.stringify({
-        success: false,
-        error: 'Wallet not found'
-      }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    }
-
-    // Find and remove frozen amount for this table
-    const playerFrozenAmounts = this.state.frozenAmounts.get(playerId) || []
-    const frozenIndex = playerFrozenAmounts.findIndex(f => f.tableId === tableId)
-    
-    if (frozenIndex === -1) {
-      return new Response(JSON.stringify({
-        success: false,
-        error: 'No frozen amount found for this table'
-      }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    }
-
-    const frozen = playerFrozenAmounts[frozenIndex]!
-    playerFrozenAmounts.splice(frozenIndex, 1)
-    
-    // Calculate net change (chips returned minus original buy-in)
-    const netChange = chipAmount - frozen.amount
-    wallet.balance += netChange
-    wallet.lastUpdated = new Date()
-
-    // Record transaction
+    this.state.frozenAmounts.set(playerId,holds)
+    wallet.lastUpdated = new Date(now)
     await this.recordTransaction({
-      id: crypto.randomUUID(),
-      playerId,
-      type: 'cash_out',
-      amount: chipAmount,
-      balance: wallet.balance,
-      tableId,
-      timestamp: Date.now(),
-      description: `Cash-out from table ${tableId}`,
-      metadata: { 
-        originalBuyIn: frozen.amount,
-        netChange,
-        frozenAmountId: frozen.id
-      }
+      id: crypto.randomUUID(), playerId, tableId, type: kind === 'reserve' ? 'buy_in' : 'cash_out',
+      amount: kind === 'reserve' ? -amount : amount, timestamp: now, balance: wallet.balance,
+      metadata: { frozenAmountId: holdId }, description: 'Table ' + kind
     })
-
-    await this.saveState()
-
-    return new Response(JSON.stringify({
-      success: true,
-      data: {
-        cashOutAmount: chipAmount,
-        netChange,
-        newBalance: wallet.balance
-      }
-    }), {
-      headers: { 'Content-Type': 'application/json' }
-    })
-    } catch (error) {
-      return new Response(JSON.stringify({
-        success: false,
-        error: error instanceof Error ? error.message : 'Invalid request'
-      }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    }
+    await this.saveState({ [receiptKey]: { kind, playerId, tableId, holdId, amount } })
+    return this.createSuccessResponse({ amount })
   }
 
   /**

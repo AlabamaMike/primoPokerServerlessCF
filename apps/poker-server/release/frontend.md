@@ -1,6 +1,6 @@
 # Primo Poker frontend integration
 
-[Production health](https://primo-poker-server.alabamamike.workers.dev/api/health) and [staging health](https://primo-poker-server-staging.alabamamike.workers.dev/api/health) report `data.version` = `dada130cae8e`. Check the host the browser calls. The deployed backend includes local changes beyond GitHub main at `831232f`.
+[Production health](https://primo-poker-server.alabamamike.workers.dev/api/health) and [staging health](https://primo-poker-server-staging.alabamamike.workers.dev/api/health) expose the deployed bundle digest prefix in `data.version`. Check the host the browser calls.
 
 Use JSON and read successful responses from `data`. Send `Authorization: Bearer <accessToken>` for authenticated calls. On 401 refresh the token or sign in again. The server also checks whether the session is active. Reload these lists after making changes. Production checks were read-only. The full multiplayer, social and wallet flows used synthetic staging accounts.
 
@@ -45,3 +45,17 @@ Self-invites and malformed requests return 400. Blocked invitations return 403. 
 2. Open each player's authenticated WebSocket after that player's join. Player one was already connected when player two joined. The second join started the hand automatically. Both players received private cards. Skip the stand-up and re-seat workaround for this flow.
 3. Read the pot from `table_state_update.payload.gameState.pot`. A player's `currentBet` resets on each street. Summing current bets loses earlier contributions.
 4. Show results from `hand_complete.payload.winners`, an array of `{playerId, amount}`. Use the next authoritative stack values. Adding the award again in the client would double-count it.
+
+## Cash game integration
+
+The table owns each buy-in and cash-out. Call the join route once with a whole-chip buy-in. It reserves spendable wallet chips and seats the player. A player joining during a hand waits for the next deal. A duplicate join returns 409. Read `GET /api/wallet/balance` for spendable `balance` and reserved `pending`. Connect the authenticated WebSocket after joining.
+
+Send `all_in` to put in the remaining stack. A short `call` automatically uses the remaining stack. Bet and raise amounts are additional chips. `gameState.minRaise` is the minimum full raise increment. `gameState.deadline` is the current turn deadline in milliseconds since the Unix epoch. Timeout checks when free and otherwise folds. An insufficient all-in raise does not reopen betting for a player who already acted until the cumulative increase reaches a full raise.
+
+Read `gameState.pots` for the contribution layers and eligible player IDs. `hand_complete` includes `gameId`, `communityCards`, `pots[].awards` and aggregate `winners`. A single eligible player's excess is returned to their stack. Odd chips go clockwise starting left of the button. Use the server's stack values and deduplicate events by game ID.
+
+For a disconnect, reopen the socket within 30 seconds with the same account and table ID. Do not buy in again. The server sends a fresh state and that player's private cards. After grace, an active player folds and their uncommitted stack returns to the wallet. An all-in seat remains eligible through settlement. A REST-only seat with no socket expires after two minutes without a player action.
+
+Call authenticated `POST /api/tables/<id>/leave` once. `pending: true` means an all-in hand is still settling. Otherwise `cashedOut` gives the server-calculated return. A busted seat closes automatically. A socket `stand_up` after the hand returns the stack and allows the player to remain as a spectator. The legacy wallet buy-in and cash-out endpoints delegate to the same join and leave operations. Pick one route per operation. Client-provided payout amounts have no effect.
+
+This release covers no-limit Texas Hold'em cash games with whole-chip blinds and no antes. Previously seated play-only stacks stay separate until their players leave. Use a new table for funded games while a legacy table drains.

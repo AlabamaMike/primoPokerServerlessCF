@@ -4,7 +4,7 @@ const WebSocket = require('ws'),
 const host =
   process.argv[2] === 'stage'
     ? 'https://primo-poker-server-staging.alabamamike.workers.dev'
-    : 'http://127.0.0.1:8794';
+    : 'http://127.0.0.1:' + (process.argv[3] || 8794);
 const agent =
   host.startsWith('https') && process.env.HTTPS_PROXY
     ? new HttpsProxyAgent(process.env.HTTPS_PROXY)
@@ -89,8 +89,10 @@ async function social(a, b) {
 
   const friends = async u => (await api('friends', u.token)).friends;
   const requests = async u => (await api('friends/requests', u.token)).requests;
-  const send = (u, receiverId, status = 201) => api('friends/request', u.token, { receiverId }, status);
-  const decide = (u, id, action, status) => api('friends/' + id + '/' + action, u.token, {}, status);
+  const send = (u, receiverId, status = 201) =>
+    api('friends/request', u.token, { receiverId }, status);
+  const decide = (u, id, action, status) =>
+    api('friends/' + id + '/' + action, u.token, {}, status);
   assert.deepEqual(await friends(a), []);
   await send(a, a.id, 400);
   await send(a, crypto.randomUUID(), 404);
@@ -117,7 +119,9 @@ async function social(a, b) {
   await api('friends/' + a.id, b.token, null, 200, 'DELETE');
   assert.deepEqual(await friends(a), []);
   assert.deepEqual(await friends(b), []);
-  console.log('PASS friend requests, validation, duplicate and crossed requests, reject, retry, accept, remove');
+  console.log(
+    'PASS friend requests, validation, duplicate and crossed requests, reject, retry, accept, remove'
+  );
 
   await put({ isPublic: false });
   assert.deepEqual(await search(), []);
@@ -131,7 +135,11 @@ async function social(a, b) {
 async function discovery(a, b, table) {
   const id = table.tableId;
   const secret = crypto.randomUUID();
-  const hidden = await api('tables', a.token, { ...table.config, isPrivate: true, password: secret });
+  const hidden = await api('tables', a.token, {
+    ...table.config,
+    isPrivate: true,
+    password: secret,
+  });
   const listings = await api('tables', b.token);
   const row = listings.find(t => t.id === id);
   assert.equal(row.playerCount, 0);
@@ -155,7 +163,9 @@ async function discovery(a, b, table) {
   assert(page.pagination.hasMore);
   const next = await api('lobby/tables?limit=1&cursor=' + page.pagination.cursor);
   assert.notEqual(page.tables[0].id, next.tables[0].id);
-  console.log('PASS cross-player discovery, hidden and password-protected tables, filtering and pagination');
+  console.log(
+    'PASS cross-player discovery, hidden and password-protected tables, filtering and pagination'
+  );
 }
 
 async function wallet(u, tableId) {
@@ -188,7 +198,8 @@ async function connect(u, table) {
   socket.on('message', data => {
     const m = JSON.parse(data.toString());
     u.messages.push(m);
-    if (m.type === 'error') console.log('WS error', m.payload?.error);
+    if (m.type === 'error' && m.payload?.error !== 'Identity mismatch')
+      console.log('WS error', m.payload?.error);
   });
   await new Promise((ok, no) => {
     socket.on('open', ok);
@@ -265,6 +276,168 @@ async function play(players, table) {
     for (const u of players) await api(route + '/leave', u.token, {});
   }
 }
+async function extraUser() {
+  const username = 'phase' + crypto.randomUUID().slice(0, 10);
+  const reg = await api('auth/register', null, {
+    username,
+    email: username + '@example.invalid',
+    password: crypto.randomUUID() + '!Aa2',
+  });
+  return { token: reg.tokens.accessToken, id: reg.user.id };
+}
+
+async function phaseOne(config) {
+  const fresh = await Promise.all(Array.from({ length: 9 }, () => extraUser()));
+  const balance = async u => {
+    const d = await api('wallet/balance', u.token);
+    return [d.balance, d.pending];
+  };
+  const create = async settings =>
+    (await api('tables', fresh[0].token, { ...config, ...settings, isPrivate: true })).tableId;
+  const table = await create({ maxPlayers: 9, maxBuyIn: 20000, timeBank: 90 });
+  const route = 'tables/' + table;
+  const join = (u, n, status) => api(route + '/join', u.token, { buyIn: n }, status);
+  const state = () => api(route);
+  await join(fresh[0], 10001, 400);
+  await join(fresh[0], 0, 400);
+  const stakes = [41, 82, 120, 160, 200, 240, 280, 320, 360];
+  const two = await Promise.allSettled([join(fresh[0], 41), join(fresh[0], 41)]);
+  assert.equal(two.filter(r => r.status === 'fulfilled').length, 1);
+  assert.match(two.find(r => r.status === 'rejected').reason.message, /409/);
+  assert.deepEqual(await balance(fresh[0]), [9959, 41]);
+  await join(fresh[1], 82);
+  await Promise.all(fresh.slice(2).map((u, i) => join(u, stakes[i + 2])));
+  let s = await state();
+  assert.equal(s.playerCount, 9);
+  assert.equal(s.players.filter(p => p.waiting).length, 7);
+  assert(s.players.every(p => !p.holeCards));
+  const find = id => fresh.find(u => u.id === id);
+  await api(route + '/action', find(s.activePlayerId).token, { action: 'fold' });
+  for (let i = 0; i < 24; i++) {
+    await pause(300);
+    s = await state();
+    if (s.gameState.handNumber === 2) break;
+  }
+  assert.equal(s.gameState.handNumber, 2);
+  assert(s.players.every(p => !p.waiting));
+  const total = stakes.reduce((x, y) => x + y, 0);
+  const shove = async () => {
+    const actor = find(s.activePlayerId);
+    await api(route + '/action', actor.token, { action: 'all_in' });
+    s = await state();
+    assert.equal(
+      s.players.reduce((n, p) => n + p.chips, s.pot),
+      total
+    );
+    return actor;
+  };
+  const first = await shove();
+  const exit = await api(route + '/leave', first.token, {});
+  assert.equal(exit.pending, true);
+  for (let i = 0; i < 8 && s.phase !== 'finished'; i++) {
+    const actor = find(s.activePlayerId);
+    await api(route + '/action', actor.token, { action: 'all_in' });
+    s = await state();
+  }
+  assert.equal(s.phase, 'finished');
+  const g = s.gameState;
+  assert.equal(g.communityCards.length, 5);
+  assert(g.sidePots.length >= 7);
+  assert.equal(
+    g.winners.reduce((n, w) => n + w.amount, 0),
+    total
+  );
+  for (const pot of g.pots) {
+    assert.equal(
+      pot.awards.reduce((n, w) => n + w.amount, 0),
+      pot.amount
+    );
+    assert(pot.awards.every(w => pot.eligible.includes(w.playerId)));
+  }
+  await Promise.all(s.players.map(p => api(route + '/leave', find(p.id).token, {})));
+  const balances = await Promise.all(fresh.map(balance));
+  assert.equal(
+    balances.reduce((sum, [b]) => sum + b, 0),
+    90000
+  );
+  fresh.forEach((u, i) =>
+    assert.deepEqual(balances[i], [
+      10000 - stakes[i] + (g.winners.find(w => w.playerId === u.id)?.amount ?? 0),
+      0,
+    ])
+  );
+  console.log(
+    'PASS nine seats, duplicate and unfunded joins, late joiners, deferred all-in exit, layered awards and exact wallet conservation'
+  );
+
+  const [a, b] = fresh.slice(2, 4);
+  const id = await create({ timeBank: 90 });
+  const path = 'tables/' + id;
+  const snapshot = () => api(path);
+  await api(path + '/join', a.token, { buyIn: 100 });
+  await api(path + '/join', b.token, { buyIn: 100 });
+  s = await snapshot();
+  const actor = find(s.activePlayerId);
+  const other = actor === a ? b : a;
+  const before = balances[fresh.indexOf(actor)][0];
+  const otherBefore = balances[fresh.indexOf(other)][0];
+  await connect(actor, id);
+  const cards = await wait(actor, 'hole_cards');
+  const close = async u => {
+    const sock = u.socket;
+    const closed = new Promise(resolve => sock.once('close', resolve));
+    sock.close();
+    await closed;
+    for (let n = 0; n < 20; n++) {
+      const seat = (await snapshot()).players.find(p => p.id === u.id);
+      if (seat?.status === 'disconnected') return;
+      await pause(150);
+    }
+    throw Error('Disconnect not recorded');
+  };
+  try {
+    await close(actor);
+    await connect(actor, id);
+    assert.deepEqual((await wait(actor, 'hole_cards')).cards, cards.cards);
+    assert.equal((await snapshot()).gameState.gameId, s.gameState.gameId);
+    assert.deepEqual(await balance(actor), [before - 100, 100]);
+    actor.socket.send(JSON.stringify({ type: 'stand_up', payload: { playerId: other.id } }));
+    assert.match((await wait(actor, 'error')).error, /identity/i);
+    await close(actor);
+    // Verify the alarm alone releases chips, before issuing any table request.
+    await pause(32000);
+    let after;
+    for (let i = 0; i < 4; i++) {
+      after = await balance(actor);
+      if (after[1] === 0) break;
+      await pause(2500);
+    }
+    assert.deepEqual(after, [before - 1, 0]);
+    assert.equal((await snapshot()).playerCount, 1);
+    const paid = await api('wallet/cashout', other.token, { tableId: id, chipAmount: 9999999 });
+    assert.equal(paid.cashedOut, 101);
+    await api('wallet/cashout', other.token, { tableId: id, chipAmount: 9999999 }, 409);
+    assert.deepEqual(await balance(other), [otherBefore + 1, 0]);
+    console.log(
+      'PASS private reconnect, socket identity, grace expiry, auto-fold, authoritative payout and duplicate rejection'
+    );
+  } finally {
+    actor.socket?.terminate();
+  }
+  // An action timeout is separate from the disconnect grace period.
+  const timerId = await create({ timeBank: 10 });
+  const timerPath = 'tables/' + timerId;
+  for (const u of [a, b]) await api(timerPath + '/join', u.token, { buyIn: 100 });
+  const opening = await api(timerPath);
+  await pause(11000);
+  const timedOut = await api(timerPath);
+  assert.equal(timedOut.phase, 'finished');
+  assert.equal(timedOut.gameState.winners[0].playerId, opening.gameState.bigBlindId);
+  for (const u of [a, b]) await api(timerPath + '/leave', u.token, {});
+  console.log('PASS action clock auto-folds a silent small blind');
+  await Promise.all(fresh.map(u => api('auth/logout', u.token, {})));
+}
+
 async function main() {
   await api('players/me', null, null, 401);
   const a = await user(),
@@ -303,6 +476,7 @@ async function main() {
     await api('auth/refresh', null, { refreshToken: u.refresh }, 401);
   }
   console.log('PASS logout invalidates session and refresh');
+  await phaseOne(table.config);
 }
 main().catch(e => {
   console.error(e.message);

@@ -5,8 +5,6 @@ import {
   ValidationUtils,
   RandomUtils,
   PlayerStatus,
-  BuyInRequest,
-  BuyInResponse,
   PlayerWallet,
   WorkerEnvironment
 } from '@primo-poker/shared';
@@ -616,7 +614,7 @@ export class PokerAPIRoutes {
         },
         body: JSON.stringify({
           playerId: request.user.userId,
-          buyIn: body.buyIn || 100, // Default buy-in
+          buyIn: body.buyIn ?? 100, // Default buy-in
           password: body.password,
         }),
       });
@@ -694,9 +692,8 @@ export class PokerAPIRoutes {
       
       const response = await gameTable.fetch(`https://table-object/action`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Player-ID': request.user.userId },
         body: JSON.stringify({
-          playerId: request.user.userId,
           action: body.action,
           amount: body.amount,
         }),
@@ -976,55 +973,6 @@ export class PokerAPIRoutes {
     } catch (error) {
       logger.error('Transfer error', error);
       return this.errorResponse('Failed to process transfer', 500);
-    }
-  }
-
-  private async handleBuyIn(request: AuthenticatedRequest): Promise<Response> {
-    try {
-      if (!request.user?.userId) {
-        return this.errorResponse('User not authenticated', 401);
-      }
-
-      const buyInRequest: BuyInRequest = await request.json();
-      
-      // Validate request
-      if (!buyInRequest.tableId || !buyInRequest.amount || buyInRequest.amount <= 0) {
-        return this.errorResponse('Invalid buy-in request', 400);
-      }
-
-      buyInRequest.playerId = request.user.userId;
-      const result = await this.walletManager.processBuyIn(buyInRequest);
-      
-      return this.successResponse(result);
-    } catch (error) {
-      logger.error('Buy-in error', error);
-      return this.errorResponse('Failed to process buy-in', 500);
-    }
-  }
-
-  private async handleCashOut(request: AuthenticatedRequest): Promise<Response> {
-    try {
-      if (!request.user?.userId) {
-        return this.errorResponse('User not authenticated', 401);
-      }
-
-      const body = await request.json() as { tableId: string; chipAmount: number };
-      
-      if (!body.tableId || !body.chipAmount || body.chipAmount <= 0) {
-        return this.errorResponse('Invalid cash-out request', 400);
-      }
-
-      await this.walletManager.processCashOut(request.user.userId, body.tableId, body.chipAmount);
-      const wallet = await this.walletManager.getWallet(request.user.userId);
-      
-      return this.successResponse({
-        success: true,
-        newBalance: wallet.balance,
-        cashedOut: body.chipAmount
-      });
-    } catch (error) {
-      logger.error('Cash-out error', error);
-      return this.errorResponse('Failed to process cash-out', 500);
     }
   }
 

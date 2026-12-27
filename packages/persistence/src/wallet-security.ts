@@ -176,7 +176,9 @@ export class WalletSecurityManager {
       '/wallet/deposit',
       '/wallet/transfer',
       '/wallet/buy-in',
-      '/wallet/cash-out'
+      '/wallet/cash-out',
+      '/wallet/legacy-release',
+      '/wallet/table-funds'
     ]
 
     return method === 'POST' && protectedEndpoints.includes(pathname)

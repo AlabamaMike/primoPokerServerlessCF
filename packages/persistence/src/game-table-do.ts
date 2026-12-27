@@ -110,7 +110,7 @@ export class GameTableDurableObject {
     if (!ns) return
     const online = [...new Set(this.sockets().map(s => s.info.playerId))].sort()
     const event = t.tournament ? tournamentView(t) : undefined
-    const key = online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated]) : '')
+    const key = online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated, t.game?.deadline]) : '')
     if (!t.results?.length && key === this.lastOnline && !t.retryActivity) return
     try {
       const response = await ns.get(ns.idFromName('main-lobby')).fetch('http://internal/activity', {

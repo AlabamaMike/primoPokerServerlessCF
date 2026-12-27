@@ -495,6 +495,12 @@ export class GameTableDurableObject {
     // Legacy play-only chips never had a wallet hold. Retire those seats
     // between hands so an old room can accept funded seats after a deploy.
     if (!running(t)) await this.retireLegacySeats()
+    // The table snapshot has a size limit. If the directory is unavailable,
+    // finish the current hand but bound the number of undelivered histories.
+    if (!running(t) && !t.nextHand && t.retryActivity && (t.results?.length ?? 0) >= 3) {
+      await this.publishActivity()
+      if (t.retryActivity) t.nextHand = Date.now() + 15000
+    }
     const canDeal = !t.tournament || prepareTournamentHand(t)
     const started = canDeal && !t.nextHand && startHand(t)
     await this.save()

@@ -85,3 +85,46 @@ For a disconnect, reopen the socket within 30 seconds with the same account and 
 Call authenticated `POST /api/tables/<id>/leave` once. `pending: true` means an all-in hand is still settling. Otherwise `cashedOut` gives the server-calculated return. A busted seat closes automatically. A socket `stand_up` after the hand returns the stack and allows the player to remain as a spectator. The legacy wallet buy-in and cash-out endpoints delegate to the same join and leave operations. Pick one route per operation. Client-provided payout amounts have no effect.
 
 Cash tables accept `texas_holdem` and `omaha` (High), with `no_limit` or `pot_limit`, whole-chip blinds and no antes. Omaha deals four private cards and uses exactly two with three board cards. The maximum additional bet in pot-limit is the current pot plus twice the amount due. Previously seated play-only stacks stay separate until their players leave. Use a new table for funded games while a legacy table drains.
+
+## Single-table tournaments
+
+The first tournament format is a public sit-and-go with 2–9 seats. The last player with chips wins the entire prize pool. Each starting chip corresponds to one reserved play chip. There is no fee, late registration, rebuy or early cash-out.
+
+1. Create an event with authenticated `POST /api/tournaments`. Creation does not reserve a seat. The creator can play by registering separately.
+2. List events with `GET /api/tournaments?status=registering&limit=20&offset=0`. Read authoritative status with `GET /api/tournaments/{id}`. The cash lobby excludes these tables.
+3. Send an authenticated `POST /api/tournaments/{id}/register` with an empty JSON object. The server determines identity, seat and entry amount. The final registration starts play. Duplicate registration or a closed field returns 409.
+4. Before the start, use `POST /api/tournaments/{id}/unregister` to recover the entry. The creator can call `POST /api/tournaments/{id}/cancel` to refund the entire field. Registration expires 30 minutes after creation.
+5. Use the returned `tableId` and the existing table socket, state and action endpoints. Send a state sync after reconnecting. A disconnected player keeps posting blinds. The action clock checks when free and folds when facing a bet.
+
+Example creation request
+
+```json
+{
+  "name": "Friday sit-and-go",
+  "buyIn": 100,
+  "maxPlayers": 6,
+  "gameType": "texas_holdem",
+  "bettingStructure": "no_limit",
+  "bigBlind": 2,
+  "handsPerLevel": 5,
+  "timeBank": 30
+}
+```
+
+Only `name` and `buyIn` are required. The example uses the defaults for other fields. Use 10–50,000 whole play chips, a big blind from 2 through the buy-in, 1–100 hands per level, and a 5–120 second clock. Omaha High and pot-limit are available through `omaha` and `pot_limit`. Blinds double between levels up to the prize pool. The small blind is half the big blind rounded down.
+
+Track `status`, `entrants`, `eliminated`, `level`, `prizePool` and `winnerId` on the tournament or in the table state's `tournament` field. Status moves from `registering` to `running`, then `settling` and `completed`. A cancelled event reports `cancelled`. Refresh the wallet after `tournament_complete`. A temporary wallet error can delay settlement. Read the tournament and wallet again before retrying a request.
+
+## Hand history and statistics
+
+- Authenticated `GET /api/players/me/hands?limit=20&offset=0` returns completed hands dealt to the signed-in player, newest first. Both history and event listings support limits of 1–50. Use `data.pagination.hasMore` and `nextOffset`.
+- `GET /api/games/{gameId}/history` returns the matching hand in `data.history[0]`. Nonparticipants, expired hands and unknown game IDs receive the same 404. Use the hand's `gameId` from `hand_complete`, not the table ID.
+- History covers the most recent 90 days starting at rollout. A record includes the board, blinds, contributions, awards, returned chips, pots and public showdown. Unrevealed cards and deck contents are never stored in this history. Actions report additional chips committed, betting street and whether the action was automatic. `truncated` is true when a hand exceeds 128 recorded actions. Settlement totals always include every action.
+- Use `gameType=cash|tournament|sit_n_go|all` on the existing statistics and leaderboard endpoints. Tournament filters currently select the same single-table format. `winnings` is net chips from completed hands. `tournamentPrizes` is the gross payout at event completion. Do not add these two figures together.
+- `vpip` and `pfr` are percentages of `trackedHands` with a voluntary pre-flop payment or pre-flop raise respectively. Forced blinds are excluded. `showdowns` and `showdownWins` count revealed hands and those receiving a pot award. Older cash totals remain available. New detail fields begin at rollout.
+
+## Monitoring
+
+`GET /api/monitoring/summary` reports aggregate counts and Unix timestamps in milliseconds. The hourly Production poker health workflow checks the production health endpoint, tournament listing, directory freshness and anonymous access denial for history and wallets. It retries twice before reporting failure in GitHub Actions. Run `node apps/poker-server/release/monitor.cjs` for the same read-only check.
+
+A stale tournament has exceeded the registration deadline by five minutes or has had no progress for ten minutes during play or settlement. Inspect table alarms and pending wallet receipts before intervention. Never issue a manual credit in response to a timeout. The table retries the original hold ID. Drain active tournaments before rolling back to a Worker that does not understand tournament seats.

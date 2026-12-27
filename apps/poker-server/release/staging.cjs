@@ -724,12 +724,16 @@ async function phaseTwo() {
   const wallet = u => api('wallet/balance',u.token);
   await api('tournaments', a.token, {...settings, buyIn: 1.5}, 400);
   await api('tournaments', null, settings, 401);
-  const first = await api('tournaments', a.token, settings);
+  const first = await api('tournaments', a.token, {...settings,maxPlayers:3});
   const cancel = 'tournaments/' + first.id;
   await api(cancel + '/register', b.token, {});
+  await api(cancel + '/register', viewer.token, {});
+  assert.equal((await api('tables/' + first.id)).isActive, false);
+  assert.equal((await api(cancel)).registered, 2);
   await api(cancel + '/cancel', b.token, {}, 403);
   assert.equal((await api(cancel + '/cancel', a.token, {})).status, 'cancelled');
   assert.equal((await wallet(b)).balance, 10000);
+  assert.equal((await wallet(viewer)).balance, 10000);
   await api(cancel + '/register', b.token, {}, 409);
   console.log('PASS tournament validation, host-only cancellation and entry refund');
 

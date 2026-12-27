@@ -81,9 +81,9 @@ export class PlayerNotesRepository implements IPlayerNotesRepository {
 
   async getNotesByAuthor(authorId: string, limit: number = 50, offset: number = 0): Promise<PlayerNote[]> {
     const results = await this.db.prepare(`
-      SELECT pn.*, u.username, u.displayName as display_name
+      SELECT pn.*, u.username, u.username as display_name
       FROM player_notes pn
-      JOIN users u ON u.id = pn.subject_id
+      JOIN players u ON u.id = pn.subject_id
       WHERE pn.author_id = ?
       ORDER BY pn.updated_at DESC
       LIMIT ? OFFSET ?
@@ -100,25 +100,19 @@ export class PlayerNotesRepository implements IPlayerNotesRepository {
   }
 
   async searchNotes(authorId: string, query: string, limit: number = 20): Promise<PlayerNote[]> {
-    // Search using FTS for subject names and regular LIKE for note content
+    // Restrict by author before matching the note or current player name.
     const results = await this.db.prepare(`
-      SELECT DISTINCT pn.*, u.username, u.displayName as display_name
+      SELECT pn.*, u.username, u.username as display_name
       FROM player_notes pn
-      JOIN users u ON u.id = pn.subject_id
-      LEFT JOIN player_search_fts fts ON fts.player_id = pn.subject_id
-      WHERE pn.author_id = ? 
-        AND (
-          pn.note LIKE ? 
-          OR fts.username MATCH ?
-          OR fts.display_name MATCH ?
-        )
+      JOIN players u ON u.id = pn.subject_id
+      WHERE pn.author_id = ?
+        AND (pn.note LIKE ? OR u.username LIKE ?)
       ORDER BY pn.updated_at DESC
       LIMIT ?
     `).bind(
-      authorId, 
-      `%${query}%`, 
-      query,
-      query,
+      authorId,
+      `%${query}%`,
+      `%${query}%`,
       limit
     ).all();
 

@@ -137,12 +137,12 @@ export class FriendRepository implements IFriendRepository {
           ELSE fr.sender_id 
         END as user_id,
         u.username,
-        u.displayName as display_name,
+        u.username as display_name,
         fr.status,
         fr.created_at,
         pos.is_online
       FROM friend_relationships fr
-      JOIN users u ON u.id = CASE 
+      JOIN players u ON u.id = CASE
         WHEN fr.sender_id = ? THEN fr.receiver_id 
         ELSE fr.sender_id 
       END
@@ -160,12 +160,12 @@ export class FriendRepository implements IFriendRepository {
         fr.id as friendship_id,
         fr.sender_id as user_id,
         u.username,
-        u.displayName as display_name,
+        u.username as display_name,
         fr.status,
         fr.created_at,
         pos.is_online
       FROM friend_relationships fr
-      JOIN users u ON u.id = fr.sender_id
+      JOIN players u ON u.id = fr.sender_id
       LEFT JOIN player_online_status pos ON pos.player_id = u.id
       WHERE fr.receiver_id = ? AND fr.status = 'pending'
       ORDER BY fr.created_at DESC

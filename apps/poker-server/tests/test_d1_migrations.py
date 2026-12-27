@@ -1,0 +1,85 @@
+"""Exercise the live D1 upgrade path with synthetic records and SQLite only."""
+from pathlib import Path
+import sqlite3
+import unittest
+
+
+MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+# These filenames are recorded in this order in the deployed d1_migrations table.
+BASELINE = ("0001_simple_schema.sql", "0001_initial.sql", "0002_simple_schema.sql")
+
+
+class MigrationTest(unittest.TestCase):
+    def setUp(self):
+        db = self.db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        for name in BASELINE:
+            db.executescript((MIGRATIONS / name).read_text())
+
+        # Seed the legacy seat before enabling enforcement. Its broken
+        # foreign key would otherwise prevent inserting even a valid seat.
+        db.executescript("""
+            INSERT INTO players(id, username, email, password_hash, password_salt)
+            VALUES ('a','alice','a@example.invalid','test','test'),
+                   ('b','bob','b@example.invalid','test','test');
+            INSERT INTO table_configs(id, name, game_type, betting_structure,
+                game_format, max_players, min_buy_in, max_buy_in, small_blind, big_blind)
+            VALUES ('t','test','texas_holdem','no_limit','cash',6,10,100,1,2);
+            INSERT INTO games(table_id,game_id,phase,min_raise)
+            VALUES ('t','g','waiting',2);
+            INSERT INTO game_players VALUES ('g','a',3,500,'[]',10,1,0);
+            PRAGMA foreign_keys=ON;
+        """)
+        self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
+
+    def upgrade(self):
+        for file in sorted(MIGRATIONS.glob("*.sql")):
+            if file.name in BASELINE:
+                continue
+            self.db.executescript("BEGIN;\n" + file.read_text() + "\nCOMMIT;")
+            if file.name == "0003_phase2_features.sql":
+                self.db.executescript("""
+                    INSERT INTO chat_messages(id,player_id,message)
+                    VALUES ('m','a','test');
+                """)
+
+    def test_upgrade(self):
+        db = self.db
+        self.upgrade()
+        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(db.execute("SELECT * FROM game_players").fetchall(),
+                         [('g', 'a', 3, 500, '[]', 10, 1, 0)])
+        self.assertEqual(db.execute("SELECT message_type, updated_at = created_at "
+                                    "FROM chat_messages").fetchone(), ("chat", 1))
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("UPDATE game_players SET game_id='missing'")
+        db.executescript("""
+            INSERT INTO friend_relationships(sender_id,receiver_id,status)
+            VALUES ('a','b','accepted');
+            INSERT INTO player_notes(author_id,subject_id,note) VALUES ('a','b','test');
+            INSERT INTO player_statistics(id,player_id,period,game_type,period_start)
+            VALUES ('s1','a','all_time','all','2025-01-01'),
+                   ('s2','a','weekly','all','2025-01-01');
+        """)
+        for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='view'"):
+            db.execute(f'SELECT * FROM "{name}"').fetchall()
+        db.execute("DELETE FROM players WHERE id='b'")
+        for table in ("friend_relationships", "player_notes"):
+            self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
+
+    def test_orphan_seat_aborts_rebuild(self):
+        db = self.db
+        db.executescript("""
+            PRAGMA foreign_keys=OFF;
+            UPDATE game_players SET game_id='orphan';
+            PRAGMA foreign_keys=ON;
+        """)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "FOREIGN KEY"):
+            self.upgrade()
+        db.rollback()
+        self.assertEqual(db.execute("SELECT game_id FROM game_players").fetchone(), ("orphan",))
+
+
+if __name__ == "__main__":
+    unittest.main()

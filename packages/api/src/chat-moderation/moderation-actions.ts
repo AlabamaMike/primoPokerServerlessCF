@@ -7,8 +7,8 @@ export interface ModerationAction {
   reason: string
   appliedBy: string
   appliedAt: number
-  expiresAt?: number
-  metadata?: Record<string, any>
+  expiresAt?: number | undefined
+  metadata?: Record<string, any> | undefined
 }
 
 export interface ModerationActionRequest {
@@ -16,15 +16,15 @@ export interface ModerationActionRequest {
   type: ModerationActionType
   reason: string
   appliedBy: string
-  duration?: number
-  metadata?: Record<string, any>
+  duration?: number | undefined
+  metadata?: Record<string, any> | undefined
 }
 
 export interface PlayerRestrictions {
   canSendMessages: boolean
   messagesVisibleToOthers: boolean
   canJoinTables: boolean
-  muteExpiresAt?: number
+  muteExpiresAt?: number | undefined
 }
 
 export interface ModerationRepository {

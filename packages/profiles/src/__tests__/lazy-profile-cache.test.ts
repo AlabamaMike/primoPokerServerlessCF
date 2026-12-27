@@ -15,6 +15,9 @@ describe('LazyProfileCacheManager', () => {
     
     mockEnv = {
       CACHE_DO: {
+        get: () => ({fetch: async (request: Request) => mockFetch(request.url, {
+          method:request.method, headers: Object.fromEntries(request.headers), body:await request.text()
+        })}),
         idFromName: jest.fn().mockReturnValue({ toString: () => 'mock-cache-do-id' })
       } as any,
       ANALYTICS: {

@@ -119,7 +119,7 @@ export class SpectatorManager {
   private handHistories: Map<string, HandReplay[]> = new Map() // tableId -> hands
   private playerStats: Map<string, PlayerStats> = new Map() // playerId -> stats
   private updateQueues: Map<string, SpectatorUpdate[]> = new Map() // tableId -> pending updates
-  private updateTimers: Map<string, number> = new Map() // tableId -> timer
+  private updateTimers: Map<string, ReturnType<typeof setTimeout>> = new Map() // tableId -> timer
   private readonly SPECTATOR_DELAY_MS = 500
   private readonly MAX_SPECTATORS_PER_TABLE = 50
   
@@ -515,7 +515,7 @@ export class SpectatorManager {
 
     // Broadcast to callback if set
     if (this.onBroadcast) {
-      this.onBroadcast(tableId, latestUpdate)
+      if (latestUpdate) this.onBroadcast(tableId, latestUpdate)
     }
   }
 }

@@ -217,36 +217,9 @@ export class StatisticsAggregator {
 
     // Upsert player statistics
     await this.playerStatsRepo.upsert(playerId, period, gameType, periodStart, {
-      periodEnd,
-      handsPlayed: stats.handsPlayed,
-      handsWon: stats.handsWon,
-      showdownsWon: stats.showdownsWon,
-      showdownsSeen: stats.showdownsSeen,
-      totalBetAmount: stats.totalBetAmount,
-      totalWinnings: stats.totalWinnings,
-      totalRakeContributed: stats.totalRakeContributed,
-      biggestPotWon: stats.biggestPotWon,
-      vpip: stats.vpip,
-      pfr: stats.pfr,
-      threeBet: stats.threeBet,
-      foldToThreeBet: stats.foldToThreeBet,
-      aggressionFactor: stats.aggressionFactor,
-      aggressionFrequency: stats.aggressionFrequency,
-      cBet: stats.cBet,
-      foldToCBet: stats.foldToCBet,
-      wtsd: stats.wtsd,
-      wsd: stats.wsd,
-      sessionsPlayed: stats.sessionsPlayed,
-      totalSessionDuration: stats.totalSessionDuration,
-      profitableSessions: stats.profitableSessions,
-      tournamentsPlayed: stats.tournamentsPlayed,
-      tournamentsWon: stats.tournamentsWon,
-      tournamentsCashed: stats.tournamentsCashed,
-      averageFinishPosition: stats.averageFinishPosition,
-      totalBuyIns: stats.totalBuyIns,
-      totalCashes: stats.totalCashes,
-      roi: stats.roi,
-      lastCalculatedAt: new Date()
+      ...stats,
+      lastCalculatedAt: new Date(),
+      ...(periodEnd && {periodEnd}),
     });
   }
 

@@ -113,6 +113,7 @@ export class RequestContext {
     this.cleanupTimer = setInterval(() => {
       this.cleanup();
     }, 300000);
+    this.cleanupTimer.unref?.();
   }
 
   static stopCleanupTimer(): void {

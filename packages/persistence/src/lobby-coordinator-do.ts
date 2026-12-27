@@ -363,7 +363,7 @@ export class LobbyCoordinatorDurableObject {
         stakes: {
           smallBlind: table.stakes.smallBlind,
           bigBlind: table.stakes.bigBlind,
-          currency: table.stakes.currency || 'USD'
+          currency: 'currency' in table.stakes ? String(table.stakes.currency) : 'USD'
         },
         seats: {
           total: table.maxPlayers,

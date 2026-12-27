@@ -294,7 +294,7 @@ export class WalletCacheService {
       
       return {
         transactions: cached.transactions,
-        nextCursor: cached.cursor
+        ...(cached.cursor && { nextCursor: cached.cursor })
       };
     } catch (error) {
       logger.error('Error reading transaction cache', error as Error, { playerId });

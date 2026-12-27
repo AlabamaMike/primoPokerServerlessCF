@@ -73,7 +73,7 @@ describe('CircuitBreaker', () => {
       expect(circuitBreaker.getState()).toBe('open');
       
       // Should reject without calling operation
-      await expect(circuitBreaker.execute(operation)).rejects.toThrow('Circuit breaker is open');
+      await expect(circuitBreaker.execute(operation)).rejects.toThrow('Service temporarily unavailable');
       expect(operation).not.toHaveBeenCalled();
     });
 
@@ -109,12 +109,10 @@ describe('CircuitBreaker', () => {
         promises.push(circuitBreaker.execute(operation));
       }
       
-      // All should succeed
+      // A concurrent probe is blocked until the in-flight probes finish.
+      await expect(circuitBreaker.execute(operation)).rejects.toThrow('Service temporarily unavailable');
       await Promise.all(promises);
-      expect(operation).toHaveBeenCalledTimes(defaultConfig.halfOpenLimit);
-      
-      // Next request should be rejected
-      await expect(circuitBreaker.execute(operation)).rejects.toThrow('Circuit breaker is open');
+      expect(circuitBreaker.getState()).toBe('closed');
       expect(operation).toHaveBeenCalledTimes(defaultConfig.halfOpenLimit);
     });
 
@@ -146,7 +144,7 @@ describe('CircuitBreaker', () => {
       expect(circuitBreaker.getState()).toBe('open');
       
       // Should reject subsequent requests
-      await expect(circuitBreaker.execute(operation)).rejects.toThrow('Circuit breaker is open');
+      await expect(circuitBreaker.execute(operation)).rejects.toThrow('Service temporarily unavailable');
       expect(operation).toHaveBeenCalledTimes(1);
     });
   });

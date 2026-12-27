@@ -5,48 +5,48 @@ on:
     branches: [ main, develop ]
   pull_request:
     branches: [ main, develop ]
-  
+
   # Allow manual trigger
   workflow_dispatch:
+
+env:
+  HUSKY: '0'
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    
+
     strategy:
       matrix:
-        node-version: [18.x, 20.x]
-    
+        node-version: [22.x, 24.x]
+
     steps:
     - uses: actions/checkout@v4
-    
+
     - name: Use Node.js ${{ matrix.node-version }}
       uses: actions/setup-node@v4
       with:
         node-version: ${{ matrix.node-version }}
 
-    - name: Setup pnpm
-      uses: pnpm/action-setup@v4
-      with:
-        version: 8
+        cache: npm
 
     - name: Install dependencies
-      run: pnpm install --no-frozen-lockfile
+      run: npm ci
 
     - name: Run linter
-      run: pnpm run lint
+      run: npm run lint
 
     - name: Run type check
-      run: pnpm run type-check
+      run: npm run type-check
 
     - name: Run tests with coverage
-      run: pnpm run test:ci
-      
+      run: npm run test:ci
+
     - name: Upload coverage reports
-      uses: codecov/codecov-action@v3
-      if: matrix.node-version == '20.x'
+      uses: codecov/codecov-action@v5
+      if: matrix.node-version == '24.x'
       with:
-        files: ./coverage/lcov.info
+        directory: ./packages
         flags: unittests
         name: codecov-umbrella
         fail_ci_if_error: false
@@ -61,23 +61,15 @@ jobs:
     - name: Use Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '20.x'
+        node-version: '24.x'
 
-    - name: Setup pnpm
-      uses: pnpm/action-setup@v4
-      with:
-        version: 8
+        cache: npm
 
     - name: Install dependencies
-      run: pnpm install --no-frozen-lockfile
+      run: npm ci
 
     - name: Run security package tests
-      run: pnpm test -w @primo-poker/security -- --coverage
-
-    - name: Check coverage thresholds
-      run: |
-        echo "Checking if security tests meet coverage thresholds..."
-        pnpm test -w @primo-poker/security -- --coverage --coverageReporters=text-summary
+      run: npm run test:ci --workspace @primo-poker/security
 
   persistence-tests:
     runs-on: ubuntu-latest
@@ -89,20 +81,12 @@ jobs:
     - name: Use Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '20.x'
+        node-version: '24.x'
 
-    - name: Setup pnpm
-      uses: pnpm/action-setup@v4
-      with:
-        version: 8
+        cache: npm
 
     - name: Install dependencies
-      run: pnpm install --no-frozen-lockfile
+      run: npm ci
 
     - name: Run persistence package tests
-      run: pnpm test -w @primo-poker/persistence -- --coverage
-
-    - name: Check coverage thresholds
-      run: |
-        echo "Checking if persistence tests meet coverage thresholds..."
-        pnpm test -w @primo-poker/persistence -- --coverage --coverageReporters=text-summary
+      run: npm run test:ci --workspace @primo-poker/persistence

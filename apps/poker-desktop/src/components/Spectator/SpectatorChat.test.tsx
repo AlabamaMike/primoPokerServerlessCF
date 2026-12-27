@@ -6,7 +6,7 @@ import SpectatorChat from './SpectatorChat';
 import type { ChatMessage } from '../Chat/types';
 
 describe('SpectatorChat', () => {
-  const mockOnSendMessage = vi.fn();
+  const mockOnSendMessage = jest.fn();
   const mockMessages: ChatMessage[] = [
     {
       id: '1',

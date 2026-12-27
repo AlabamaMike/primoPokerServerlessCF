@@ -1,12 +1,32 @@
 {
   "files": [],
   "references": [
-    { "path": "./packages/types" },
-    { "path": "./packages/shared" },
-    { "path": "./packages/security" },
-    { "path": "./packages/core" },
-    { "path": "./packages/persistence" },
-    { "path": "./packages/api" },
-    { "path": "./apps/poker-server" }
+    {
+      "path": "./packages/types"
+    },
+    {
+      "path": "./packages/shared"
+    },
+    {
+      "path": "./packages/security"
+    },
+    {
+      "path": "./packages/core"
+    },
+    {
+      "path": "./packages/persistence"
+    },
+    {
+      "path": "./packages/api"
+    },
+    {
+      "path": "./apps/poker-server"
+    },
+    {
+      "path": "./packages/logging"
+    },
+    {
+      "path": "./packages/profiles"
+    }
   ]
 }

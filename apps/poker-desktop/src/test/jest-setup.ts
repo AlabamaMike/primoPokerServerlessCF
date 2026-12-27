@@ -89,3 +89,10 @@ document.createElement = jest.fn((tagName) => {
   }
   return element;
 });
+global.ResizeObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
+
+HTMLElement.prototype.scrollIntoView = jest.fn();

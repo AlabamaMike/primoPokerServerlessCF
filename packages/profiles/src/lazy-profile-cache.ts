@@ -233,7 +233,7 @@ export class LazyProfileCacheManager extends ProfileCacheManager {
         profile = result.value;
         profile.fieldLoadStatus = new Map(profile.fieldLoadStatus);
       } else {
-        profile = await this.createLazyProfile(ids[i]);
+        profile = await this.createLazyProfile(ids[i]!);
       }
       
       if (fields && fields.length > 0) {

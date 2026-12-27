@@ -23,7 +23,7 @@ metricsRoutes.get('/overview', async (request: MetricsRequest) => {
     const monitor = request.env.PERFORMANCE_MONITOR.get(monitorId);
     
     const response = await monitor.fetch('http://internal/metrics');
-    const metrics = await response.json();
+    const metrics = await response.json<{cache?: unknown; api?:{latency?: unknown}; edge?:{avgResponseTime?: number}}>();
 
     return new Response(JSON.stringify({
       success: true,
@@ -55,7 +55,7 @@ metricsRoutes.get('/cache', async (request: MetricsRequest) => {
     const monitor = request.env.PERFORMANCE_MONITOR.get(monitorId);
     
     const response = await monitor.fetch('http://internal/metrics');
-    const metrics = await response.json();
+    const metrics = await response.json<{cache?: unknown; api?:{latency?: unknown}; edge?:{avgResponseTime?: number}}>();
 
     return new Response(JSON.stringify({
       success: true,
@@ -87,7 +87,7 @@ metricsRoutes.get('/latency', async (request: MetricsRequest) => {
     const monitor = request.env.PERFORMANCE_MONITOR.get(monitorId);
     
     const response = await monitor.fetch('http://internal/metrics');
-    const metrics = await response.json();
+    const metrics = await response.json<{cache?: unknown; api?:{latency?: unknown}; edge?:{avgResponseTime?: number}}>();
 
     return new Response(JSON.stringify({
       success: true,
@@ -237,7 +237,7 @@ metricsRoutes.post('/alerts', async (request: MetricsRequest) => {
       });
     }
 
-    const alertCondition = await request.json();
+    const alertCondition = await request.json<Record<string,unknown>>();
     
     // Validate alert condition
     if (!alertCondition.id || !alertCondition.metric || !alertCondition.operator || 

@@ -221,9 +221,9 @@ export class ProfileDurableObject implements DurableObject {
       if (path.startsWith('/profile/') && path.endsWith('/avatar') && request.method === 'POST') {
         const playerId = path.substring(9, path.length - 7);
         const formData = await request.formData();
-        const file = formData.get('avatar') as File;
+        const file = formData.get('avatar') as File | string | null;
         
-        if (!file) {
+        if (!file || typeof file === 'string') {
           return new Response('No file provided', { status: 400 });
         }
 
@@ -237,7 +237,7 @@ export class ProfileDurableObject implements DurableObject {
 
       // Statistics endpoints
       if (path === '/statistics/record-hand' && request.method === 'POST') {
-        const handData = await request.json();
+        const handData = await request.json<Parameters<typeof this.statisticsManager.recordHand>[0]>();
         const handStat = await this.statisticsManager.recordHand(handData);
         
         // Check for new achievements
@@ -265,7 +265,7 @@ export class ProfileDurableObject implements DurableObject {
       }
 
       if (path === '/statistics/start-session' && request.method === 'POST') {
-        const sessionData = await request.json();
+        const sessionData = await request.json<Parameters<typeof this.statisticsManager.startSession>[0]>();
         const session = await this.statisticsManager.startSession(sessionData);
         return new Response(JSON.stringify(session), {
           headers: { 'Content-Type': 'application/json' }
@@ -273,7 +273,7 @@ export class ProfileDurableObject implements DurableObject {
       }
 
       if (path === '/statistics/end-session' && request.method === 'POST') {
-        const { playerId, tableId, cashOutAmount } = await request.json();
+        const { playerId, tableId, cashOutAmount } = await request.json<{playerId:string,tableId:string,cashOutAmount:number}>();
         const session = await this.statisticsManager.endSession(playerId, tableId, cashOutAmount);
         return new Response(JSON.stringify(session), {
           headers: { 'Content-Type': 'application/json' }

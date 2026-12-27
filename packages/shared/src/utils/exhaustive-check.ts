@@ -2,7 +2,7 @@
 import { assertNever as assertNeverBase } from '@primo-poker/types';
 
 // Local wrapper that supports custom error messages
-function assertNever(value: never, message?: string): never {
+export function assertNever(value: never, message?: string): never {
   if (message) {
     throw new Error(message);
   }

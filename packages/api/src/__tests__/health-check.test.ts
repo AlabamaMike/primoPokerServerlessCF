@@ -5,6 +5,7 @@ import { D1Database } from '@cloudflare/workers-types';
 // Mock interfaces
 interface MockEnv {
   DB: D1Database;
+  HAND_HISTORY_BUCKET: R2Bucket;
   SESSION_STORE: KVNamespace;
   TABLE_OBJECTS: DurableObjectNamespace;
   GAME_TABLES: DurableObjectNamespace;
@@ -31,11 +32,15 @@ describe('Health Check Endpoint', () => {
     api = new PokerAPIRoutes();
     
     // Create mock environment
+    const kv = new Map();
+    Object.assign(kv,{put: kv.set.bind(kv)});
     mockEnv = {
-      DB: {} as D1Database,
-      SESSION_STORE: {} as KVNamespace,
+      DB: {prepare:()=>({first:async()=>({health_check:1})})} as unknown as D1Database,
+      HAND_HISTORY_BUCKET:{} as R2Bucket,
+      SESSION_STORE: kv as unknown as KVNamespace,
+
       TABLE_OBJECTS: {} as DurableObjectNamespace,
-      GAME_TABLES: {} as DurableObjectNamespace,
+      GAME_TABLES: {idFromName:()=>1,get:()=>({fetch:async()=>Response.json({healthy:true})})} as unknown as DurableObjectNamespace,
       JWT_SECRET: 'test-secret',
       ENVIRONMENT: 'test',
     };
@@ -151,10 +156,10 @@ describe('Health Check Endpoint', () => {
       const router = api.getRouter();
       const response = await router.handle(request, mockEnv);
       
-      expect(response.status).toBe(200); // Still returns 200 but with degraded status
+      expect(response.status).toBe(503);
       
       const data = await response.json() as any;
-      expect(data.data.status).toBe('degraded');
+      expect(data.data.status).toBe('unhealthy');
       expect(data.data.health.database.status).toBe('unhealthy');
       expect(data.data.health.database.error).toBeDefined();
     });

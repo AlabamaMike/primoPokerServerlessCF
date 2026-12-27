@@ -25,7 +25,7 @@ interface CoalescingMetrics {
 
 export class RequestCoalescer {
   private pendingRequests: Map<string, PendingRequest[]> = new Map();
-  private timers: Map<string, number> = new Map();
+  private timers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private metrics: CoalescingMetrics = {
     totalRequests: 0,
     coalescedRequests: 0,
@@ -38,7 +38,8 @@ export class RequestCoalescer {
   private batchSizeCount = 0;
   private readonly maxBatchSizeHistory = 1000;
 
-  constructor(private options: CoalescingOptions) {
+  private readonly options: CoalescingOptions;
+  constructor(options: Partial<CoalescingOptions> = {}) {
     this.options = {
       windowMs: 100,
       maxBatchSize: 10,
@@ -178,6 +179,11 @@ export class RequestCoalescer {
     try {
       const result = await fn();
       
+      // Non-HTTP callers also use coalescing. Preserve their value type.
+      if (!(result instanceof Response) && this.options.mergeStrategy !== 'merge') {
+        for (const item of pending) item.resolve(result);
+        return;
+      }
       // Apply merge strategy
       const response = this.applyMergeStrategy(result, pending);
       
@@ -186,7 +192,7 @@ export class RequestCoalescer {
         try {
           // Clone response for all but the last request
           const resp = i < pending.length - 1 ? response.clone() : response;
-          pending[i].resolve(resp);
+          pending[i]!.resolve(resp);
         } catch (cloneError) {
           // If cloning fails, create a new response with the same content
           logger.warn('Response cloning failed, creating new response', { cloneError });
@@ -195,7 +201,7 @@ export class RequestCoalescer {
             statusText: response.statusText,
             headers: response.headers
           });
-          pending[i].resolve(fallbackResponse);
+          pending[i]!.resolve(fallbackResponse);
         }
       }
     } catch (error) {
@@ -299,7 +305,7 @@ export class RequestCoalescer {
 
   private async generateBatchKey(requests: IRequest[]): Promise<string> {
     // Simple key based on first request for now
-    return requests.length > 0 ? await this.generateRequestKey(requests[0]) : 'batch';
+    return requests.length > 0 ? await this.generateRequestKey(requests[0]!) : 'batch';
   }
 
   private async groupRequests(requests: IRequest[]): Promise<Map<string, IRequest[]>> {

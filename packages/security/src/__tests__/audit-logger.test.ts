@@ -50,7 +50,7 @@ describe('Security Audit Logger', () => {
       );
 
       // Wait for batch to be processed
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await logger.flush();
 
       expect(mockKV.put).toHaveBeenCalledWith(
         expect.stringContaining('audit:'),

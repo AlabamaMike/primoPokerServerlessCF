@@ -221,7 +221,7 @@ export class PerformanceMonitorDO extends DurableObject {
     }
 
     const webSocketPair = new WebSocketPair();
-    const [client, server] = Object.values(webSocketPair);
+    const { 0: client, 1: server } = webSocketPair;
 
     this.ctx.acceptWebSocket(server);
 
@@ -235,7 +235,7 @@ export class PerformanceMonitorDO extends DurableObject {
 
     // Set up periodic updates
     const interval = setInterval(() => {
-      if (this.currentMetrics && server.readyState === WebSocket.READY_STATE.OPEN) {
+      if (this.currentMetrics && server.readyState === WebSocket.OPEN) {
         server.send(JSON.stringify({
           type: 'metrics_update',
           data: this.currentMetrics,
@@ -487,7 +487,7 @@ export class PerformanceMonitorDO extends DurableObject {
     const match = duration.match(/^(\d+)([hmd])$/);
     if (!match) return TIME_WINDOWS.ONE_HOUR;
     
-    const value = parseInt(match[1]);
+    const value = parseInt(match[1]!,10);
     const unit = match[2];
     
     switch (unit) {

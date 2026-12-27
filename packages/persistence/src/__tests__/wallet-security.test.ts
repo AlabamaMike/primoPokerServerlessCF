@@ -16,6 +16,7 @@ import crypto from 'crypto'
 
 // Mock the Durable Object environment
 const mockEnv = {
+  WALLET_ADMIN_TOKEN: 'admin-secret-token',
   DB: null,
   KV: null,
   WALLET_CONFIG: {
@@ -56,6 +57,12 @@ const mockEnv = {
 
 // Mock Durable Object State
 class MockDurableObjectState {
+  private tail = Promise.resolve()
+  blockConcurrencyWhile<T>(run: () => Promise<T>) {
+    const job = this.tail.then(run)
+    this.tail = job.then(() => {}, () => {})
+    return job
+  }
   storage = new MockDurableObjectStorage()
   
   constructor() {}
@@ -69,7 +76,9 @@ class MockDurableObjectStorage {
   }
   
   async put(key: string, value: any): Promise<void> {
-    this.data.set(key, value)
+    if (typeof key === 'object') {
+      for (const [k, v] of Object.entries(key)) this.data.set(k, structuredClone(v))
+    } else this.data.set(key, structuredClone(value))
   }
   
   async delete(key: string): Promise<boolean> {
@@ -809,8 +818,8 @@ describe('Wallet Security', () => {
       
       expect(approvalResponse.status).toBe(200)
       expect(approvalResult.success).toBe(true)
-      expect(approvalResult.transaction).toBeDefined()
-      expect(approvalResult.transaction.status).toBe('completed')
+      expect(approvalResult.data.transaction).toBeDefined()
+      expect(approvalResult.data.transaction.status).toBe('completed')
     })
 
     it('should handle rejected transactions', async () => {
@@ -872,9 +881,9 @@ describe('Wallet Security', () => {
       
       expect(rejectResponse.status).toBe(200)
       expect(rejectResult.success).toBe(true)
-      expect(rejectResult.transaction).toBeDefined()
-      expect(rejectResult.transaction.status).toBe('rejected')
-      expect(rejectResult.transaction.rejectionReason).toBe('Suspicious activity detected')
+      expect(rejectResult.data.transaction).toBeDefined()
+      expect(rejectResult.data.transaction.status).toBe('rejected')
+      expect(rejectResult.data.transaction.rejectionReason).toBe('Suspicious activity detected')
     })
 
     it('should auto-expire pending approvals', async () => {
@@ -930,8 +939,8 @@ describe('Wallet Security', () => {
       const statusResult = await statusResponse.json()
       
       expect(statusResponse.status).toBe(200)
-      expect(statusResult.status).toBe('expired')
-      expect(statusResult.message).toContain('expired')
+      expect(statusResult.data.status).toBe('expired')
+      expect(statusResult.data.message).toContain('expired')
     })
   })
 
@@ -988,9 +997,9 @@ describe('Wallet Security', () => {
       const auditResult = await auditResponse.json()
       
       expect(auditResponse.status).toBe(200)
-      expect(auditResult.logs).toHaveLength(2) // Initialize + deposit
+      expect(auditResult.data.logs).toHaveLength(2) // Initialize + deposit
       
-      const depositLog = auditResult.logs.find((log: any) => log.action === 'deposit')
+      const depositLog = auditResult.data.logs.find((log: any) => log.action === 'deposit')
       expect(depositLog).toBeDefined()
       expect(depositLog.playerId).toBe(playerId)
       expect(depositLog.amount).toBe(500)
@@ -1043,9 +1052,9 @@ describe('Wallet Security', () => {
       const auditResult = await auditResponse.json()
       
       expect(auditResponse.status).toBe(200)
-      expect(auditResult.logs.length).toBeGreaterThan(0)
+      expect(auditResult.data.logs.length).toBeGreaterThan(0)
       
-      const failedLog = auditResult.logs.find((log: any) => log.action === 'withdraw_failed')
+      const failedLog = auditResult.data.logs.find((log: any) => log.action === 'withdraw_failed')
       expect(failedLog).toBeDefined()
       expect(failedLog.error).toContain('Wallet not found')
       expect(failedLog.ipAddress).toBe('192.168.1.1')
@@ -1086,9 +1095,9 @@ describe('Wallet Security', () => {
       const securityResult = await securityResponse.json()
       
       expect(securityResponse.status).toBe(200)
-      expect(securityResult.logs.length).toBeGreaterThan(0)
+      expect(securityResult.data.logs.length).toBeGreaterThan(0)
       
-      const securityLog = securityResult.logs.find((log: any) => 
+      const securityLog = securityResult.data.logs.find((log: any) =>
         log.event === 'invalid_signature'
       )
       expect(securityLog).toBeDefined()
@@ -1156,9 +1165,9 @@ describe('Wallet Security', () => {
       const auditResult = await auditResponse.json()
       
       expect(auditResponse.status).toBe(200)
-      expect(auditResult.logs).toHaveLength(3) // Limited to 3
-      expect(auditResult.totalCount).toBe(5) // Total deposits
-      expect(auditResult.logs.every((log: any) => log.action === 'deposit')).toBe(true)
+      expect(auditResult.data.logs).toHaveLength(3) // Limited to 3
+      expect(auditResult.data.totalCount).toBe(5) // Total deposits
+      expect(auditResult.data.logs.every((log: any) => log.action === 'deposit')).toBe(true)
     })
   })
 
@@ -1215,9 +1224,9 @@ describe('Wallet Security', () => {
       const pendingResult = await pendingResponse.json()
       
       expect(pendingResponse.status).toBe(200)
-      expect(pendingResult.transactions).toHaveLength(3)
-      expect(pendingResult.transactions[0].status).toBe('pending_approval')
-      expect(pendingResult.transactions[0].amount).toBeGreaterThan(
+      expect(pendingResult.data.transactions).toHaveLength(3)
+      expect(pendingResult.data.transactions[0].status).toBe('pending_approval')
+      expect(pendingResult.data.transactions[0].amount).toBeGreaterThan(
         mockEnv.TRANSACTION_APPROVAL_CONFIG.largeAmountThreshold
       )
     })
@@ -1275,10 +1284,10 @@ describe('Wallet Security', () => {
       const riskResult = await riskResponse.json()
       
       expect(riskResponse.status).toBe(200)
-      expect(riskResult.playerId).toBe(playerId)
-      expect(riskResult.riskScore).toBeGreaterThan(50) // High risk
-      expect(riskResult.factors).toContain('multiple_failed_attempts')
-      expect(riskResult.recommendation).toBeDefined()
+      expect(riskResult.data.playerId).toBe(playerId)
+      expect(riskResult.data.riskScore).toBeGreaterThan(50) // High risk
+      expect(riskResult.data.factors).toContain('multiple_failed_attempts')
+      expect(riskResult.data.recommendation).toBeDefined()
     })
 
     it('should allow bulk approval/rejection', async () => {
@@ -1346,9 +1355,9 @@ describe('Wallet Security', () => {
       const bulkResult = await bulkResponse.json()
       
       expect(bulkResponse.status).toBe(200)
-      expect(bulkResult.processed).toBe(2)
+      expect(bulkResult.data.processed).toBe(2)
       expect(bulkResult.success).toBe(2)
-      expect(bulkResult.failed).toBe(0)
+      expect(bulkResult.data.failed).toBe(0)
     })
 
     it('should provide transaction analytics', async () => {
@@ -1411,12 +1420,12 @@ describe('Wallet Security', () => {
       const analyticsResult = await analyticsResponse.json()
       
       expect(analyticsResponse.status).toBe(200)
-      expect(analyticsResult.totalTransactions).toBe(6) // 1 init + 5 transactions
-      expect(analyticsResult.transactionsByType.deposit).toBe(4) // 1 init + 3 deposits
-      expect(analyticsResult.transactionsByType.withdraw).toBe(2)
-      expect(analyticsResult.volumeByType.deposit).toBe(14500) // 10000 + 1000 + 2000 + 1500
-      expect(analyticsResult.volumeByType.withdraw).toBe(1500) // 500 + 1000
-      expect(analyticsResult.activeUsers).toBe(1)
+      expect(analyticsResult.data.totalTransactions).toBe(6) // 1 init + 5 transactions
+      expect(analyticsResult.data.transactionsByType.deposit).toBe(4) // 1 init + 3 deposits
+      expect(analyticsResult.data.transactionsByType.withdraw).toBe(2)
+      expect(analyticsResult.data.volumeByType.deposit).toBe(14500) // 10000 + 1000 + 2000 + 1500
+      expect(analyticsResult.data.volumeByType.withdraw).toBe(1500) // 500 + 1000
+      expect(analyticsResult.data.activeUsers).toBe(1)
     })
 
     it('should allow transaction search', async () => {
@@ -1476,8 +1485,8 @@ describe('Wallet Security', () => {
       const searchResult = await searchResponse.json()
       
       expect(searchResponse.status).toBe(200)
-      expect(searchResult.transactions).toBeDefined()
-      expect(searchResult.transactions.every((tx: any) => 
+      expect(searchResult.data.transactions).toBeDefined()
+      expect(searchResult.data.transactions.every((tx: any) =>
         tx.playerId === 'player2' && 
         tx.amount >= 150 &&
         tx.type === 'deposit'

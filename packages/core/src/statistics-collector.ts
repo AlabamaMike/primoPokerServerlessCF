@@ -16,7 +16,13 @@ import {
   IHandStatisticsRepository,
   SessionStatistics,
   HandStatistics
-} from '@primo-poker/persistence';
+} from '@primo-poker/shared';
+
+type CompletedHand = GameState & {
+  players: Array<{id: string; chips: number; position: string; bet: number; currentBet?: number;
+    hand?: {rank:string; suit:string}[]; folded:boolean; isAllIn:boolean}>;
+  pots: {amount:number}[];
+};
 
 export interface StatisticsCollectorConfig {
   sessionRepository: ISessionStatisticsRepository;
@@ -36,7 +42,7 @@ export class StatisticsCollector {
   constructor(config: StatisticsCollectorConfig) {
     this.sessionRepository = config.sessionRepository;
     this.handRepository = config.handRepository;
-    this.gameType = config.gameType || 'CASH_GAME';
+    this.gameType = config.gameType || StatsGameType.CASH;
   }
 
   /**
@@ -110,7 +116,7 @@ export class StatisticsCollector {
    */
   async onHandComplete(
     handId: string,
-    gameState: GameState,
+    gameState: CompletedHand,
     winners: Map<string, number>
   ): Promise<void> {
     try {
@@ -128,19 +134,19 @@ export class StatisticsCollector {
         const invested = player.bet + (player.currentBet || 0);
         const netResult = winnings - invested;
 
+        const wentToShowdown = !player.folded && gameState.phase === 'showdown';
         handStats.push({
-          sessionId,
           handId,
           playerId: player.id,
+          tableId: gameState.tableId,
+          handNumber: gameState.handNumber,
+          timestamp: gameState.timestamp,
           position: player.position,
-          holeCards: player.hand?.map(c => `${c.rank}${c.suit}`) || [],
-          actions: this.extractPlayerActions(gameState, player.id),
-          finalPot: gameState.pots.reduce((sum, pot) => sum + pot.amount, 0),
-          investment: invested,
-          winnings,
+          invested,
+          won: winnings,
           netResult,
-          wonHand: winnings > invested,
-          wentToShowdown: !player.folded && gameState.phase === 'SHOWDOWN',
+          wentToShowdown,
+          wonAtShowdown: wentToShowdown && winnings > 0,
         });
 
         // Update session statistics
@@ -161,7 +167,7 @@ export class StatisticsCollector {
    */
   private async updateSessionStats(
     sessionId: string,
-    player: Player,
+    player: CompletedHand['players'][number],
     winnings: number,
     invested: number
   ): Promise<void> {
@@ -192,7 +198,7 @@ export class StatisticsCollector {
   /**
    * Extract player actions from game state
    */
-  private extractPlayerActions(gameState: GameState, playerId: string): string[] {
+  private extractPlayerActions(gameState: CompletedHand, playerId: string): string[] {
     // This is a simplified version - in production you'd track actions throughout the hand
     const player = gameState.players.find(p => p.id === playerId);
 

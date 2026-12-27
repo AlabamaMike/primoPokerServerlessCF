@@ -1,4 +1,4 @@
-import { Context } from '@cloudflare/workers-types';
+type Context = ExecutionContext;
 
 /**
  * Performance Monitoring Wrapper for Security Middleware
@@ -10,7 +10,7 @@ export interface PerformanceMetrics {
   executionTime: number;
   timestamp: number;
   error?: string;
-  memoryUsage?: number;
+  memoryUsage?: number | undefined;
 }
 
 export interface PerformanceCollector {
@@ -61,7 +61,7 @@ export class KVPerformanceCollector implements PerformanceCollector {
     const metrics: PerformanceMetrics[] = [];
     
     for (const key of list.keys) {
-      const timestamp = parseInt(key.name.split(':')[1]);
+      const timestamp = Number(key.name.slice(this.prefix.length).split(':')[0]);
       if (timestamp >= cutoffTime) {
         const data = await this.kv.get(key.name, 'json') as PerformanceMetrics | null;
         if (data) {
@@ -128,13 +128,13 @@ export function composeMiddlewareWithMonitoring(
   middlewares: Array<{ name: string; middleware: Middleware }>,
   collector: PerformanceCollector
 ): Middleware {
-  return middlewares.reduceRight(
-    (next, { name, middleware }) => {
-      const wrappedMiddleware = withPerformanceMonitoring(name, middleware, collector);
-      return (request: Request, ctx: Context) => wrappedMiddleware(request, ctx, next);
-    },
-    async () => new Response('Not Found', { status: 404 })
+  const monitored = middlewares.map(({ name, middleware }) =>
+    withPerformanceMonitoring(name, middleware, collector)
   );
+  return (request, ctx, next) => monitored.reduceRight<() => Promise<Response>>(
+    (run, middleware) => () => middleware(request, ctx, run),
+    next ?? (async () => new Response('Not Found', { status: 404 }))
+  )();
 }
 
 /**
@@ -171,13 +171,13 @@ export class PerformanceSummaryAggregator {
       if (!byMiddleware[metric.middlewareName]) {
         byMiddleware[metric.middlewareName] = [];
       }
-      byMiddleware[metric.middlewareName].push(metric);
+      byMiddleware[metric.middlewareName]!.push(metric);
       
       // Track total stack time per timestamp
       if (!stackTimes[metric.timestamp]) {
         stackTimes[metric.timestamp] = 0;
       }
-      stackTimes[metric.timestamp] += metric.executionTime;
+      stackTimes[metric.timestamp]! += metric.executionTime;
     }
     
     // Calculate stats per middleware
@@ -213,6 +213,6 @@ export class PerformanceSummaryAggregator {
 
   private percentile(sortedArray: number[], percentile: number): number {
     const index = Math.ceil(sortedArray.length * percentile) - 1;
-    return sortedArray[Math.max(0, index)];
+    return sortedArray[Math.max(0, index)] ?? 0;
   }
 }

@@ -208,7 +208,7 @@ export class SpectatorWebSocketManager {
    * Handle spectator disconnect
    */
   private handleSpectatorDisconnect(client: SpectatorClient): void {
-    const { spectatorId, tableId, username } = client
+    const { playerId: spectatorId, tableId, username } = client
     
     // Remove from spectator manager
     this.spectatorManager.removeSpectator(tableId, spectatorId)

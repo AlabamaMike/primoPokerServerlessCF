@@ -1,12 +1,10 @@
 module.exports = {
   preset: 'ts-jest',
+  setupFiles: ['<rootDir>/../../scripts/jest-worker.cjs'],
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],
   setupFilesAfterEnv: ['<rootDir>/src/__tests__/setup.ts'],
-  transform: {
-    '^.+\\.tsx?$': 'ts-jest',
-  },
-  testRegex: '(/__tests__/.*|(\\.|/)(test|spec))\\.tsx?$',
+  testMatch: ['**/*.test.ts', '**/*.spec.ts'],
   testPathIgnorePatterns: [
     '/node_modules/',
     '/__tests__/contracts/',  // Skip contract tests (need proper contract testing framework)
@@ -31,22 +29,8 @@ module.exports = {
     '!src/**/*.d.ts',
     '!src/**/__tests__/**',
   ],
-  globals: {
-    'ts-jest': {
-      tsconfig: {
-        esModuleInterop: true,
-        allowSyntheticDefaultImports: true,
-      },
-    },
-  },
   moduleNameMapper: {
+    '^@primo-poker/([^/]+)$': '<rootDir>/../$1/src/index.ts',
     '^cloudflare:workers$': '<rootDir>/src/__mocks__/cloudflare-workers.ts',
-    '^@primo-poker/types$': '<rootDir>/../types/src',
-    '^@primo-poker/shared$': '<rootDir>/../shared/src',
-    '^@primo-poker/core$': '<rootDir>/../core/src',
-    '^@primo-poker/security$': '<rootDir>/../security/src',
-    '^@primo-poker/persistence$': '<rootDir>/../persistence/src',
-    '^@primo-poker/profiles$': '<rootDir>/../profiles/src',
-    '^@primo-poker/logging$': '<rootDir>/../logging/src',
   },
 };

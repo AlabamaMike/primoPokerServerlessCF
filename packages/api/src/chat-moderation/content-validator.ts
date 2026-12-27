@@ -13,7 +13,7 @@ export interface ValidationResult {
   isValid: boolean
   filteredMessage: string
   violations: ViolationType[]
-  severity?: ProfanitySeverity
+  severity?: ProfanitySeverity | undefined
   metadata?: {
     capsPercentage?: number
     linkCount?: number

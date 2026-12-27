@@ -5,11 +5,11 @@ export interface PlayerProfile {
   playerId: string;
   displayName: string;
   bio: string;
-  avatarUrl?: string;
-  countryCode?: string;
+  avatarUrl?: string | undefined;
+  countryCode?: string | undefined;
   isPublic: boolean;
-  statistics?: ProfileStatistics;
-  achievements?: Achievement[];
+  statistics?: ProfileStatistics | undefined;
+  achievements?: Achievement[] | undefined;
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date;
@@ -77,16 +77,16 @@ export interface CreateProfileData {
   playerId: string;
   displayName: string;
   bio?: string;
-  avatarUrl?: string;
-  countryCode?: string;
+  avatarUrl?: string | undefined;
+  countryCode?: string | undefined;
   isPublic: boolean;
 }
 
 export interface UpdateProfileData {
   displayName?: string;
   bio?: string;
-  avatarUrl?: string;
-  countryCode?: string;
+  avatarUrl?: string | undefined;
+  countryCode?: string | undefined;
   isPublic?: boolean;
 }
 
@@ -94,11 +94,11 @@ export interface PublicPlayerProfile {
   playerId: string;
   displayName: string;
   bio?: string;
-  avatarUrl?: string;
-  countryCode?: string;
+  avatarUrl?: string | undefined;
+  countryCode?: string | undefined;
   isPublic: boolean;
-  statistics?: ProfileStatistics;
-  achievements?: Achievement[];
+  statistics?: ProfileStatistics | undefined;
+  achievements?: Achievement[] | undefined;
 }
 
 /**

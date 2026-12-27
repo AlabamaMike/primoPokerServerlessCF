@@ -2,33 +2,11 @@ import { ErrorRecoveryManager, OperationContext, RecoveryStrategy } from '../err
 import { CircuitBreaker } from '../circuit-breaker';
 import { RetryPolicyExecutor } from '../retry-policy';
 
-jest.mock('../circuit-breaker');
-jest.mock('../retry-policy');
-
 describe('ErrorRecoveryManager', () => {
   let manager: ErrorRecoveryManager;
-  let mockCircuitBreaker: jest.Mocked<CircuitBreaker>;
-  let mockRetryExecutor: jest.Mocked<RetryPolicyExecutor>;
-
   beforeEach(() => {
     jest.clearAllMocks();
     manager = new ErrorRecoveryManager();
-    
-    // Setup mocks
-    mockCircuitBreaker = new CircuitBreaker('test', {
-      failureThreshold: 3,
-      resetTimeout: 1000,
-      halfOpenLimit: 2,
-      monitoringPeriod: 60000,
-    }) as jest.Mocked<CircuitBreaker>;
-    
-    mockRetryExecutor = new RetryPolicyExecutor({
-      maxAttempts: 3,
-      backoffStrategy: 'exponential',
-      initialDelay: 100,
-      maxDelay: 5000,
-      jitter: false,
-    }) as jest.Mocked<RetryPolicyExecutor>;
   });
 
   describe('executeWithRecovery', () => {
@@ -57,14 +35,6 @@ describe('ErrorRecoveryManager', () => {
         critical: false,
       };
 
-      mockRetryExecutor.execute.mockImplementation(async (op) => {
-        try {
-          return await op();
-        } catch (error) {
-          return await op();
-        }
-      });
-
       const result = await manager.executeWithRecovery(operation, context);
 
       expect(result).toBe('success');
@@ -79,9 +49,6 @@ describe('ErrorRecoveryManager', () => {
         critical: false,
         useCircuitBreaker: true,
       };
-
-      mockCircuitBreaker.execute.mockResolvedValue('success');
-      mockCircuitBreaker.allowRequest.mockReturnValue(true);
 
       const result = await manager.executeWithRecovery(operation, context);
 
@@ -311,8 +278,9 @@ describe('ErrorRecoveryManager', () => {
     });
 
     it('should provide circuit breaker status', () => {
+      const mockCircuitBreaker = new CircuitBreaker('test', {failureThreshold:3,resetTimeout:1000,halfOpenLimit:2,monitoringPeriod:60000});
       manager.registerCircuitBreaker('external-api', mockCircuitBreaker);
-      mockCircuitBreaker.getState.mockReturnValue('open');
+      jest.spyOn(mockCircuitBreaker,'getState').mockReturnValue('open');
 
       const status = manager.getCircuitBreakerStatus();
       expect(status['external-api']).toBe('open');

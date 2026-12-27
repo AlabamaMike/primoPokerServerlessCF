@@ -35,7 +35,7 @@ export class RequestSizeLimitMiddleware {
    * Middleware function for request size validation
    */
   middleware() {
-    return async (request: IRequest, env: any, ctx: any) => {
+    return async (request: IRequest, env: any, ctx: any): Promise<Response | void> => {
       // Skip size check for certain routes
       const url = new URL(request.url);
       if (this.config.skipRoutes.some(route => url.pathname.includes(route))) {

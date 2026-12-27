@@ -86,7 +86,7 @@ describe('RequestSizeLimitMiddleware', () => {
     it('should reject JSON exceeding size limit', async () => {
       const largeData = { data: 'x'.repeat(1000) };
       const request: any = {
-        __sizeLimitConfig: { maxJsonSize: 512 },
+        url:'https://example.org/test', __sizeLimitConfig: { maxJsonSize: 512 },
         text: jest.fn().mockResolvedValue(JSON.stringify(largeData)),
         clone: jest.fn().mockReturnThis(),
       };

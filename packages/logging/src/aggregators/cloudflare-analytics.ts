@@ -118,6 +118,7 @@ export class CloudflareAnalyticsAggregator implements LogAggregator {
         console.error('Periodic flush failed:', error);
       });
     }, this.config.flushInterval);
+    this.flushTimer.unref?.();
   }
 
   private startRetryTimer(): void {
@@ -126,6 +127,7 @@ export class CloudflareAnalyticsAggregator implements LogAggregator {
         console.error('Dead letter queue processing failed:', error);
       });
     }, this.config.retryDelay);
+    this.retryTimer.unref?.();
   }
 
   private async processDeadLetterQueue(): Promise<void> {

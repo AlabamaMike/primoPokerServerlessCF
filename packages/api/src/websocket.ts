@@ -21,7 +21,7 @@ export interface WebSocketConnection {
 }
 
 export class WebSocketManager {
-  private connections = new Map<string, WebSocketConnection>();
+  protected connections = new Map<string, WebSocketConnection>();
   private tableConnections = new Map<string, Set<string>>();
   protected authManager: AuthenticationManager;
 
@@ -124,7 +124,7 @@ export class WebSocketManager {
     }
   }
 
-  private async handlePlayerAction(
+  protected async handlePlayerAction(
     connectionId: string,
     message: PlayerActionMessage
   ): Promise<void> {
@@ -261,7 +261,7 @@ export class WebSocketManager {
     this.broadcastToTable(connection.tableId, disconnectNotification);
   }
 
-  private sendMessage(connectionId: string, message: WebSocketMessage): void {
+  protected sendMessage(connectionId: string, message: WebSocketMessage): void {
     const connection = this.connections.get(connectionId);
     if (!connection || connection.ws.readyState !== WebSocket.OPEN) return;
 
@@ -277,7 +277,7 @@ export class WebSocketManager {
     this.sendMessage(connectionId, createWebSocketMessage('error', { message }));
   }
 
-  private broadcastToTable(
+  protected broadcastToTable(
     tableId: string,
     message: WebSocketMessage,
     excludeConnectionId?: string

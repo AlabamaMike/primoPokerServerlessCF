@@ -50,7 +50,7 @@ describe('AvatarHandler', () => {
   describe('uploadAvatar', () => {
     it('should upload a valid avatar image', async () => {
       const playerId = 'player1';
-      const mockFile = new ArrayBuffer(1024); // 1KB
+      const mockFile = new Uint8Array([255,216,255,224,...new Array(1020).fill(0)]).buffer; // 1KB
       const mimeType = 'image/jpeg';
 
       const result = await avatarHandler.uploadAvatar(playerId, mockFile, mimeType);
@@ -71,7 +71,7 @@ describe('AvatarHandler', () => {
 
     it('should reject invalid file types', async () => {
       const playerId = 'player1';
-      const mockFile = new ArrayBuffer(1024);
+      const mockFile = new Uint8Array([255,216,255,224,...new Array(1020).fill(0)]).buffer;
       const mimeType = 'application/pdf';
 
       await expect(avatarHandler.uploadAvatar(playerId, mockFile, mimeType))
@@ -80,8 +80,8 @@ describe('AvatarHandler', () => {
 
     it('should replace existing avatar when uploading new one', async () => {
       const playerId = 'player1';
-      const firstFile = new ArrayBuffer(1024);
-      const secondFile = new ArrayBuffer(2048);
+      const firstFile = new Uint8Array([255,216,255,224,...new Array(1020).fill(0)]).buffer;
+      const secondFile = new Uint8Array([137,80,78,71,13,10,26,10,...new Array(2040).fill(0)]).buffer;
 
       const first = await avatarHandler.uploadAvatar(playerId, firstFile, 'image/jpeg');
       const second = await avatarHandler.uploadAvatar(playerId, secondFile, 'image/png');
@@ -98,7 +98,7 @@ describe('AvatarHandler', () => {
     it('should validate image dimensions', async () => {
       const playerId = 'player1';
       // Create a mock image with invalid dimensions
-      const mockFile = new ArrayBuffer(1024);
+      const mockFile = new Uint8Array([255,216,255,224,...new Array(1020).fill(0)]).buffer;
       const mimeType = 'image/jpeg';
 
       // Override handler with dimension validation
@@ -123,7 +123,7 @@ describe('AvatarHandler', () => {
   describe('deleteAvatar', () => {
     it('should delete an existing avatar', async () => {
       const playerId = 'player1';
-      const mockFile = new ArrayBuffer(1024);
+      const mockFile = new Uint8Array([255,216,255,224,...new Array(1020).fill(0)]).buffer;
       
       const uploaded = await avatarHandler.uploadAvatar(playerId, mockFile, 'image/jpeg');
       await avatarHandler.deleteAvatar(uploaded.key);

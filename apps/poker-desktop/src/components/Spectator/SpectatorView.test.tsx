@@ -65,8 +65,8 @@ describe('SpectatorView', () => {
     }
   ];
 
-  const mockOnLeave = vi.fn();
-  const mockOnSendMessage = vi.fn();
+  const mockOnLeave = jest.fn();
+  const mockOnSendMessage = jest.fn();
 
   beforeEach(() => {
     mockOnLeave.mockClear();

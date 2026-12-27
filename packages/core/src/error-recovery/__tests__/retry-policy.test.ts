@@ -62,11 +62,12 @@ describe('RetryPolicy', () => {
       const operation = jest.fn().mockRejectedValue(new Error('persistent error'));
       
       const promise = executor.execute(operation);
+      const assertion = expect(promise).rejects.toThrow('persistent error');
       
       // Allow all retries to complete
       await jest.runAllTimersAsync();
       
-      await expect(promise).rejects.toThrow('persistent error');
+      await assertion;
       expect(operation).toHaveBeenCalledTimes(3);
     });
 
@@ -208,12 +209,12 @@ describe('RetryPolicy', () => {
       await jest.advanceTimersByTimeAsync(0);
       expect(operation).toHaveBeenCalledTimes(1);
       
-      // Second attempt - with 20% jitter: 100 * 0.2 = 20ms
-      await jest.advanceTimersByTimeAsync(20);
+      // Second attempt - with 20% jitter: 100 * 1.2 = 120ms
+      await jest.advanceTimersByTimeAsync(120);
       expect(operation).toHaveBeenCalledTimes(2);
       
-      // Third attempt - with 80% jitter: 200 * 0.8 = 160ms
-      await jest.advanceTimersByTimeAsync(160);
+      // Third attempt - with 80% jitter: 200 * 1.8 = 360ms
+      await jest.advanceTimersByTimeAsync(360);
       expect(operation).toHaveBeenCalledTimes(3);
       
       await promise;
@@ -241,8 +242,9 @@ describe('RetryPolicy', () => {
         return Promise.resolve('success');
       });
       
-      await executor.execute(operation);
-      
+      const run = executor.execute(operation);
+      await jest.runAllTimersAsync();
+      await run;
       expect(contexts).toHaveLength(3);
       expect(contexts[0]).toEqual({
         attemptNumber: 1,
@@ -279,9 +281,10 @@ describe('RetryPolicy', () => {
       const operation = jest.fn().mockRejectedValue(originalError);
       
       const promise = executor.execute(operation);
+      const assertion = expect(promise).rejects.toBe(originalError);
       await jest.runAllTimersAsync();
       
-      await expect(promise).rejects.toBe(originalError);
+      await assertion;
       expect(operation).toHaveBeenCalledTimes(2);
     });
 
@@ -300,9 +303,10 @@ describe('RetryPolicy', () => {
       });
       
       const promise = executor.execute(operation);
+      const assertion = expect(promise).rejects.toThrow('Sync error');
       await jest.runAllTimersAsync();
       
-      await expect(promise).rejects.toThrow('Sync error');
+      await assertion;
       expect(operation).toHaveBeenCalledTimes(2);
     });
   });
@@ -322,6 +326,7 @@ describe('RetryPolicy', () => {
       const abortController = new AbortController();
       
       const promise = executor.execute(operation, undefined, abortController.signal);
+      const assertion = expect(promise).rejects.toThrow('Operation cancelled');
       
       // First attempt
       await jest.advanceTimersByTimeAsync(0);
@@ -332,7 +337,7 @@ describe('RetryPolicy', () => {
       
       await jest.runAllTimersAsync();
       
-      await expect(promise).rejects.toThrow('Operation cancelled');
+      await assertion;
       expect(operation).toHaveBeenCalledTimes(1); // No more attempts after cancellation
     });
   });

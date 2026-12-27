@@ -7,7 +7,7 @@ import { z } from 'zod'
 // Wallet Manager validation schemas
 export const walletInitializeSchema = z.object({
   playerId: z.string().min(1).max(100),
-  initialBalance: z.number().positive().optional()
+  initialBalance: z.number().int().nonnegative().optional()
 })
 
 export const walletDepositSchema = z.object({

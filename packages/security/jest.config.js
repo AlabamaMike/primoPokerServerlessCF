@@ -1,5 +1,7 @@
 module.exports = {
+  moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],
   preset: 'ts-jest',
+  setupFiles: ['<rootDir>/../../scripts/jest-worker.cjs'],
   testEnvironment: 'node',
   roots: ['<rootDir>/src'],
   testMatch: [
@@ -12,7 +14,8 @@ module.exports = {
     }],
   },
   moduleNameMapper: {
-    '^@primo-poker/shared$': '<rootDir>/../shared/src/index.ts',
+    '^cloudflare:workers$': '<rootDir>/../api/src/__mocks__/cloudflare-workers.ts',
+    '^@primo-poker/([^/]+)$': '<rootDir>/../$1/src/index.ts',
   },
   transformIgnorePatterns: [
     'node_modules/(?!(@primo-poker)/)'

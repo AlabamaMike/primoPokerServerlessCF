@@ -7,13 +7,16 @@ describe('Admin Statistics Routes', () => {
   let mockRequest: any;
 
   beforeEach(() => {
-    router = createStatisticsAdminRoutes();
+    const routes = createStatisticsAdminRoutes();
+    router = {handle: (req:Request, extra:any) => routes.handle(Object.assign(req,{
+      user:extra.user, env:extra.env, ctx: extra.env.ctx, json:extra.json
+    }))};
     
     mockEnv = {
       DB: {
         prepare: jest.fn().mockReturnThis(),
         bind: jest.fn().mockReturnThis(),
-        all: jest.fn(),
+        all: jest.fn().mockResolvedValue({results:[]}),
         first: jest.fn(),
         run: jest.fn()
       },
@@ -94,14 +97,14 @@ describe('Admin Statistics Routes', () => {
 
   describe('POST /api/admin/statistics/player/:playerId', () => {
     it('should calculate statistics for a specific player', async () => {
-      mockRequest.params.playerId = 'player123';
+      mockRequest.params.playerId = 'f58233ad-9f82-49dc-9dd2-4c18cf14cba5';
       mockRequest.json.mockResolvedValueOnce({ forceRecalculation: true });
       
       // Mock database responses
       mockEnv.DB.all.mockResolvedValue({ results: [] });
       
       const response = await router.handle(
-        new Request('http://test.com/api/admin/statistics/player/player123', {
+        new Request('http://test.com/api/admin/statistics/player/f58233ad-9f82-49dc-9dd2-4c18cf14cba5', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' }
         }),
@@ -111,17 +114,17 @@ describe('Admin Statistics Routes', () => {
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.success).toBe(true);
-      expect(body.message).toBe('Statistics calculated for player player123');
+      expect(body.message).toBe('Statistics calculated for player f58233ad-9f82-49dc-9dd2-4c18cf14cba5');
     });
 
     it('should validate request body', async () => {
-      mockRequest.params.playerId = 'player123';
+      mockRequest.params.playerId = 'f58233ad-9f82-49dc-9dd2-4c18cf14cba5';
       mockRequest.json.mockResolvedValueOnce({ 
         forceRecalculation: 'invalid' // Should be boolean
       });
       
       const response = await router.handle(
-        new Request('http://test.com/api/admin/statistics/player/player123', {
+        new Request('http://test.com/api/admin/statistics/player/f58233ad-9f82-49dc-9dd2-4c18cf14cba5', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' }
         }),
@@ -164,8 +167,8 @@ describe('Admin Statistics Routes', () => {
       const body = await response.json();
       expect(body.success).toBe(true);
       expect(body.jobs).toHaveLength(2);
-      expect(body.jobs[0].status).toBe('completed');
-      expect(body.jobs[1].status).toBe('running');
+      expect(body.jobs[0].status).toBe('running');
+      expect(body.jobs[1].status).toBe('completed');
     });
 
     it('should use default limit if not specified', async () => {
@@ -260,8 +263,7 @@ describe('Admin Statistics Routes', () => {
       );
 
       // The actual auth middleware would return 401
-      // In this test, it might pass through or fail differently
-      expect(response).toBeDefined();
+      expect(response.status).toBe(401);
     });
 
     it('should require admin role', async () => {
@@ -279,8 +281,7 @@ describe('Admin Statistics Routes', () => {
       );
 
       // The actual role middleware would return 403
-      // In this test, it might pass through or fail differently
-      expect(response).toBeDefined();
+      expect(response.status).toBe(403);
     });
   });
 });

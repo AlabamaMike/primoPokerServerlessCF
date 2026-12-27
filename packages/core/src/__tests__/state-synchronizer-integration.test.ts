@@ -434,19 +434,17 @@ describe('StateSynchronizer Integration Tests', () => {
         
         for (const phase of phases) {
           mockGameState.phase = phase
-          mockGameState.pot += Math.floor(Math.random() * 200) + 50
-          
-          // Random player actions
-          const actingPlayer = `player-${Math.floor(Math.random() * 6)}`
-          const player = playerStates.get(actingPlayer)!
+          const index = (round + phases.indexOf(phase)) % 6
+          const player = playerStates.get('player-' + index)!
           player.chips -= 50
+          mockGameState.pot += 50
           player.handsPlayed++
-          
-          if (phase === GamePhase.RIVER && Math.random() > 0.5) {
+          if (phase === GamePhase.RIVER) {
             player.handsWon++
             player.chips += mockGameState.pot
+            mockGameState.pot = 0
           }
-          
+
           const snapshot = await synchronizer.createSnapshot(mockGameState, playerStates)
           gameHistory.push(snapshot)
         }
@@ -473,7 +471,7 @@ describe('StateSynchronizer Integration Tests', () => {
         totalChips += player.chips
       }
       
-      console.log(`After ${rounds} rounds: Total chips = ${totalChips}, Final pot = ${finalSnapshot.gameState.pot}`)
+      expect(totalChips + finalSnapshot.gameState.pot).toBe(6000)
     })
   })
 })

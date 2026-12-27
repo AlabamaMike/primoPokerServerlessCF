@@ -484,13 +484,8 @@ class ContextualLogger extends Logger {
     return this.parentLogger.getMetrics();
   }
 
-  protected log(level: LogLevel, message: string, context?: LogContext, error?: any): void {
-    const mergedContext = { ...this.baseContext, ...context };
-    super.log(level, message, mergedContext, error);
-  }
-
-  private contextualLog(level: LogLevel, message: string, additionalContext?: LogContext): void {
+  private contextualLog(level: Exclude<LogLevel, 'error'>, message: string, additionalContext?: LogContext): void {
     const mergedContext = { ...this.baseContext, ...additionalContext };
-    this.log(level, message, mergedContext);
+    this.parentLogger[level](message, mergedContext);
   }
 }

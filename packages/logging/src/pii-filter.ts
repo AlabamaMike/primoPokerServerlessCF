@@ -2,11 +2,11 @@ import { PIIFilter } from './types';
 
 export class DefaultPIIFilter implements PIIFilter {
   private readonly patterns = {
-    email: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/gi,
+    email: /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu,
     creditCard: /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g,
     ssn: /\b\d{3}-\d{2}-\d{4}\b/g,
-    phone: /\b(\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g,
-    ipAddress: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
+    phone: /(?<!\d)(\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}(?!\d)/g,
+    ipAddress: /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g,
     jwt: /Bearer\s+[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+/g,
   };
 
@@ -29,6 +29,9 @@ export class DefaultPIIFilter implements PIIFilter {
       return this.filterString(data);
     }
     
+    if (data instanceof Date || data instanceof RegExp || data instanceof Error ||
+        data instanceof Map || data instanceof Set) return data;
+
     if (Array.isArray(data)) {
       // Check for circular reference
       if (visitedObjects.has(data)) {
@@ -49,7 +52,7 @@ export class DefaultPIIFilter implements PIIFilter {
       const filtered: any = {};
       for (const [key, value] of Object.entries(data)) {
         // Filter sensitive keys entirely
-        if (this.isSensitiveKey(key)) {
+        if (value != null && this.isSensitiveKey(key)) {
           filtered[key] = '[REDACTED]';
         } else {
           filtered[key] = this.filter(value, visitedObjects);

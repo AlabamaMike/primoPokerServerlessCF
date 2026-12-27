@@ -75,7 +75,7 @@ export function createValidatedErrorResponse(
     error: {
       ...(code && { code }),
       message,
-      ...(details && { details })
+      ...(details !== undefined && { details })
     },
     timestamp: new Date().toISOString()
   };
@@ -111,7 +111,7 @@ export class ValidatedResponseBuilder<TEndpoint extends ResponseSchemaKey> {
   constructor(private endpoint: TEndpoint) {}
 
   success<T>(data: T, status = 200, headers?: HeadersInit): Response {
-    return createValidatedSuccessResponse(this.endpoint, data, status, { headers });
+    return createValidatedSuccessResponse(this.endpoint, data, status, headers ? { headers } : {});
   }
 
   error(message: string, status = 400, code?: string, details?: unknown): Response {

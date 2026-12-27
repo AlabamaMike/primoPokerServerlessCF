@@ -7,7 +7,8 @@ on:
     branches: [ main ]
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '24'
+  HUSKY: '0'
 
 jobs:
   # Job 1: Install dependencies and build packages
@@ -29,14 +30,10 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v3
-        with:
-          version: 8
-          run_install: false
+          cache: npm
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: npm ci
 
       - name: Check for changes
         uses: dorny/paths-filter@v2
@@ -55,18 +52,7 @@ jobs:
               - 'tsconfig*.json'
 
       - name: Build all packages
-        run: pnpm run build
-
-      - name: Cache build artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            packages/*/dist
-            apps/poker-server/dist
-            node_modules
-          key: build-${{ github.sha }}
-          restore-keys: |
-            build-${{ github.ref_name }}
+        run: npm run build
 
   # Job 2: Run linting and type checking
   code-quality:
@@ -83,33 +69,16 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v3
-        with:
-          version: 8
-          run_install: false
+          cache: npm
 
-      - name: Restore build cache
-        uses: actions/cache@v4
-        id: cache
-        with:
-          path: |
-            packages/*/dist
-            apps/poker-server/dist
-            node_modules
-          key: build-${{ github.sha }}
-
-      - name: Install dependencies (if cache miss)
-        run: pnpm install --no-frozen-lockfile
-        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Install dependencies
+        run: npm ci
 
       - name: Run ESLint
-        run: pnpm run lint
-        continue-on-error: true
+        run: npm run lint
 
       - name: Run TypeScript type checking
-        run: pnpm run type-check
-        continue-on-error: true
+        run: npm run type-check
 
   # Job 3: Run unit tests
   unit-tests:
@@ -126,29 +95,13 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v3
-        with:
-          version: 8
-          run_install: false
+          cache: npm
 
-      - name: Restore build cache
-        uses: actions/cache@v4
-        id: cache
-        with:
-          path: |
-            packages/*/dist
-            apps/poker-server/dist
-            node_modules
-          key: build-${{ github.sha }}
-
-      - name: Install dependencies (if cache miss)
-        run: pnpm install --no-frozen-lockfile
-        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Install dependencies
+        run: npm ci
 
       - name: Run unit tests
-        run: pnpm run test:ci
-        continue-on-error: true
+        run: npm run test:ci
 
       - name: Upload test results
         uses: actions/upload-artifact@v4
@@ -156,7 +109,7 @@ jobs:
         with:
           name: unit-test-results
           path: |
-            coverage/
+            packages/*/coverage/
             test-results.xml
 
   release:

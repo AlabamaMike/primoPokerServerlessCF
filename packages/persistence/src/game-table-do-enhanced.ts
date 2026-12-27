@@ -94,7 +94,7 @@ export class EnhancedGameTableDurableObject {
   private stateSynchronizer: StateSynchronizer
   private currentStateVersion: number = 0
   private errorRecovery: ErrorRecoveryManager
-  private gracePeriodTimers: Map<string, number> = new Map()
+  private gracePeriodTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
 
   // Constants
   private static readonly MIN_PLAYERS_FOR_GAME = 2

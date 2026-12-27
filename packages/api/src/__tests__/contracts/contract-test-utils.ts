@@ -7,7 +7,7 @@ import { ApiResponse, WorkerEnvironment } from '@primo-poker/shared';
  */
 
 // Mock environment for testing
-export const createMockEnv = (): WorkerEnvironment => ({
+export const createMockEnv = () => ({
   DB: {
     prepare: jest.fn().mockReturnValue({
       bind: jest.fn().mockReturnThis(),
@@ -240,7 +240,7 @@ export const runEndpointTests = async (
 ) => {
   for (const test of tests) {
     const response = await handler(test.request);
-    const body = await response.json();
+    const body = await response.json<ApiResponse>();
 
     expect(response.status).toBe(test.expectedStatus);
     

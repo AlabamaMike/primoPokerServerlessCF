@@ -155,9 +155,9 @@ export const PlayerStatsViewSchema = z.object({
   recentWinRate: z.number(),
   
   // Rankings
-  overallRank: z.number().int().positive().optional(),
-  profitRank: z.number().int().positive().optional(),
-  volumeRank: z.number().int().positive().optional(),
+  overallRank: z.number().int().positive().nullish(),
+  profitRank: z.number().int().positive().nullish(),
+  volumeRank: z.number().int().positive().nullish(),
   
   // Badges/achievements count
   achievementsCount: z.number().int().nonnegative().default(0),
@@ -217,4 +217,22 @@ export interface StatsSnapshot {
   timestamp: Date;
   stats: PlayerStatistics;
   sessionStats?: SessionStatistics;
+}
+export interface ISessionStatisticsRepository {
+  findById(id: string): Promise<SessionStatistics | null>;
+  findByPlayer(playerId: string, limit?: number): Promise<SessionStatistics[]>;
+  findActiveSession(playerId: string, tableId: string): Promise<SessionStatistics | null>;
+  create(session: Omit<SessionStatistics, 'id' | 'createdAt' | 'updatedAt'>): Promise<SessionStatistics>;
+  update(id: string, updates: Partial<SessionStatistics>): Promise<SessionStatistics>;
+  endSession(id: string, cashOutAmount: number): Promise<SessionStatistics>;
+  delete(id: string): Promise<void>;
+}
+
+export interface IHandStatisticsRepository {
+  findById(id: string): Promise<HandStatistics | null>;
+  findByHand(handId: string): Promise<HandStatistics[]>;
+  findByPlayer(playerId: string, limit?: number): Promise<HandStatistics[]>;
+  create(hand: Omit<HandStatistics, 'id' | 'createdAt'>): Promise<HandStatistics>;
+  createBatch(hands: Omit<HandStatistics, 'id' | 'createdAt'>[]): Promise<HandStatistics[]>;
+  delete(id: string): Promise<void>;
 }

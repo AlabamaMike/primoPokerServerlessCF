@@ -1,4 +1,4 @@
-import { Context } from '@cloudflare/workers-types';
+type Context = ExecutionContext;
 
 /**
  * CSRF Protection Middleware

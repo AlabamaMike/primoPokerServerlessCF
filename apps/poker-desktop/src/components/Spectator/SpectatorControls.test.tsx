@@ -4,7 +4,7 @@ import '@testing-library/jest-dom';
 import SpectatorControls from './SpectatorControls';
 
 describe('SpectatorControls', () => {
-  const mockOnLeave = vi.fn();
+  const mockOnLeave = jest.fn();
 
   beforeEach(() => {
     mockOnLeave.mockClear();

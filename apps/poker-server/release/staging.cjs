@@ -796,13 +796,31 @@ async function multiTableEvents() {
     for (let i=0;i<100;i++) {
       const current = await api(route);
       if (current.status==='completed') { finish = current; break; }
-      if (current.tables.length===1) sawFinalTable = true;
+      // Eliminations are published only after every table has finished.
+      // The old assignments remain visible during the inter-round delay.
+      // Poll the event until the new seats are published, then route actions.
+      const remaining = current.entrants.filter(id=>!current.eliminated.includes(id));
+      const expectedTables = Math.ceil(remaining.length/current.seatsPerTable);
+      if (current.tables.length > expectedTables) {
+        await pause(300);
+        continue;
+      }
+      assert.equal(current.tables.length,expectedTables);
+      if (current.tables.length===1 && !sawFinalTable) {
+        assert(current.handNumber>1);
+        assert.deepEqual([...current.tables[0].playerIds].sort(),remaining.sort());
+        await api(table+'?table=2',null,null,404);
+        sawFinalTable = true;
+      }
       let acted = false;
       for (const board of current.tables) {
         const state = await api(table+'?table='+board.tableNumber);
         if (!state.activePlayerId) continue;
+        assert.equal(state.tableNumber,board.tableNumber);
+        assert(board.playerIds.includes(state.activePlayerId));
         await api(table+'/action',user(state.activePlayerId).token,{action:'all_in'});
         acted = true;
+        break; // A single action can close the round. Refresh assignments.
       }
       if (!acted) await pause(500);
     }

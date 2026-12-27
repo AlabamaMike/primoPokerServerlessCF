@@ -86,23 +86,18 @@ Call authenticated `POST /api/tables/<id>/leave` once. `pending: true` means an 
 
 Cash tables accept `texas_holdem` and `omaha` (High), with `no_limit` or `pot_limit`, whole-chip blinds and no antes. Omaha deals four private cards and uses exactly two with three board cards. The maximum additional bet in pot-limit is the current pot plus twice the amount due. Previously seated play-only stacks stay separate until their players leave. Use a new table for funded games while a legacy table drains.
 
-## Single-table tournaments
+## Scheduled and on-demand tournaments
 
-The first tournament format is a public sit-and-go with 2–9 seats. The last player with chips wins the entire prize pool. Each starting chip corresponds to one reserved play chip. There is no fee, late registration, rebuy or early cash-out.
-
-1. Create an event with authenticated `POST /api/tournaments`. Creation does not reserve a seat. The creator can play by registering separately.
-2. List events with `GET /api/tournaments?status=registering&limit=20&offset=0`. Read authoritative status with `GET /api/tournaments/{id}`. The cash lobby excludes these tables.
-3. Send an authenticated `POST /api/tournaments/{id}/register` with an empty JSON object. The server determines identity, seat and entry amount. The final registration starts play. Duplicate registration or a closed field returns 409.
-4. Before the start, use `POST /api/tournaments/{id}/unregister` to recover the entry. The creator can call `POST /api/tournaments/{id}/cancel` to refund the entire field. Registration expires 30 minutes after creation.
-5. Use the returned `tableId` and the existing table socket, state and action endpoints. Send a state sync after reconnecting. A disconnected player keeps posting blinds. The action clock checks when free and folds when facing a bet.
-
-Example creation request
+Create an event with authenticated `POST /api/tournaments`. The creator registers separately to play. Each entrant reserves the buy-in once and keeps the same wallet hold across table changes. There are no fees, rebuys, late entries or early cash-outs.
 
 ```json
 {
-  "name": "Friday sit-and-go",
+  "name": "Friday tournament",
   "buyIn": 100,
-  "maxPlayers": 6,
+  "maxPlayers": 24,
+  "seatsPerTable": 6,
+  "minPlayers": 4,
+  "prizePercentages": [50, 30, 20],
   "gameType": "texas_holdem",
   "bettingStructure": "no_limit",
   "bigBlind": 2,
@@ -111,7 +106,32 @@ Example creation request
 }
 ```
 
-Only `name` and `buyIn` are required. The example uses the defaults for other fields. Use 10–50,000 whole play chips, a big blind from 2 through the buy-in, 1–100 hands per level, and a 5–120 second clock. Omaha High and pot-limit are available through `omaha` and `pot_limit`. Blinds double between levels up to the prize pool. The small blind is half the big blind rounded down.
+Only `name` and `buyIn` are required. Default capacity is six entrants and the winner takes the pool. Allow 2–36 entrants, up to four tables, 3–9 seats per table (default nine) and at least two players to start. Use 10–50,000 whole play chips, a big blind from 2 through the buy-in, 1–100 rounds per level, and a 5–120 second clock. Omaha High and pot-limit are available through `omaha` and `pot_limit`. Blinds double between levels up to the prize pool. The small blind is half the big blind rounded down.
+
+- Omit `startsAt` to start when full. The creator can start a partial field once it reaches `minPlayers`. Unstarted events expire after 30 minutes and refund all entries.
+- For a scheduled event, add `startsAt` as an ISO 8601 date and time with a UTC offset or Z up to 30 days ahead. Responses use Unix milliseconds. A full scheduled field waits until the advertised start. The alarm starts play at the deadline if the minimum is met and refunds everyone otherwise. Pausing new registrations leaves this deadline in place.
+- Supply positive whole percentages in descending or equal order totaling 100. Set `minPlayers` at least as high as the number of prizes. The server rounds each prize down and adds leftover chips to first place. Simultaneous eliminations rank by stack at the beginning of the round. Equal stacks share the affected prizes with odd chips going in initial seat order. Read `finishes[].place` and `finishes[].prize` for actual awards.
+
+### Registration
+
+List public events with `GET /api/tournaments?status=registering&limit=20&offset=0`. Read current state with `GET /api/tournaments/{id}`. Cash lobby results exclude tournament tables. All operations below use the same event URL plus the indicated suffix and require authentication. Send an empty JSON object on POST unless a body is specified.
+
+| Method and suffix | Effect |
+| --- | --- |
+| GET `/registrations` | Entrants, your `registeredMe` flag and one-based `waitlistPosition` (zero when absent). Only the creator receives the queued IDs. |
+| POST `/register` | Reserve the buy-in using the signed-in player. Duplicate entry, pause or a full or closed field returns 409. |
+| POST `/waitlist` | Join a full scheduled event's queue. Obtain consent for automatic buy-in on promotion. No funds are held until a vacancy opens. Insufficient funds skip the entrant. Queue capacity equals field capacity. |
+| POST `/unregister` | Withdraw a queued or registered entry before the start. Release any hold. |
+| POST `/pause` or `/resume` | Creator pauses or resumes new entries and FIFO promotions. Withdrawals remain available. |
+| POST `/remove` | Creator removes a registration or waitlist entry with `{"playerId":"<uuid>"}`. Release any hold. |
+| POST `/start` | Creator starts an eligible on-demand event. |
+| POST `/cancel` | Creator cancels before play and refunds the field. |
+
+### Table routing
+
+Use the same `tableId` for the entire tournament. Resolve a player's current `tableNumber` from `tables[].playerIds`, then read `GET /api/tables/{id}?table=2` for the second table. Numbers start at one. The default view and spectator socket follow table one. Each player's existing socket follows their assignment, including moves to the final table. Request a state sync on reconnect. The action endpoint chooses the player's table from their authenticated identity. A disconnected player continues posting blinds. The clock checks when free and folds when facing a bet.
+
+Each table deals independently. All tables finish the round before balancing, consolidation and the next deal. The live `handNumber` counts rounds. Multi-table history identifies each hand by `gameId`, `round` and `tableNumber` with a tournament-wide completion sequence in `handNumber`. History retains up to 40 actions per multi-table hand and reports any truncation.
 
 Track `status`, `entrants`, `eliminated`, `level`, `prizePool` and `winnerId` on the tournament or in the table state's `tournament` field. Status moves from `registering` to `running`, then `settling` and `completed`. A cancelled event reports `cancelled`. Refresh the wallet after `tournament_complete`. A temporary wallet error can delay settlement. Read the tournament and wallet again before retrying a request.
 
@@ -120,7 +140,7 @@ Track `status`, `entrants`, `eliminated`, `level`, `prizePool` and `winnerId` on
 - Authenticated `GET /api/players/me/hands?limit=20&offset=0` returns completed hands dealt to the signed-in player, newest first. Both history and event listings support limits of 1–50. Use `data.pagination.hasMore` and `nextOffset`.
 - `GET /api/games/{gameId}/history` returns the matching hand in `data.history[0]`. Nonparticipants, expired hands and unknown game IDs receive the same 404. Use the hand's `gameId` from `hand_complete`, not the table ID.
 - History covers the most recent 90 days starting at rollout. A record includes the board, blinds, contributions, awards, returned chips, pots and public showdown. Unrevealed cards and deck contents are never stored in this history. Actions report additional chips committed, betting street and whether the action was automatic. `truncated` is true when a hand exceeds 128 recorded actions. Settlement totals always include every action.
-- Use `gameType=cash|tournament|sit_n_go|all` on the existing statistics and leaderboard endpoints. Tournament filters currently select the same single-table format. `winnings` is net chips from completed hands. `tournamentPrizes` is the gross payout at event completion. Do not add these two figures together.
+- Use `gameType=cash|tournament|sit_n_go|all` on the existing statistics and leaderboard endpoints. Both tournament filters include single-table and multi-table events. Only first place counts toward `tournamentsWon`. `winnings` is net chips from completed hands. `tournamentPrizes` is the gross payout at event completion. Do not add these two figures together.
 - `vpip` and `pfr` are percentages of `trackedHands` with a voluntary pre-flop payment or pre-flop raise respectively. Forced blinds are excluded. `showdowns` and `showdownWins` count revealed hands and those receiving a pot award. Older cash totals remain available. New detail fields begin at rollout.
 
 ## Monitoring

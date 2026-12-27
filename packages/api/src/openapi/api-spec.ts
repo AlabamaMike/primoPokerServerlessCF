@@ -286,7 +286,9 @@ export function generateOpenAPISpec(): string {
         in: 'path',
         schema: z.string(),
         description: 'Table ID'
-      }
+      },
+      { name: 'table', in: 'query', schema: z.number().int().min(1).max(4).optional(),
+        description: 'Tournament table number, starting at one' }
     ],
     responses: {
       '200': {

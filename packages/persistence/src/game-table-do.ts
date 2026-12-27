@@ -110,7 +110,7 @@ export class GameTableDurableObject {
     if (!ns) return
     const online = [...new Set(this.sockets().map(s => s.info.playerId))].sort()
     const event = t.tournament ? tournamentView(t) : undefined
-    const key = online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated, event.paused, event.waitlisted, event.tables, t.game?.deadline]) : '')
+    const key = online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated, event.paused, event.waitlisted, event.tables, t.game?.deadline, t.tournament?.boards?.map(b => b.game?.deadline)]) : '')
     if (!t.results?.length && key === this.lastOnline && !t.retryActivity) return
     try {
       const response = await ns.get(ns.idFromName('main-lobby')).fetch('http://internal/activity', {
@@ -206,8 +206,7 @@ export class GameTableDurableObject {
     }
     // Recover if eviction followed the final action or the last entry hold,
     // before changed() scheduled the next deal or recorded the result.
-    if ((t.tournament?.boards && !t.tournament.roundSettled && t.tournament.boards.every(b => b.game?.winners)) ||
-        t.tournament?.boards?.some(b => b.game?.winners && !b.game.announced) ||
+    if (this.needsRoundRecovery() ||
         (t.game?.phase === GamePhase.FINISHED && t.game.winners && !t.game.announced) ||
         (t.tournament?.status === 'registering' && !t.tournament.startsAt && !t.tournament.paused && t.players.size === t.config.maxPlayers) ||
         t.tournament?.status === 'settling' ||
@@ -231,6 +230,12 @@ export class GameTableDurableObject {
     return true
   }
 
+  private needsRoundRecovery() {
+    const e = this.state.tournament, boards = e?.boards
+    return !!boards?.length && !e?.roundSettled &&
+      (boards.some(b => b.game?.winners && !b.game.announced) || boards.every(b => b.game?.announced))
+  }
+
   private async save() {
     const t = this.state
     t.lastActivity = Date.now()
@@ -241,9 +246,7 @@ export class GameTableDurableObject {
       t.retryActivity,
       t.game?.deadline,
       ...(t.tournament?.boards ?? []).map(b => b.game?.deadline),
-      t.tournament?.boards && !t.tournament.roundSettled &&
-        t.tournament.boards.some(b => b.game?.winners && (!b.game.announced || t.tournament!.boards!.every(x => x.game?.announced)))
-        ? Date.now()+5000 : undefined,
+      this.needsRoundRecovery() ? Date.now()+5000 : undefined,
       this.canPromote() ? Date.now()+5000 : undefined,
       ...ordered(t).flatMap(p => [p.disconnectAt, p.idleUntil]),
       ...Array.from(t.seatReservations.values(), r => r.expiresAt),
@@ -305,6 +308,7 @@ export class GameTableDurableObject {
 
   private async release(p: GameTablePlayer, amount = p.chips) {
     const t = this.state
+    const tableNumber = this.assigned(p.id)?.number
     if (!p.leaving && this.sockets().some(s => s.info.playerId === p.id)) {
       t.spectators.set(p.id, {id:p.id, username:p.username, joinedAt:Date.now()})
     }
@@ -323,7 +327,7 @@ export class GameTableDurableObject {
       t.game = null
       delete t.nextHand
     }
-    this.broadcast('seat_availability_update', {
+    if (!t.tournament) this.broadcast('seat_availability_update', {
       seatIndex: p.position!.seat,
       available: true,
       reserved: false,
@@ -332,6 +336,7 @@ export class GameTableDurableObject {
       playerId: p.id,
       seatIndex: p.position!.seat,
       chipCount: amount,
+      ...(tableNumber ? { tableNumber } : {}),
     })
   }
 
@@ -439,7 +444,7 @@ export class GameTableDurableObject {
     await this.save()
     const error = await this.completeFunds()
     if (error) return error
-    this.broadcast('seat_availability_update', {
+    if (!t.tournament) this.broadcast('seat_availability_update', {
       seatIndex: position.seat,
       available: false,
       reserved: false,
@@ -1108,17 +1113,19 @@ export class GameTableDurableObject {
         case 'heartbeat':
           return this.send(ws, 'heartbeat_ack', { timestamp: Date.now() })
         case 'sync_state':
-        case 'request_state_sync':
+        case 'request_state_sync': {
+          const view = this.view(id)
           this.privateCards(ws, id)
           this.send(ws, 'seat_availability_bulk', { seats: this.seats(boardState(t, this.assigned(id) ?? t.tournament?.boards?.[0])) })
           return this.send(ws, 'state_sync_response', {
-            tableState: this.view(id),
+            tableState: view,
             isPlayer: t.players.has(id),
             isSpectator: t.spectators.has(id),
             currentVersion: t.lobbyRevision,
-            syncResult: { type: 'full', snapshot: this.view(id) },
-            playerData: this.view(id).players.find(p => p.id === id),
+            syncResult: { type: 'full', snapshot: view },
+            playerData: view.players.find(p => p.id === id),
           })
+        }
         case 'chat_message':
           if (typeof data.message === 'string' && data.message.length <= 200) {
             this.broadcast('chat_message', {
@@ -1126,7 +1133,7 @@ export class GameTableDurableObject {
               username,
               message: data.message,
               timestamp: Date.now(),
-            })
+            }, this.assigned(id)?.number ?? t.tournament?.boards?.[0]?.number)
           }
           return
         case 'spectate_table':

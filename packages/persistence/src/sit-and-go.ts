@@ -111,6 +111,7 @@ function dealRound(t: GameTableState) {
   const e = t.tournament!
   const count = Math.ceil(t.players.size / (e.seatsPerTable ?? 9))
   const boards = e.boards!
+  const targetSize = (b: Board) => Math.floor(t.players.size / count) + Number(b.number <= t.players.size % count)
   const unseated = [...t.players.keys()].filter(id => !boards.slice(0, count).some(b => b.ids.includes(id)))
   boards.length = Math.min(boards.length, count)
   while (boards.length < count) boards.push({
@@ -119,13 +120,13 @@ function dealRound(t: GameTableState) {
   for (const b of boards) {
     const old = b.ids
     b.ids = old.filter(id => t.players.has(id))
-    const target = Math.floor(t.players.size / count) + Number(b.number <= t.players.size % count)
+    const target = targetSize(b)
     if (b.ids.length > target) unseated.push(...b.ids.splice(target))
     // Advance past the old button even if its owner busted.
     b.buttonPosition = old.slice(0, b.buttonPosition + 1).filter(id => b.ids.includes(id)).length - 1
   }
   for (const b of boards) {
-    const target = Math.floor(t.players.size / count) + Number(b.number <= t.players.size % count)
+    const target = targetSize(b)
     while (b.ids.length < target) b.ids.push(unseated.shift()!)
     b.ids.forEach((id, seat) => { t.players.get(id)!.position!.seat = seat })
     const board = boardState(t, b)

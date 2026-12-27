@@ -599,4 +599,40 @@ module.exports = function register(test, engine) {
     await table().alarm();
     for (const b of (await read()).tournament.boards) assert.equal(b.actions[0].automatic,true);
   });
+
+  test('host starts a partial field and an uneven elimination moves one surviving seat with its hold', async () => {
+    const {ids,call,create,read,save,table} = eventFixture(7);
+    const [a,b] = ids;
+    assert((await create({seatsPerTable:3,minPlayers:4})).ok);
+    assert.equal((await call(a,'tournament/start')).status,409);
+    for (const id of ids.slice(0,6)) assert((await call(id,'tournament/register')).ok);
+    assert.equal((await call(b,'tournament/start')).status,403);
+    assert((await call(a,'tournament/start')).ok);
+    let state = await read();
+    const before = new Map(state.players);
+    const [first,second] = state.tournament.boards;
+    const [winner,loser] = first.ids;
+    before.get(winner).holeCards = cards('As Ah');
+    before.get(loser).holeCards = cards('Ks Kh');
+    first.deck = cards('2h 3d 6s 4d 7h 9c Js 5h').reverse();
+    await save(state);
+    for (const [index,actions] of [[0,['all_in','call','fold']],[1,['fold','fold']]]) {
+      for (const action of actions) {
+        const actor = (await read()).tournament.boards[index].game.activePlayerId;
+        assert((await call(actor,'action',{action})).ok);
+      }
+    }
+    state = await read();
+    assert.equal(state.players.length,5);
+    state.nextHand = Date.now()-1;
+    await save(state);
+    await table().alarm();
+    const next = await read();
+    const [left,right] = next.tournament.boards;
+    assert.equal(left.ids.length,3);
+    assert.equal(right.ids.length,2);
+    assert.equal(left.ids.filter(id=>second.ids.includes(id)).length,1);
+    assert.equal(new Set([...left.ids,...right.ids]).size,5);
+    for (const [id,player] of next.players) assert.equal(player.holdId,before.get(id).holdId);
+  });
 };

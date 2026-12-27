@@ -448,7 +448,9 @@ module.exports = function register(test, engine) {
     const result = await (await call(a,'tournament')).json();
     assert.equal(result.status,'completed');
     assert.equal(result.winnerId,b);
-    assert.deepEqual(result.eliminated,[a]);
+    // Fetch responses and Jest use different Array prototypes.
+    assert(Array.isArray(result.eliminated));
+    assert.deepEqual(Array.from(result.eliminated),[a]);
     for (const player of [a,b]) {
       const funds = (await (await wallet().fetch(new Request('https://wallet/wallet?playerId='+player))).json()).data;
       assert.equal(funds.availableBalance,player === a ? 9900 : 10100);

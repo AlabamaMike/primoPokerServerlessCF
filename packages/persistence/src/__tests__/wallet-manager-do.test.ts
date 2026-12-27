@@ -750,7 +750,10 @@ describe('WalletManagerDurableObject', () => {
       let calculatedBalance = 0
       for (const txn of txnsResult.data.transactions.reverse()) {
         calculatedBalance += txn.amount
-        expect(txn.balance).toBe(txn.type === 'buy_in' ? calculatedBalance - txn.amount : calculatedBalance)
+        // The ledger tracks spendable chips. A hold stays in gross funds.
+        expect(txn.balance).toBe(calculatedBalance)
+        expect(txn.frozenAmount).toBe(txn.type === 'buy_in' ? 300 : 0)
+        expect(txn.totalBalance).toBe(calculatedBalance + txn.frozenAmount)
       }
 
       // Verify final balance matches

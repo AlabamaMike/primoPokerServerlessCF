@@ -19,10 +19,10 @@ vi.mock('../../services/lobby-service', () => ({
     async getTables() {
       return mockApiTables;
     }
-    async joinTable(tableId: string, buyIn: number) {
+    async joinTable() {
       return { success: true };
     }
-    async joinWaitlist(tableId: string) {
+    async joinWaitlist() {
       return { success: true, position: 3 };
     }
   }

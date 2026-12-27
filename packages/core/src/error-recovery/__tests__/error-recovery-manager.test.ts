@@ -1,6 +1,5 @@
 import { ErrorRecoveryManager, OperationContext, RecoveryStrategy } from '../error-recovery-manager';
 import { CircuitBreaker } from '../circuit-breaker';
-import { RetryPolicyExecutor } from '../retry-policy';
 
 describe('ErrorRecoveryManager', () => {
   let manager: ErrorRecoveryManager;

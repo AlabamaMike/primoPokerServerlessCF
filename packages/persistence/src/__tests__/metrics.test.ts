@@ -3,13 +3,13 @@ import { MetricsCollector } from '../monitoring/metrics'
 describe('MetricsCollector with expiring KV storage', () => {
   const data = new Map<string,string>()
   const kv = {
-    put: jest.fn(async (key:string,value:string,_options:unknown) => {data.set(key,value)}),
+    put: jest.fn<Promise<void>, [string, string, KVNamespacePutOptions]>(async (key, value) => { data.set(key, value) }),
     get: async (key:string,type?:string) => type === 'json' ? JSON.parse(data.get(key) ?? 'null') : data.get(key) ?? null,
     list: async ({prefix}:{prefix:string}) => ({
       keys:[...data.keys()].filter(name=>name.startsWith(prefix)).map(name=>({name}))
     })
   }
-  const collector = new MetricsCollector({} as any, kv as any)
+  const collector = new MetricsCollector({} as D1Database, kv as unknown as KVNamespace)
   const path = '/api/test'
   const timestamp = Date.UTC(2025,0,1,12,0,10)
   const request = (url=path, at=timestamp) => collector.recordRequest({path:url,timestamp:at,method:'GET'})
@@ -82,6 +82,6 @@ describe('MetricsCollector with expiring KV storage', () => {
     await request();await limit('a',true);await error();await health('a',true);await collector.recordResponseTime(25,path)
     await collector.cleanupOldMetrics()
     expect(kv.put.mock.calls.length).toBeGreaterThan(6)
-    for(const [, ,options] of kv.put.mock.calls) expect((options as any).expirationTtl).toBeGreaterThan(0)
+    for(const [, ,options] of kv.put.mock.calls) expect(options.expirationTtl).toBeGreaterThan(0)
   })
 })

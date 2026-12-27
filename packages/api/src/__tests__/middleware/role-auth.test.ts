@@ -108,15 +108,15 @@ describe('Role Authorization Middleware', () => {
 
   describe('requireAdmin', () => {
     it.each(['admin','superadmin'])('allows %s through the itty-router middleware',role=>{
-      expect(requireAdmin({user:{roles:[role]}} as any)).toBeUndefined()
+      expect(requireAdmin({user:{roles:[role]}} as Parameters<typeof requireAdmin>[0])).toBeUndefined()
     })
     it('denies non-admin users', async ()=>{
-      const response=requireAdmin({user:{roles:['moderator']}} as any)
+      const response=requireAdmin({user:{roles:['moderator']}} as Parameters<typeof requireAdmin>[0])
       expect(response?.status).toBe(403)
       expect(await response?.json()).toEqual({error:'Forbidden'})
     })
     it('requires authentication',()=>{
-      expect(requireAdmin({} as any)?.status).toBe(401)
+      expect(requireAdmin({} as Parameters<typeof requireAdmin>[0])?.status).toBe(401)
     })
   })
 })

@@ -486,6 +486,10 @@ class ContextualLogger extends Logger {
 
   private contextualLog(level: Exclude<LogLevel, 'error'>, message: string, additionalContext?: LogContext): void {
     const mergedContext = { ...this.baseContext, ...additionalContext };
-    this.parentLogger[level](message, mergedContext);
+    switch (level) {
+      case 'debug': return this.parentLogger.debug(message, mergedContext);
+      case 'info': return this.parentLogger.info(message, mergedContext);
+      case 'warn': return this.parentLogger.warn(message, mergedContext);
+    }
   }
 }

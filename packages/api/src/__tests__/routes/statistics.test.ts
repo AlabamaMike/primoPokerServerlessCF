@@ -24,7 +24,7 @@ describe('Statistics HTTP API', () => {
     })
   })
   const player = (id: string) => '/players/' + id + '/statistics'
-  async function get(path: string, user: any = {userId: me}) {
+  async function get(path: string, user: { userId: string; roles?: string[] } | null = {userId: me}) {
     const req = Object.assign(new Request('https://test/api' + path), {user, env})
     const response = await createStatisticsRoutes().handle(req, env)
     return {status: response.status, ...await response.json()}

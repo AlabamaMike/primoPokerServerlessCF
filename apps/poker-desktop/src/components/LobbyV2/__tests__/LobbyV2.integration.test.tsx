@@ -78,7 +78,7 @@ describe('LobbyV2 Integration Tests', () => {
 
   describe('WebSocket Updates', () => {
     it('should update table data when receiving WebSocket messages', async () => {
-      const { rerender } = render(<LobbyV2 apiUrl="http://test.com" />);
+      render(<LobbyV2 apiUrl="http://test.com" />);
       
       // Wait for initial load
       await waitFor(() => {

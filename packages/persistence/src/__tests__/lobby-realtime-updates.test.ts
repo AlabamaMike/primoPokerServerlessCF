@@ -23,19 +23,6 @@ class MockDurableObjectState {
   }
 }
 
-class MockWebSocket {
-  readyState: number = WebSocket.OPEN
-  messages: string[] = []
-  
-  send(data: string): void {
-    this.messages.push(data)
-  }
-  
-  close(): void {
-    this.readyState = WebSocket.CLOSED
-  }
-}
-
 describe('Lobby Real-time Updates', () => {
   describe('TableStateChangeDetector', () => {
     let detector: TableStateChangeDetector
@@ -322,7 +309,7 @@ describe('Lobby Real-time Updates', () => {
       mockEnv = {}
       coordinator = new LobbyCoordinatorDurableObject(mockState as any, mockEnv)
       
-      broadcastSpy = jest.spyOn(coordinator as any, 'broadcast')
+      broadcastSpy = jest.spyOn(coordinator as unknown as { broadcast(message: unknown): Promise<void> }, 'broadcast')
     })
 
     afterEach(async () => { await coordinator.destroy() })

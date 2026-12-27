@@ -520,7 +520,7 @@ describe('Wallet Security', () => {
 
     it('should detect rapid transaction patterns', async () => {
       // Exercise this policy independently of the tighter per-minute throttle.
-      walletManager = new WalletManagerDurableObject(mockState as any, {
+      walletManager = new WalletManagerDurableObject(mockState as unknown as DurableObjectState, {
         ...mockEnv, RATE_LIMIT_CONFIG:{...mockEnv.RATE_LIMIT_CONFIG,maxDepositsPerWindow:10,maxWithdrawalsPerWindow:10}
       })
       const playerId = 'player1'
@@ -1006,7 +1006,7 @@ describe('Wallet Security', () => {
       expect(auditResponse.status).toBe(200)
       expect(auditResult.data.logs).toHaveLength(2) // Initialize + deposit
       
-      const depositLog = auditResult.data.logs.find((log: any) => log.action === 'deposit')
+      const depositLog = auditResult.data.logs.find((log: { action: string }) => log.action === 'deposit')
       expect(depositLog).toBeDefined()
       expect(depositLog.playerId).toBe(playerId)
       expect(depositLog.amount).toBe(500)
@@ -1061,7 +1061,7 @@ describe('Wallet Security', () => {
       expect(auditResponse.status).toBe(200)
       expect(auditResult.data.logs.length).toBeGreaterThan(0)
       
-      const failedLog = auditResult.data.logs.find((log: any) => log.action === 'withdraw_failed')
+      const failedLog = auditResult.data.logs.find((log: { action: string }) => log.action === 'withdraw_failed')
       expect(failedLog).toBeDefined()
       expect(failedLog.error).toContain('Wallet not found')
       expect(failedLog.ipAddress).toBe('192.168.1.1')
@@ -1104,7 +1104,7 @@ describe('Wallet Security', () => {
       expect(securityResponse.status).toBe(200)
       expect(securityResult.data.logs.length).toBeGreaterThan(0)
       
-      const securityLog = securityResult.data.logs.find((log: any) =>
+      const securityLog = securityResult.data.logs.find((log: { event: string }) =>
         log.event === 'invalid_signature'
       )
       expect(securityLog).toBeDefined()
@@ -1178,7 +1178,7 @@ describe('Wallet Security', () => {
       expect(auditResponse.status).toBe(200)
       expect(auditResult.data.logs).toHaveLength(3) // Limited to 3
       expect(auditResult.data.totalCount).toBe(5) // Total deposits
-      expect(auditResult.data.logs.every((log: any) => log.action === 'deposit')).toBe(true)
+      expect(auditResult.data.logs.every((log: { action: string }) => log.action === 'deposit')).toBe(true)
     })
   })
 
@@ -1501,7 +1501,7 @@ describe('Wallet Security', () => {
       
       expect(searchResponse.status).toBe(200)
       expect(searchResult.data.transactions).toBeDefined()
-      expect(searchResult.data.transactions.every((tx: any) =>
+      expect(searchResult.data.transactions.every((tx: { playerId: string; amount: number; type: string }) =>
         tx.playerId === 'player2' && 
         tx.amount >= 150 &&
         tx.type === 'deposit'

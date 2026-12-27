@@ -21,7 +21,7 @@ describe('useIntersectionObserver', () => {
   });
 
   it('should return a ref and isIntersecting state', () => {
-    const { result, rerender } = renderHook(() => useIntersectionObserver());
+    const { result } = renderHook(() => useIntersectionObserver());
     
     expect(result.current).toHaveLength(2);
     expect(result.current[0].current).toBeNull();

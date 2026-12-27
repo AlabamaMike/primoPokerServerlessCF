@@ -21,7 +21,7 @@ describe('useContainerSize', () => {
   });
 
   it('should return containerRef, width, and height', () => {
-    const { result, rerender } = renderHook(() => useContainerSize());
+    const { result } = renderHook(() => useContainerSize());
     
     expect(result.current).toHaveProperty('containerRef');
     expect(result.current).toHaveProperty('width');

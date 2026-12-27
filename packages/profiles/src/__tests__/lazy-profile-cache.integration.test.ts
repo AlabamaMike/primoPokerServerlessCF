@@ -271,7 +271,7 @@ describe('LazyProfileCacheManager Integration Tests', () => {
       const profile = await manager.getProfile('player1');
       
       // Mock stats loading failure
-      jest.spyOn(manager as any, 'fetchStats').mockRejectedValueOnce(new Error('Stats service unavailable'));
+      jest.spyOn(manager as unknown as { fetchStats(id: string): Promise<unknown> }, 'fetchStats').mockRejectedValueOnce(new Error('Stats service unavailable'));
 
       // Should handle error gracefully
       const profileWithStats = await manager.getProfile('player1', ['stats']);

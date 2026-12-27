@@ -60,7 +60,7 @@ describe('WalletManagerDurableObject', () => {
   async function balance() {
     const response = await send(new Request('http://localhost/wallet?playerId=player-123'))
     expect(response.ok).toBe(true)
-    return (await response.json() as any).data.availableBalance
+    return (await response.json<{ data: { availableBalance: number } }>()).data.availableBalance
   }
 
   beforeEach(() => {
@@ -1197,7 +1197,7 @@ describe('WalletManagerDurableObject', () => {
       const statsResult = await statsResponse.json() as any
 
       // Reconcile accepted transactions, including rate-limited requests.
-      const expectedBalance = results.reduce((total: number, result: any, index) => {
+      const expectedBalance = results.reduce((total: number, result: { success: boolean }, index) => {
         if (!result.success) return total
         return total + [50, 0, 0, -30][index % 4]!
       }, 10000)

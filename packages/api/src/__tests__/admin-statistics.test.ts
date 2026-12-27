@@ -8,7 +8,7 @@ describe('Admin Statistics Routes', () => {
 
   beforeEach(() => {
     const routes = createStatisticsAdminRoutes();
-    router = {handle: (req:Request, extra:any) => routes.handle(Object.assign(req,{
+    router = {handle: (req:Request, extra: { user: unknown; env: { ctx: unknown }; json: Request["json"] }) => routes.handle(Object.assign(req,{
       user:extra.user, env:extra.env, ctx: extra.env.ctx, json:extra.json
     }))};
     

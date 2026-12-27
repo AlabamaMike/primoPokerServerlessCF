@@ -6,7 +6,6 @@
 
 import {
   GameState,
-  Player,
   GameEventType,
   StatsGameType,
   RandomUtils

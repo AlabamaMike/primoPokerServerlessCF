@@ -1,6 +1,6 @@
 import { IRequest } from 'itty-router';
 import { z } from 'zod';
-import { ApiResponse, WorkerEnvironment } from '@primo-poker/shared';
+import { ApiResponse } from '@primo-poker/shared';
 
 /**
  * Contract test utilities for verifying API endpoints adhere to their contracts

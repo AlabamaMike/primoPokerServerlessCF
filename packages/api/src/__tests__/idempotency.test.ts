@@ -19,9 +19,9 @@ function walletFixture() {
     }
   }
   const user = {userId: crypto.randomUUID(), username:'player'}
-  const table = jest.fn(async (_url: string, _init: RequestInit) => Response.json({success:true}))
+  const table = jest.fn<Promise<Response>, [string, RequestInit]>().mockResolvedValue(Response.json({ success: true }))
   const kv = new Map<string,string>()
-  const env: any = {
+  const env = {
     WALLET_HMAC_SECRET: 'test-local-wallet-signing',
     WALLET_DO: {idFromName: String, get: () => wallet},
     GAME_TABLES: {idFromName: String, get: () => ({fetch: table})},
@@ -32,7 +32,7 @@ function walletFixture() {
       delete: async (key: string) => kv.delete(key)
     }
   }
-  const wallet = new WalletManagerDurableObject(state as any, env)
+  const wallet = new WalletManagerDurableObject(state as unknown as DurableObjectState, env)
   const router = new WalletRoutes().getRouter()
   async function post(body: Record<string,unknown>, route = 'deposit', headers = {}) {
     const request = Object.assign(new Request('https://test/api/wallet/' + route, {

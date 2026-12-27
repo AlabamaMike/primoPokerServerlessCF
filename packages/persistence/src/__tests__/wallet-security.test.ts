@@ -109,7 +109,7 @@ describe('Wallet Security', () => {
   beforeEach(() => {
     jest.useFakeTimers({now: new Date('2025-02-10T12:00:00Z')})
     mockState = new MockDurableObjectState()
-    walletManager = new WalletManagerDurableObject(mockState as any, mockEnv)
+    walletManager = new WalletManagerDurableObject(mockState as unknown as DurableObjectState, mockEnv)
     jest.clearAllMocks()
   })
 
@@ -1114,7 +1114,7 @@ describe('Wallet Security', () => {
 
     it('should support audit log queries', async () => {
       // Exercise this policy independently of the tighter per-minute throttle.
-      walletManager = new WalletManagerDurableObject(mockState as any, {
+      walletManager = new WalletManagerDurableObject(mockState as unknown as DurableObjectState, {
         ...mockEnv, RATE_LIMIT_CONFIG:{...mockEnv.RATE_LIMIT_CONFIG,maxDepositsPerWindow:10,maxWithdrawalsPerWindow:10}
       })
       const playerId = 'player1'
@@ -1185,7 +1185,7 @@ describe('Wallet Security', () => {
   describe('Admin Tools', () => {
     it('should allow admins to view pending transactions', async () => {
       // Exercise this policy independently of the tighter per-minute throttle.
-      walletManager = new WalletManagerDurableObject(mockState as any, {
+      walletManager = new WalletManagerDurableObject(mockState as unknown as DurableObjectState, {
         ...mockEnv, RATE_LIMIT_CONFIG:{...mockEnv.RATE_LIMIT_CONFIG,maxDepositsPerWindow:10,maxWithdrawalsPerWindow:10}
       })
       const playerId = 'player1'

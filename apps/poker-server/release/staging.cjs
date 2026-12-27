@@ -718,6 +718,115 @@ async function browserWallet() {
   );
 }
 
+async function multiTableEvents() {
+  const players = await Promise.all(Array.from({length:5},extraUser));
+  const [a,b,c,d,e] = players;
+  const wallet = u => api('wallet/balance',u.token);
+  const create = (settings={},status=200)=>api('tournaments',a.token,{
+    name:'Series '+crypto.randomUUID().slice(0,8),maxPlayers:4,seatsPerTable:3,
+    buyIn:101,prizePercentages:[65,35],handsPerLevel:1,...settings
+  },status);
+  const future = ms => new Date(Date.now()+ms).toISOString();
+  for (const invalid of [{prizePercentages:[60,39]},{maxPlayers:13},{minPlayers:5},{startsAt:future(-1000)}])
+    await create(invalid,400);
+  const queue = 'tournaments/'+(await create({startsAt:future(120000),maxPlayers:2})).id;
+  await api(queue+'/pause',b.token,{},403);
+  await api(queue+'/pause',a.token,{});
+  await api(queue+'/register',c.token,{},409);
+  await api(queue+'/resume',a.token,{});
+  for (const user of [a,b]) await api(queue+'/register',user.token,{});
+  await api(queue+'/start',a.token,{},409);
+  await api(queue+'/waitlist',c.token,{});
+  await api(queue+'/waitlist',d.token,{});
+  await api(queue+'/waitlist',c.token,{},409);
+  assert.equal((await wallet(c)).pending,0);
+  await api(queue+'/registrations',null,null,401);
+  const waiting = await api(queue+'/registrations',d.token);
+  assert.equal(waiting.waitlistPosition,2);
+  assert(!waiting.waitlist);
+  assert.deepEqual((await api(queue+'/registrations',a.token)).waitlist,[c.id,d.id]);
+  await api(queue+'/remove',b.token,{playerId:a.id},403);
+  await api(queue+'/remove',a.token,{playerId:b.id});
+  assert.equal((await wallet(b)).pending,0);
+  assert.equal((await wallet(c)).pending,101);
+  await api(queue+'/unregister',d.token,{});
+  assert.equal((await api(queue+'/cancel',a.token,{})).status,'cancelled');
+  assert.equal((await wallet(c)).pending,0);
+  console.log('PASS host permissions, paused registration, full scheduled field, FIFO waitlist and refunds');
+
+  const short = await create({startsAt:future(7000),minPlayers:3});
+  await api('tournaments/'+short.id+'/register',e.token,{});
+  const event = await create({startsAt:future(12000),minPlayers:4});
+  const route = 'tournaments/'+event.id, table = 'tables/'+event.id;
+  const field = players.slice(0,4);
+  for (const u of field) await api(route+'/register',u.token,{});
+  assert.equal((await api(route)).status,'registering');
+  await pause(Math.max(0,event.startsAt-Date.now()+500));
+  // Query the directory first so a table request cannot substitute for the alarm.
+  let live;
+  for (let i=0;i<20&&!live;i++) {
+    live = (await api('tournaments?status=running')).tournaments.find(t=>t.id===event.id);
+    if (!live) await pause(500);
+  }
+  assert.equal(live?.tables.length,2);
+  assert.equal((await api('tournaments/'+short.id)).status,'cancelled');
+  assert.equal((await wallet(e)).pending,0);
+  console.log('PASS automatic scheduled start via durable alarm and short field cancellation');
+  const user = id => field.find(u=>u.id===id);
+  const views = await Promise.all([1,2].map(n=>api(table+'?table='+n)));
+  assert.equal(new Set(views.flatMap(v=>v.players.map(p=>p.id))).size,4);
+  assert.notEqual(views[0].gameState.gameId,views[1].gameState.gameId);
+  await api(table+'?table=3',null,null,404);
+  const connected = views.map(v=>user(v.activePlayerId));
+  try {
+    await Promise.all(connected.map(u=>connect(u,event.id)));
+    for (const [i,u] of connected.entries()) {
+      const cards = await wait(u,'hole_cards');
+      assert.equal(cards.gameId,views[i].gameState.gameId);
+      assert.equal(cards.cards.length,2);
+      u.socket.send(JSON.stringify({type:'request_state_sync',payload:{}}));
+      assert.equal((await wait(u,'state_sync_response')).tableState.tableNumber,i+1);
+    }
+    await api(table+'/action',connected[1].token,{action:'all_in'});
+    assert.equal((await wait(connected[1],'player_action')).tableNumber,2);
+    assert(!connected[0].messages.some(m=>m.type==='player_action'));
+    assert(!JSON.stringify(views).includes('holeCards'));
+    console.log('PASS independent decks, assigned socket sync, private cards and board-scoped actions');
+    let finish, sawFinalTable = false;
+    for (let i=0;i<100;i++) {
+      const current = await api(route);
+      if (current.status==='completed') { finish = current; break; }
+      if (current.tables.length===1) sawFinalTable = true;
+      let acted = false;
+      for (const board of current.tables) {
+        const state = await api(table+'?table='+board.tableNumber);
+        if (!state.activePlayerId) continue;
+        await api(table+'/action',user(state.activePlayerId).token,{action:'all_in'});
+        acted = true;
+      }
+      if (!acted) await pause(500);
+    }
+    assert(sawFinalTable && finish && finish.finishes.length===4);
+    assert.equal(finish.prizePool,404);
+    assert.deepEqual(finish.prizes,[263,141]);
+    assert.equal(finish.finishes.reduce((sum,p)=>sum+p.prize,0),404);
+    for (const u of field) {
+      const place = finish.finishes.find(f=>f.playerId===u.id);
+      const funds = await wallet(u);
+      assert.equal(funds.pending,0);
+      assert.equal(funds.balance,9899+place.prize);
+      const score = (await api('players/me/statistics?gameType=tournament',u.token)).statistics[0];
+      assert.equal(score.tournamentPrizes,place.prize);
+      assert.equal(score.tournamentsWon,Number(place.place===1));
+      const history = (await api('players/me/hands',u.token)).history;
+      assert(history.some(h=>h.tableId===event.id && h.round===1 && h.tableNumber));
+    }
+    console.log('PASS final table consolidation, exact ranked prizes, wallet conservation, histories and wins');
+  } finally {
+    for (const u of connected) u.socket?.terminate();
+  }
+}
+
 async function phaseTwo() {
   const [a,b,viewer] = await Promise.all([extraUser(),extraUser(),extraUser()]);
   const settings = { name: 'SNG ' + crypto.randomUUID().slice(0,8), buyIn: 100, maxPlayers: 2, handsPerLevel: 1 };
@@ -871,6 +980,7 @@ async function main() {
   console.log('PASS logout invalidates session and refresh');
   await phaseOne(table.config);
   await phaseTwo();
+  await multiTableEvents();
 }
 // Start this probe against the old staging build just before uploading a new bundle.
 // Only synthetic accounts and an isolated private table are used.

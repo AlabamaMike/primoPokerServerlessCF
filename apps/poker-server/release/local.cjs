@@ -61,7 +61,7 @@ async function run() {
     const proc = spawn(process.execPath, ['staging.cjs', 'local', (await mf.ready).port], {
       cwd: __dirname,
       stdio: 'inherit',
-      timeout: 150000,
+      timeout: 210000,
     });
     const [code] = await once(proc, 'exit');
     if (code !== 0) throw Error('Local Workers integration tests failed');

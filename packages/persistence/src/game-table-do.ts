@@ -33,7 +33,7 @@ export interface SeatReservation {
   expiresAt: number
 }
 
-export interface GameTablePlayer extends Player {
+export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
   chips: number
   currentBet: number
   hasActed: boolean
@@ -79,7 +79,11 @@ export class GameTableDurableObject {
   private state!: GameTableState
   constructor(
     private durableObjectState: DurableObjectState,
-    private env: any
+    private env: {
+      WALLET_DO: DurableObjectNamespace
+      WALLET_HMAC_SECRET: string
+      LOBBY_COORDINATOR: DurableObjectNamespace
+    }
   ) {}
 
   private lastListing = ''
@@ -143,7 +147,7 @@ export class GameTableDurableObject {
     t.lobbyRevision ??= 0
     // Earlier builds persisted duplicate gameState and no per-hand ledger.
     // Keep their unfunded stacks isolated. Never create a wallet credit for them.
-    delete (t as any).gameState
+    delete (t as GameTableState & { gameState?: unknown }).gameState
     if (t.game && !t.game.contributions) {
       const g = t.game
       g.contributions = Object.fromEntries(ordered(t).map(p => [p.id, p.currentBet]))
@@ -227,6 +231,7 @@ export class GameTableDurableObject {
       t.players.delete(op.playerId)
     }
     await this.save()
+    return undefined
   }
 
   private async release(p: GameTablePlayer) {

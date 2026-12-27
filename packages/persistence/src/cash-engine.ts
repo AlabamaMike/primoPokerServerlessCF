@@ -227,4 +227,5 @@ export function act(t: Table, id: string, action: string, amount?: number): stri
   p.hasActed = true
   delete g.deadline
   advance(t, p.position!.seat)
+  return undefined
 }

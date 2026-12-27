@@ -33,7 +33,7 @@ function state(seed = {}) {
   };
 }
 function socket() {
-  const events = {},
+  const events = new Map(),
     messages = [];
   let attachment;
   return {
@@ -47,9 +47,9 @@ function socket() {
     },
     deserializeAttachment: () => structuredClone(attachment),
     addEventListener: (event, fn) => {
-      events[event] = fn;
+      events.set(event, fn);
     },
-    emit: (event, data) => events[event]?.(data),
+    emit: (event, data) => events.get(event)?.(data),
   };
 }
 function pair() {

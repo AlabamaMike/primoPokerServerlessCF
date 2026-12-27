@@ -84,7 +84,7 @@ describe('LobbyBroadcastManager', () => {
     // Should broadcast once with all changes
     expect(mockBroadcastFn).toHaveBeenCalledTimes(1)
     const broadcast = mockBroadcastFn.mock.calls[0][0]
-    expect(broadcast.payload.changes).toHaveLength(3) // table-1 created, table-2 created, table-1 updated, table-3 created
+    expect(broadcast.payload.changes).toHaveLength(4) // table-1 created, table-2 created, table-1 updated, table-3 created
     
     const testData = extractBroadcastTestData(manager)
     expect(testData.broadcastBatches).toHaveLength(1)
@@ -127,7 +127,7 @@ describe('LobbyBroadcastManager', () => {
     await manager.updateState(state2, mockBroadcastFn)
     await new Promise(resolve => setTimeout(resolve, 100))
     
-    const broadcasts = manager.getAllBroadcasts()
+    const broadcasts = extractBroadcastTestData(manager).allBroadcasts
     expect(broadcasts).toHaveLength(2)
     expect(broadcasts[0].payload.sequenceId).toBe(1)
     expect(broadcasts[1].payload.sequenceId).toBe(2)
@@ -137,10 +137,12 @@ describe('LobbyBroadcastManager', () => {
     const oldState = new Map([['table-1', createTable('table-1', 2)]])
     const newState = new Map([['table-1', createTable('table-1', 3)]])
     
+    await manager.updateState(oldState, mockBroadcastFn)
+    await new Promise(resolve => setTimeout(resolve, 100))
     await manager.updateState(newState, mockBroadcastFn)
     await new Promise(resolve => setTimeout(resolve, 100))
-    
-    const broadcast = mockBroadcastFn.mock.calls[0][0]
+
+    const broadcast = mockBroadcastFn.mock.calls[1][0]
     expect(broadcast.payload.patch).toHaveLength(1)
     expect(broadcast.payload.patch[0]).toEqual({
       op: 'replace',

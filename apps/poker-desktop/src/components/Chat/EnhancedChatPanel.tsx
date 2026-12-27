@@ -6,7 +6,7 @@ import UnreadIndicator from './UnreadIndicator';
 import { parseCommand, formatCommandHelp } from './utils/chatCommands';
 import { saveChatMessages, loadChatMessages } from './utils/persistence';
 import { createMessageCache } from '../../utils/message-cache';
-import { sanitizeMessage } from './utils/sanitize';
+import { sanitizeInput } from './utils/sanitize';
 import { MessageBatcher } from '../../utils/message-batcher';
 
 interface SearchBarProps {
@@ -141,7 +141,7 @@ const EnhancedChatPanel: React.FC<ChatPanelProps & {
     return messages.map(message => {
       let sanitized = messageCache.get(message.id);
       if (!sanitized) {
-        sanitized = sanitizeMessage(message.message);
+        sanitized = sanitizeInput(message.message);
         messageCache.set(message.id, sanitized);
       }
       return { ...message, message: sanitized };

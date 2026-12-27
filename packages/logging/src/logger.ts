@@ -64,7 +64,8 @@ export class Logger {
   private static readonly PII_FILTER_INDEX = -1; // Named constant for PII filter index
 
   protected readonly config: ProcessedLoggerConfig;
-  private readonly piiFilter: DefaultPIIFilter;
+  private static readonly piiFilter = new DefaultPIIFilter();
+  private readonly piiFilter = Logger.piiFilter;
   private readonly eventEmitter: SimpleEventEmitter;
   private readonly rateLimiter: RateLimiter;
   private buffer: LogEntry[] = [];
@@ -109,7 +110,6 @@ export class Logger {
     
     this.config = processedConfig;
     
-    this.piiFilter = new DefaultPIIFilter();
     this.eventEmitter = new SimpleEventEmitter();
     this.rateLimiter = new SimpleRateLimiter();
     

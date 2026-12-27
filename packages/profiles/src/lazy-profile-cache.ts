@@ -234,6 +234,7 @@ export class LazyProfileCacheManager extends ProfileCacheManager {
         profile.fieldLoadStatus = new Map(profile.fieldLoadStatus);
       } else {
         profile = await this.createLazyProfile(ids[i]!);
+        await this.cacheClient.set(operations[i]!.key, this.serializeProfile(profile), 3600000, this.profileNamespace);
       }
       
       if (fields && fields.length > 0) {
@@ -304,7 +305,7 @@ export class LazyProfileCacheManager extends ProfileCacheManager {
    */
   private async loadFields(profile: LazyProfile, fields: string[]): Promise<void> {
     const toLoad = fields.filter(field => 
-      profile.fieldLoadStatus.get(field) === 'pending'
+      (profile.fieldLoadStatus.get(field) ?? 'pending') === 'pending'
     );
     
     if (toLoad.length === 0) return;
@@ -421,7 +422,7 @@ export class LazyProfileCacheManager extends ProfileCacheManager {
     // TODO: Implement actual database fetch
     return {
       playerId,
-      displayName: `Player${playerId.slice(0, 6)}`,
+      displayName: `Player${playerId}`,
       isOnline: false,
       lastSeen: new Date()
     };

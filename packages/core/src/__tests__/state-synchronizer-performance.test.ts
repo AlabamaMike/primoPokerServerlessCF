@@ -52,9 +52,9 @@ describe('StateSynchronizer Performance Benchmarks', () => {
       const snapshot1 = await synchronizer.createSnapshot(mockGameState, playerStates)
       
       // Make small changes
-      playerStates.get('player-1')!.chips = 5000
-      playerStates.get('player-5')!.hasActed = true
-      playerStates.get('player-10')!.currentBet = 200
+      playerStates.get('player-1')!.chips += 5000
+      playerStates.get('player-5')!.hasActed = !playerStates.get('player-5')!.hasActed
+      playerStates.get('player-10')!.currentBet += 200
       
       const snapshot2 = await synchronizer.createSnapshot(mockGameState, playerStates)
       

@@ -12,7 +12,7 @@ describe('LazyProfileCacheManager Integration Tests', () => {
 
   beforeEach(() => {
     mockFetch = global.fetch as jest.MockedFunction<typeof fetch>;
-    mockFetch.mockClear();
+    mockFetch.mockReset();
     cacheData = new Map();
     
     mockEnv = {
@@ -271,14 +271,8 @@ describe('LazyProfileCacheManager Integration Tests', () => {
       const profile = await manager.getProfile('player1');
       
       // Mock stats loading failure
-      const originalFetch = mockFetch.getMockImplementation();
-      mockFetch.mockImplementationOnce(async () => {
-        throw new Error('Stats service unavailable');
-      });
-      
-      // Restore normal behavior for subsequent calls
-      mockFetch.mockImplementation(originalFetch!);
-      
+      jest.spyOn(manager as any, 'fetchStats').mockRejectedValueOnce(new Error('Stats service unavailable'));
+
       // Should handle error gracefully
       const profileWithStats = await manager.getProfile('player1', ['stats']);
       expect(profileWithStats.id).toBe('player1');

@@ -454,6 +454,9 @@ export class ChatModeratorDurableObject {
       roles?: string[]
     }
 
+    if (!body?.channelId || !body.playerId || !body.username || typeof body.message !== 'string')
+      return Response.json({success:false,error:'Invalid chat message'}, {status:400})
+
     const result = await this.processMessage(body)
 
     if (!result.success) {
@@ -1420,7 +1423,7 @@ export class ChatModeratorDurableObject {
   private startCleanupInterval(): void {
     setInterval(() => {
       this.performCleanup()
-    }, ChatModeratorDurableObject.CLEANUP_INTERVAL)
+    }, ChatModeratorDurableObject.CLEANUP_INTERVAL).unref?.()
   }
 
   /**

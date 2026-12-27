@@ -155,6 +155,7 @@ export class ProfileVersionManager {
     return {
       ...profile,
       _version: {
+        ...(profile as Partial<VersionedProfile>)._version,
         schemaVersion: this.currentVersion
       }
     };

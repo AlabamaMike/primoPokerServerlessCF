@@ -66,21 +66,21 @@ export class CacheDO {
     try {
       switch (url.pathname) {
         case '/get':
-          return this.handleGet(request);
+          return await this.handleGet(request);
         case '/set':
-          return this.handleSet(request);
+          return await this.handleSet(request);
         case '/delete':
-          return this.handleDelete(request);
+          return await this.handleDelete(request);
         case '/has':
-          return this.handleHas(request);
+          return await this.handleHas(request);
         case '/clear':
-          return this.handleClear(request);
+          return await this.handleClear(request);
         case '/batch':
-          return this.handleBatch(request);
+          return await this.handleBatch(request);
         case '/warm':
-          return this.handleWarm(request);
+          return await this.handleWarm(request);
         case '/stats':
-          return this.handleStats();
+          return await this.handleStats();
         default:
           return new Response('Not Found', { status: 404 });
       }

@@ -568,11 +568,69 @@ export class GameTableDurableObject {
     })
   }
 
-  async fetch(request: Request) {
+  private readonly bootTime = Date.now()
+  private requestCount = 0
+  private errorCount = 0
+  private elapsed = 0
+
+  private async health() {
+    // Read only. Do not use load(), which can replay a pending wallet transfer.
+    let saved: GameTableState | undefined
+    let keyCount = 0
+    let storage = true
+    try {
+      saved = await this.storage().get<GameTableState>('tableState')
+      keyCount = (await this.storage().list({limit:100})).size
+    } catch {
+      storage = false
+    }
+    const sockets = this.durableObjectState.getWebSockets()
+    const heap = (globalThis as {performance?: {
+      memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number }
+    }}).performance?.memory
+    const memory = !heap || heap.usedJSHeapSize < 0.85 * heap.jsHeapSizeLimit
+    const checks = {
+      storage, memory, websocket: sockets.every(ws => ws.readyState !== 3),
+      gameState: !saved || (saved.config?.id === saved.tableId && (saved.game?.pot ?? 0) >= 0)
+    }
+    const healthy = Object.values(checks).every(Boolean)
+    return Response.json({
+      healthy, status: healthy ? 'healthy' : 'unhealthy', checks,
+      healthScore: Object.values(checks).filter(Boolean).length * 25,
+      instanceId: this.durableObjectState.id.toString(), uptime: Date.now() - this.bootTime,
+      storageInfo:{keyCount}, memoryUsage: heap?.usedJSHeapSize ?? null,
+      warnings: memory ? [] : ['High memory usage detected'],
+      error: storage ? undefined : 'Storage unavailable',
+      websocketConnections:sockets.length,
+      tableInfo: saved && {tableId:saved.tableId,playerCount:new Map(saved.players).size,isActive:running(saved)},
+      metrics: {
+        totalRequests:this.requestCount, errorCount:this.errorCount,
+        errorRate:this.errorCount/this.requestCount,
+        averageResponseTime:this.elapsed / Math.max(1,this.requestCount-1)
+      }
+    })
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const start = Date.now()
+    this.requestCount++
+    try {
+      const response = await this.dispatch(request)
+      if (response.status >= 400) this.errorCount++
+      return response
+    } catch (error) {
+      this.errorCount++
+      throw error
+    } finally {
+      this.elapsed += Date.now() - start
+    }
+  }
+
+  private async dispatch(request: Request) {
     return this.durableObjectState.blockConcurrencyWhile(async () => {
       const path = new URL(request.url).pathname
+      if (path === '/health') return this.health()
       const exists = await this.load()
-      if (path === '/health') return Response.json({ status: 'healthy' })
       if (path === '/create') {
         if (exists) return failure('Table already created', 409)
         const { config } = await request.json<{ config: TableConfig }>()

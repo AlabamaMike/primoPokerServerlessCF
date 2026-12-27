@@ -86,7 +86,7 @@ export class PerformanceMonitorDO extends DurableObject {
       });
     }
 
-    return new Response(JSON.stringify(this.currentMetrics), {
+    return new Response(JSON.stringify(this.currentMetrics, (_, v) => v instanceof Map ? Object.fromEntries(v) : v), {
       headers: { 'Content-Type': 'application/json' },
     });
   }
@@ -258,7 +258,7 @@ export class PerformanceMonitorDO extends DurableObject {
     const buffer = this.aggregationBuffer.get(windowKey) || [];
     
     // Add current metrics to buffer
-    if (this.currentMetrics) {
+    if (this.currentMetrics && buffer.at(-1)?.timestamp !== this.currentMetrics.timestamp) {
       buffer.push(this.currentMetrics);
     }
 

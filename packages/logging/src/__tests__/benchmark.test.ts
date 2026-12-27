@@ -51,10 +51,12 @@ describe('Logger Performance Benchmarks', () => {
 
   beforeAll(() => {
     // Mock console methods to suppress output
-    console.debug = jest.fn();
-    console.info = jest.fn();
-    console.warn = jest.fn();
-    console.error = jest.fn();
+    // Avoid retaining every log entry in mock call history during throughput tests.
+    console.log = () => {};
+    console.debug = () => {};
+    console.info = () => {};
+    console.warn = () => {};
+    console.error = () => {};
   });
 
   afterAll(() => {
@@ -106,6 +108,7 @@ describe('Logger Performance Benchmarks', () => {
       const iterations = 10000;
       const config: LoggerConfig = { minLevel: 'info' };
       
+      for (let i = 0; i < 1000; i++) new Logger(config);
       const start = performance.now();
       for (let i = 0; i < iterations; i++) {
         new Logger(config);
@@ -125,6 +128,7 @@ describe('Logger Performance Benchmarks', () => {
         enablePIIFiltering: true 
       };
       
+      for (let i = 0; i < 1000; i++) new Logger(config);
       const start = performance.now();
       for (let i = 0; i < iterations; i++) {
         new Logger(config);
@@ -148,6 +152,7 @@ describe('Logger Performance Benchmarks', () => {
         maxBufferSize: 5000
       };
       
+      for (let i = 0; i < 1000; i++) new Logger(config);
       const start = performance.now();
       for (let i = 0; i < iterations; i++) {
         new Logger(config);

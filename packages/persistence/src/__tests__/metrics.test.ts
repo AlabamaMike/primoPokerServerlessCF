@@ -1,276 +1,87 @@
-import { describe, it, expect, beforeEach, jest } from '@jest/globals';
-import { MetricsCollector } from '../monitoring/metrics';
-import { D1Database } from '@cloudflare/workers-types';
+import { MetricsCollector } from '../monitoring/metrics'
 
-describe('MetricsCollector', () => {
-  let metricsCollector: MetricsCollector;
-  let mockDB: jest.Mocked<D1Database>;
-  let mockKV: jest.Mocked<KVNamespace>;
-
-  beforeEach(() => {
-    // Mock D1 Database
-    mockDB = {
-      prepare: jest.fn().mockReturnThis(),
-      bind: jest.fn().mockReturnThis(),
-      run: jest.fn().mockResolvedValue({ success: true }),
-      all: jest.fn().mockResolvedValue({ results: [] }),
-      first: jest.fn().mockResolvedValue(null),
-      batch: jest.fn().mockResolvedValue([]),
-    } as any;
-
-    // Mock KV Namespace
-    mockKV = {
-      put: jest.fn().mockResolvedValue(undefined),
-      get: jest.fn().mockResolvedValue(null),
-      delete: jest.fn().mockResolvedValue(undefined),
-      list: jest.fn().mockResolvedValue({ keys: [] }),
-    } as any;
-
-    metricsCollector = new MetricsCollector(mockDB, mockKV);
-  });
-
-  describe('Request Recording', () => {
-    it('should record request metrics to database', async () => {
-      await metricsCollector.recordRequest({
-        method: 'GET',
-        path: '/api/health',
-        timestamp: Date.now(),
-      });
-
-      expect(mockDB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('INSERT INTO metrics_requests')
-      );
-      expect(mockDB.run).toHaveBeenCalled();
-    });
-
-    it('should aggregate requests by path', async () => {
-      const requests = [
-        { method: 'GET', path: '/api/health', timestamp: Date.now() },
-        { method: 'GET', path: '/api/health', timestamp: Date.now() },
-        { method: 'POST', path: '/api/tables', timestamp: Date.now() },
-      ];
-
-      for (const req of requests) {
-        await metricsCollector.recordRequest(req);
-      }
-
-      const aggregated = await metricsCollector.getAggregatedRequests();
-      expect(aggregated).toHaveProperty('/api/health', 2);
-      expect(aggregated).toHaveProperty('/api/tables', 1);
-    });
-
-    it('should track request rates over time windows', async () => {
-      const now = Date.now();
-      const requests = Array.from({ length: 10 }, (_, i) => ({
-        method: 'GET',
-        path: '/api/test',
-        timestamp: now + i * 1000,
-      }));
-
-      for (const req of requests) {
-        await metricsCollector.recordRequest(req);
-      }
-
-      const rate = await metricsCollector.getRequestRate('1m');
-      expect(rate).toBeGreaterThan(0);
-    });
-  });
-
-  describe('Response Time Recording', () => {
-    it('should record response times', async () => {
-      await metricsCollector.recordResponseTime(45, '/api/health');
-
-      expect(mockKV.put).toHaveBeenCalledWith(
-        expect.stringContaining('response_time'),
-        expect.any(String),
-        expect.objectContaining({ expirationTtl: expect.any(Number) })
-      );
-    });
-
-    it('should calculate percentiles', async () => {
-      const responseTimes = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-      
-      for (const time of responseTimes) {
-        await metricsCollector.recordResponseTime(time, '/api/test');
-      }
-
-      const percentiles = await metricsCollector.getResponseTimePercentiles('/api/test');
-      
-      expect(percentiles.p50).toBeCloseTo(55, 0);
-      expect(percentiles.p95).toBeCloseTo(95, 0);
-      expect(percentiles.p99).toBeCloseTo(100, 0);
-    });
-
-    it('should identify slow requests', async () => {
-      await metricsCollector.recordResponseTime(1500, '/api/slow');
-      
-      const slowRequests = await metricsCollector.getSlowRequests(1000);
-      expect(slowRequests).toHaveLength(1);
-      expect(slowRequests[0].path).toBe('/api/slow');
-    });
-  });
-
-  describe('Error Recording', () => {
-    it('should record error metrics', async () => {
-      await metricsCollector.recordError({
-        path: '/api/test',
-        error: 'Test error',
-        statusCode: 500,
-        timestamp: Date.now(),
-      });
-
-      expect(mockDB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('INSERT INTO metrics_errors')
-      );
-    });
-
-    it('should calculate error rates', async () => {
-      // Record 10 requests, 2 with errors
-      for (let i = 0; i < 10; i++) {
-        await metricsCollector.recordRequest({
-          method: 'GET',
-          path: '/api/test',
-          timestamp: Date.now(),
-        });
-        
-        if (i < 2) {
-          await metricsCollector.recordError({
-            path: '/api/test',
-            statusCode: 500,
-            timestamp: Date.now(),
-          });
-        }
-      }
-
-      const errorRate = await metricsCollector.getErrorRate('/api/test');
-      expect(errorRate).toBeCloseTo(0.2, 2);
-    });
-
-    it('should categorize errors by type', async () => {
-      const errors = [
-        { statusCode: 400, errorType: 'client_error' },
-        { statusCode: 401, errorType: 'auth_error' },
-        { statusCode: 500, errorType: 'server_error' },
-        { statusCode: 503, errorType: 'availability_error' },
-      ];
-
-      for (const error of errors) {
-        await metricsCollector.recordError({
-          path: '/api/test',
-          ...error,
-          timestamp: Date.now(),
-        });
-      }
-
-      const errorsByType = await metricsCollector.getErrorsByType();
-      expect(errorsByType).toHaveProperty('client_error');
-      expect(errorsByType).toHaveProperty('server_error');
-    });
-  });
-
-  describe('Rate Limiting Metrics', () => {
-    it('should track rate limit hits', async () => {
-      await metricsCollector.recordRateLimit({
-        clientId: 'user123',
-        path: '/api/test',
-        limited: true,
-        timestamp: Date.now(),
-      });
-
-      expect(mockDB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('INSERT INTO metrics_rate_limits')
-      );
-    });
-
-    it('should calculate rate limit statistics', async () => {
-      // Record rate limit events
-      for (let i = 0; i < 10; i++) {
-        await metricsCollector.recordRateLimit({
-          clientId: 'user123',
-          path: '/api/test',
-          limited: i < 3, // 3 out of 10 are limited
-          timestamp: Date.now(),
-        });
-      }
-
-      const stats = await metricsCollector.getRateLimitStats();
-      expect(stats.limitRate).toBeCloseTo(0.3, 2);
-    });
-  });
-
-  describe('Durable Object Health Metrics', () => {
-    it('should track Durable Object health', async () => {
-      await metricsCollector.recordDurableObjectHealth({
-        objectName: 'GameTable',
-        instanceId: 'table-123',
-        healthy: true,
-        responseTime: 15,
-        timestamp: Date.now(),
-      });
-
-      expect(mockKV.put).toHaveBeenCalledWith(
-        expect.stringContaining('do_health'),
-        expect.any(String)
-      );
-    });
-
-    it('should aggregate Durable Object health status', async () => {
-      const healthChecks = [
-        { objectName: 'GameTable', instanceId: 'table-1', healthy: true },
-        { objectName: 'GameTable', instanceId: 'table-2', healthy: true },
-        { objectName: 'GameTable', instanceId: 'table-3', healthy: false },
-      ];
-
-      for (const check of healthChecks) {
-        await metricsCollector.recordDurableObjectHealth({
-          ...check,
-          responseTime: 10,
-          timestamp: Date.now(),
-        });
-      }
-
-      const aggregated = await metricsCollector.getDurableObjectHealthSummary();
-      expect(aggregated.GameTable.healthyCount).toBe(2);
-      expect(aggregated.GameTable.unhealthyCount).toBe(1);
-      expect(aggregated.GameTable.healthRate).toBeCloseTo(0.67, 2);
-    });
-  });
-
-  describe('Metrics Aggregation', () => {
-    it('should provide complete metrics summary', async () => {
-      // Record various metrics
-      await metricsCollector.recordRequest({
-        method: 'GET',
-        path: '/api/test',
-        timestamp: Date.now(),
-      });
-      
-      await metricsCollector.recordResponseTime(50, '/api/test');
-      
-      const summary = await metricsCollector.getMetricsSummary();
-      
-      expect(summary).toHaveProperty('requestsPerMinute');
-      expect(summary).toHaveProperty('averageResponseTime');
-      expect(summary).toHaveProperty('errorRate');
-      expect(summary).toHaveProperty('p95ResponseTime');
-      expect(summary).toHaveProperty('durableObjectHealth');
-    });
-
-    it('should clean up old metrics', async () => {
-      // Record old metrics
-      const oldTimestamp = Date.now() - 25 * 60 * 60 * 1000; // 25 hours ago
-      
-      await metricsCollector.recordRequest({
-        method: 'GET',
-        path: '/api/old',
-        timestamp: oldTimestamp,
-      });
-
-      await metricsCollector.cleanupOldMetrics();
-
-      expect(mockDB.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('DELETE FROM metrics_requests WHERE timestamp <')
-      );
-    });
-  });
-});
+describe('MetricsCollector with expiring KV storage', () => {
+  const data = new Map<string,string>()
+  const kv = {
+    put: jest.fn(async (key:string,value:string,_options:unknown) => {data.set(key,value)}),
+    get: async (key:string,type?:string) => type === 'json' ? JSON.parse(data.get(key) ?? 'null') : data.get(key) ?? null,
+    list: async ({prefix}:{prefix:string}) => ({
+      keys:[...data.keys()].filter(name=>name.startsWith(prefix)).map(name=>({name}))
+    })
+  }
+  const collector = new MetricsCollector({} as any, kv as any)
+  const path = '/api/test'
+  const timestamp = Date.UTC(2025,0,1,12,0,10)
+  const request = (url=path, at=timestamp) => collector.recordRequest({path:url,timestamp:at,method:'GET'})
+  const error = (statusCode=500) => collector.recordError({path,timestamp:timestamp+statusCode,statusCode})
+  const limit = (clientId:string,limited:boolean) => collector.recordRateLimit({path,timestamp,clientId,limited})
+  const health = (instanceId:string,healthy:boolean) => collector.recordDurableObjectHealth({
+    objectName:'Table',instanceId,healthy,responseTime:5,timestamp
+  })
+  beforeEach(()=>{jest.useFakeTimers({now:timestamp});data.clear();kv.put.mockClear()})
+  afterEach(()=>{jest.useRealTimers()})
+  it('writes the request with its method and timestamp', async()=>{
+    await request()
+    expect(await kv.get('request:'+path+':'+timestamp,'json')).toEqual({path,timestamp,method:'GET'})
+  })
+  it('aggregates counts per path',async()=>{
+    await request();await request();await request('/other')
+    expect(await collector.getAggregatedRequests()).toEqual({[path]:2,'/other':1})
+  })
+  it('normalizes requests per minute and excludes old buckets',async()=>{
+    await request();await request(path,timestamp-120000)
+    expect(await collector.getRequestRate('1m')).toBe(1)
+    expect(await collector.getRequestRate('5m')).toBeCloseTo(0.4)
+  })
+  it('stores a response sample',async()=>{
+    await collector.recordResponseTime(5,path)
+    expect(await kv.get('response_time:'+path+':'+timestamp,'json')).toMatchObject({path,responseTime:5,slow:false})
+  })
+  it('calculates sorted percentiles',async()=>{
+    for(let i=100;i>0;i--) await collector.recordResponseTime(i,path)
+    expect(await collector.getResponseTimePercentiles(path)).toEqual({p50:51,p95:96,p99:100})
+  })
+  it('returns only requests over threshold',async()=>{
+    await collector.recordResponseTime(5,path);await collector.recordResponseTime(500,'/slow')
+    expect(await collector.getSlowRequests(100)).toEqual([{path:'/slow',responseTime:500}])
+  })
+  it('stores error details',async()=>{
+    await error()
+    expect(await kv.get('error:'+path+':'+(timestamp+500),'json')).toMatchObject({statusCode:500,path})
+  })
+  it('uses the correct error denominator per route',async()=>{
+    await request();await request('/other');await error()
+    expect(await collector.getErrorRate()).toBe(.5)
+    expect(await collector.getErrorRate(path)).toBe(1)
+  })
+  it('distinguishes client and server errors',async()=>{
+    await error(401);await error(503)
+    expect(await collector.getErrorsByType()).toEqual({client_error:1,server_error:1})
+  })
+  it('persists a throttle event',async()=>{
+    await limit('a',true)
+    expect(await kv.get('rate_limit:a:'+timestamp,'json')).toMatchObject({limited:true})
+  })
+  it('reports rate limits by client',async()=>{
+    await limit('a',true);await limit('b',false)
+    expect(await collector.getRateLimitStats()).toEqual({limitRate:.5,topLimitedClients:['a']})
+  })
+  it('records object health',async()=>{
+    await health('a',true)
+    expect(await kv.get('do_health:Table:a:'+timestamp,'json')).toMatchObject({healthy:true})
+  })
+  it('summarizes object health',async()=>{
+    await health('a',true);await health('b',false)
+    expect((await collector.getDurableObjectHealthSummary()).Table).toEqual({healthyCount:1,unhealthyCount:1,healthRate:.5})
+  })
+  it('summarizes across routes',async()=>{
+    await request();await collector.recordResponseTime(40,path);await collector.recordResponseTime(60,'/other')
+    expect(await collector.getMetricsSummary()).toMatchObject({requestsPerMinute:1,averageResponseTime:50,errorRate:0,p95ResponseTime:60,p99ResponseTime:60})
+  })
+  it('sets positive TTLs on every metric and leaves expiry to KV',async()=>{
+    await request();await limit('a',true);await error();await health('a',true);await collector.recordResponseTime(25,path)
+    await collector.cleanupOldMetrics()
+    expect(kv.put.mock.calls.length).toBeGreaterThan(6)
+    for(const [, ,options] of kv.put.mock.calls) expect((options as any).expirationTtl).toBeGreaterThan(0)
+  })
+})

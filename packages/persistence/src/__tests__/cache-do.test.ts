@@ -415,13 +415,13 @@ describe('CacheDO', () => {
   });
 
   describe('Persistence', () => {
-    it('should persist state', async () => {
-      // Set a value
-      await cacheDO.fetch(new Request('http://localhost/set', {
-        method: 'POST',
-        body: JSON.stringify({ key: 'persist-key', value: 'persist-value' }),
-      }));
-
+    it('should persist state after ten writes', async () => {
+      for (let i=0; i<10; i++) {
+        const response = await cacheDO.fetch(new Request('http://localhost/set', {
+          method:'POST', body: JSON.stringify({key:'key'+i,value:i}),
+        }));
+        expect(response.ok).toBe(true);
+      }
       // Verify storage.put was called
       expect(mockState.storage.put).toHaveBeenCalled();
     });

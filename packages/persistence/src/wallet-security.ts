@@ -493,6 +493,10 @@ export class WalletSecurityManager {
   /**
    * Record transaction for history tracking
    */
+  recordLocation(playerId: string, country: string): void {
+    this.lastLocationStore.set(playerId, {country, timestamp: Date.now()})
+  }
+
   recordTransaction(playerId: string, amount: number, type: string, flagged: boolean = false): void {
     const history = this.transactionHistory.get(playerId) || []
     history.push({

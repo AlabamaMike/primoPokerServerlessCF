@@ -9,7 +9,7 @@
     "build": "tsc --build",
     "clean": "rimraf dist",
     "test": "jest",
-    "test:ci": "jest --ci --runInBand --coverage",
+    "test:ci": "jest --ci --runInBand --coverage --testPathIgnorePatterns=/benchmark.test.ts && jest --ci --runInBand --runTestsByPath src/__tests__/benchmark.test.ts",
     "type-check": "tsc --noEmit"
   },
   "dependencies": {

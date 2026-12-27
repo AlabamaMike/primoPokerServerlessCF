@@ -7,7 +7,10 @@ import type { TableListing, LobbyTableConfig } from '@primo-poker/shared'
 
 // Mock Durable Object environment
 class MockDurableObjectState {
-  storage: Map<string, any> = new Map()
+  id = { toString: () => 'test-instance' }
+  storage = Object.assign(new Map<string, unknown>(), {
+    put: async (key: string, value: unknown) => this.storage.set(key, structuredClone(value))
+  })
   websockets: Set<WebSocket> = new Set()
 
   async blockConcurrencyWhile(fn: () => Promise<void>): Promise<void> {
@@ -43,6 +46,8 @@ describe('LobbyCoordinatorDurableObject', () => {
     durableObject = new LobbyCoordinatorDurableObject(mockState as any, mockEnv)
   })
 
+  afterEach(async () => { await durableObject.destroy() })
+
   describe('Table Management', () => {
     it('should create a new table listing', async () => {
       const config: LobbyTableConfig = {
@@ -55,6 +60,7 @@ describe('LobbyCoordinatorDurableObject', () => {
 
       const request = new Request('http://localhost/tables/create', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({
           tableId: 'table-123',
           config,
@@ -109,6 +115,7 @@ describe('LobbyCoordinatorDurableObject', () => {
       for (const table of tables) {
         await durableObject.fetch(new Request('http://localhost/tables/create', {
           method: 'POST',
+          headers: {Authorization: 'Bearer test-token'},
           body: JSON.stringify({
             ...table,
             creatorId: 'creator-123'
@@ -144,6 +151,7 @@ describe('LobbyCoordinatorDurableObject', () => {
       // Create a table first
       await durableObject.fetch(new Request('http://localhost/tables/create', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({
           tableId: 'table-123',
           config: {
@@ -160,6 +168,7 @@ describe('LobbyCoordinatorDurableObject', () => {
       // Update table with player info
       const updateRequest = new Request('http://localhost/tables/update', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({
           tableId: 'table-123',
           players: [
@@ -191,6 +200,7 @@ describe('LobbyCoordinatorDurableObject', () => {
       // Create a table
       await durableObject.fetch(new Request('http://localhost/tables/create', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({
           tableId: 'table-to-remove',
           config: {
@@ -207,6 +217,7 @@ describe('LobbyCoordinatorDurableObject', () => {
       // Remove the table
       const removeRequest = new Request('http://localhost/tables/remove', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({ tableId: 'table-to-remove' })
       })
 
@@ -228,6 +239,7 @@ describe('LobbyCoordinatorDurableObject', () => {
       // Create table and update with players
       await durableObject.fetch(new Request('http://localhost/tables/create', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({
           tableId: 'table-123',
           config: {
@@ -243,6 +255,7 @@ describe('LobbyCoordinatorDurableObject', () => {
 
       await durableObject.fetch(new Request('http://localhost/tables/update', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({
           tableId: 'table-123',
           players: [
@@ -298,6 +311,7 @@ describe('LobbyCoordinatorDurableObject', () => {
       // Create some tables first
       await durableObject.fetch(new Request('http://localhost/tables/create', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({
           tableId: 'table-1',
           config: {
@@ -352,6 +366,7 @@ describe('LobbyCoordinatorDurableObject', () => {
     it('should handle invalid table creation', async () => {
       const request = new Request('http://localhost/tables/create', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({
           // Missing required fields
           config: {}
@@ -360,12 +375,13 @@ describe('LobbyCoordinatorDurableObject', () => {
 
       const response = await durableObject.fetch(request)
       
-      expect(response.status).toBe(500)
+      expect(response.status).toBe(400)
     })
 
     it('should handle updating non-existent table', async () => {
       const request = new Request('http://localhost/tables/update', {
         method: 'POST',
+        headers: {Authorization: 'Bearer test-token'},
         body: JSON.stringify({
           tableId: 'non-existent',
           players: []

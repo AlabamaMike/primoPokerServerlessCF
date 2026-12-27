@@ -707,7 +707,7 @@ describe('Comprehensive Error Recovery Integration Tests', () => {
           await new Promise(resolve => setTimeout(resolve, currentLatency));
           
           // Simulate packet loss
-          if (Math.random() < connectionQuality.packetLoss) {
+          if ((data.id + 0.5) / 20 < connectionQuality.packetLoss) {
             qualityTracker.failures++;
             throw new Error('Packet lost');
           }
@@ -737,6 +737,8 @@ describe('Comprehensive Error Recovery Integration Tests', () => {
       ];
 
       for (const phase of testPhases) {
+        qualityTracker.measurements.length = 0;
+        qualityTracker.failures = 0;
         connectionQuality.latency = phase.latency;
         connectionQuality.packetLoss = phase.packetLoss;
         connectionQuality.jitter = phase.jitter;
@@ -1195,7 +1197,7 @@ describe('Comprehensive Error Recovery Integration Tests', () => {
         metrics.operations++;
 
         // 70% failure rate
-        if (Math.random() < 0.7) {
+        if ((metrics.operations * 7) % 10 < 7) {
           metrics.failures++;
           throw new Error('High failure rate test');
         }

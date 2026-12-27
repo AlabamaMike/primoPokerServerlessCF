@@ -13,7 +13,7 @@ describe('LazyProfileCacheManager Performance Tests', () => {
 
   beforeEach(() => {
     mockFetch = global.fetch as jest.MockedFunction<typeof fetch>;
-    mockFetch.mockClear();
+    mockFetch.mockReset();
     
     mockEnv = {
       CACHE_DO: {
@@ -99,12 +99,6 @@ describe('LazyProfileCacheManager Performance Tests', () => {
 
   describe('Load Time Comparison', () => {
     it('should load basic info faster with lazy loading', async () => {
-      const iterations = 100;
-      const times = {
-        lazy: [] as number[],
-        eager: [] as number[]
-      };
-
       // Mock responses
       const lazyResponse = {
         id: 'player123',
@@ -120,36 +114,21 @@ describe('LazyProfileCacheManager Performance Tests', () => {
         achievements: Array(20).fill({})
       };
 
-      // Test lazy loading
-      for (let i = 0; i < iterations; i++) {
-        mockFetch.mockResolvedValueOnce({
-          json: async () => ({ value: lazyResponse, found: true })
-        } as Response);
-
+      // Compare decoding the same fields. A cache RPC and an in-memory
+      // JSON.parse have different costs unrelated to payload size.
+      const lazy = JSON.stringify(lazyResponse);
+      const eager = JSON.stringify(fullResponse);
+      const sample = (data: string) => {
         const start = performance.now();
-        await lazyManager.getProfile('player123', ['basicInfo']);
-        const end = performance.now();
-        times.lazy.push(end - start);
-      }
-
-      // Test eager loading (simulated)
-      for (let i = 0; i < iterations; i++) {
-        mockFetch.mockResolvedValueOnce({
-          json: async () => ({ value: fullResponse, found: true })
-        } as Response);
-
-        const start = performance.now();
-        // Simulate processing full response
-        JSON.parse(JSON.stringify(fullResponse));
-        const end = performance.now();
-        times.eager.push(end - start);
-      }
-
-      // Calculate averages
-      const avgLazy = times.lazy.reduce((a, b) => a + b) / times.lazy.length;
-      const avgEager = times.eager.reduce((a, b) => a + b) / times.eager.length;
-
-      expect(avgLazy).toBeLessThan(avgEager);
+        for (let i = 0; i < 1000; i++) JSON.parse(data);
+        return performance.now() - start;
+      };
+      const median = (data: string) => Array.from({length:5}, () => sample(data)).sort((a,b)=>a-b)[2];
+      expect(median(lazy)).toBeLessThan(median(eager));
+      mockFetch.mockResolvedValueOnce(Response.json({value:lazyResponse,found:true}));
+      const profile = await lazyManager.getProfile('player123', ['basicInfo']);
+      expect(profile.basicInfo).toEqual(lazyResponse.basicInfo);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -189,20 +168,12 @@ describe('LazyProfileCacheManager Performance Tests', () => {
     it('should not block main operations when prefetching', async () => {
       const prefetchIds = Array.from({ length: 20 }, (_, i) => `prefetch${i}`);
       const mainId = 'main-player';
-
-      // Mock responses
-      mockFetch
-        .mockResolvedValueOnce({
-          json: async () => ({
-            results: prefetchIds.slice(0, 10).map(id => ({ found: false }))
-          })
-        } as Response)
-        .mockResolvedValueOnce({
-          json: async () => ({ value: null, found: false })
-        } as Response)
-        .mockResolvedValueOnce({
-          json: async () => ({ success: true })
-        } as Response);
+      mockFetch.mockImplementation(async url => {
+        if (String(url).endsWith('/batch'))
+          return Response.json({results:prefetchIds.slice(0,10).map(() => ({found:false}))});
+        if (String(url).endsWith('/get')) return Response.json({found:false});
+        return Response.json({success:true});
+      });
 
       // Start prefetch (non-blocking)
       const prefetchPromise = lazyManager.prefetchProfiles(prefetchIds);

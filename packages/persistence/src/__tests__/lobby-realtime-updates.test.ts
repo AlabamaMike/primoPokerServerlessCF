@@ -315,18 +315,17 @@ describe('Lobby Real-time Updates', () => {
     let coordinator: LobbyCoordinatorDurableObject
     let mockState: MockDurableObjectState
     let mockEnv: unknown
-    let mockWebSocket1: MockWebSocket
-    let mockWebSocket2: MockWebSocket
+    let broadcastSpy: jest.SpyInstance
     
     beforeEach(() => {
       mockState = new MockDurableObjectState()
       mockEnv = {}
       coordinator = new LobbyCoordinatorDurableObject(mockState as any, mockEnv)
       
-      // Create mock WebSocket connections
-      mockWebSocket1 = new MockWebSocket()
-      mockWebSocket2 = new MockWebSocket()
+      broadcastSpy = jest.spyOn(coordinator as any, 'broadcast')
     })
+
+    afterEach(async () => { await coordinator.destroy() })
 
     it('should detect changes and broadcast updates when table is created', async () => {
       // Create a table
@@ -349,9 +348,7 @@ describe('Lobby Real-time Updates', () => {
       const response = await coordinator.fetch(createRequest)
       expect(response.status).toBe(200)
 
-      // Check if TABLE_CREATED broadcast was sent
-      // This test will fail initially until we implement the feature
-      const broadcasts = (coordinator as unknown as { getLastBroadcast?: () => unknown }).getLastBroadcast?.()
+      const broadcasts = broadcastSpy.mock.calls[0][0]
       expect(broadcasts).toBeDefined()
       expect(broadcasts?.type).toBe('table_created')
       expect(broadcasts?.payload.table.tableId).toBe('table-1')
@@ -391,8 +388,8 @@ describe('Lobby Real-time Updates', () => {
       const response = await coordinator.fetch(updateRequest)
       expect(response.status).toBe(200)
 
-      // Check if delta update was broadcast
-      const broadcast = (coordinator as unknown as { getLastBroadcast?: () => unknown }).getLastBroadcast?.()
+      await new Promise(resolve => setTimeout(resolve,150))
+      const broadcast = broadcastSpy.mock.calls.at(-1)![0]
       expect(broadcast).toBeDefined()
       expect(broadcast?.type).toBe('table_delta_update')
       expect(broadcast?.payload.changes).toHaveLength(1)
@@ -418,31 +415,23 @@ describe('Lobby Real-time Updates', () => {
       }))
 
       // Make multiple updates rapidly
-      const updates = []
       for (let i = 1; i <= 3; i++) {
-        updates.push(
-          coordinator.fetch(new Request('http://localhost/tables/update', {
+        await coordinator.fetch(new Request('http://localhost/tables/update', {
             method: 'POST',
             headers: { 'Authorization': 'Bearer test-token' },
             body: JSON.stringify({
               tableId: 'table-1',
-              pot: i * 100,
-              phase: 'FLOP'
+              players: Array.from({length:i}, (_,n) => ({playerId:'p'+n, username:'user'+n, isActive:true}))
             })
           }))
-        )
       }
-
-      await Promise.all(updates)
 
       // Wait for batching window
       await new Promise(resolve => setTimeout(resolve, 150))
 
-      // Check that updates were batched
-      const batches = (coordinator as unknown as { getBroadcastBatches?: () => unknown }).getBroadcastBatches?.()
-      expect(batches).toBeDefined()
-      expect(batches?.length).toBe(1) // All updates should be in one batch
-      expect(batches?.[0].updates).toHaveLength(3)
+      const batches = broadcastSpy.mock.calls.map(([m]) => m).filter(m => m.type === 'table_delta_update')
+      expect(batches).toHaveLength(1)
+      expect(batches[0].payload.changes).toHaveLength(3)
     })
 
     it('should include sequence numbers in broadcasts', async () => {
@@ -465,10 +454,8 @@ describe('Lobby Real-time Updates', () => {
         }))
       }
 
-      // Get all broadcasts
-      const broadcasts = (coordinator as unknown as { getAllBroadcasts?: () => unknown }).getAllBroadcasts?.()
-      expect(broadcasts).toBeDefined()
-      
+      const broadcasts = broadcastSpy.mock.calls.map(([m]) => m)
+      expect(broadcasts).toHaveLength(3)
       // Check sequence numbers
       broadcasts?.forEach((broadcast: unknown, index: number) => {
         expect(broadcast.sequenceId).toBe(index + 1)

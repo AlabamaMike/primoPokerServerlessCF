@@ -20,15 +20,10 @@ export class DefaultPIIFilter implements PIIFilter {
   };
 
   filter(data: any, visitedObjects?: WeakSet<object>): any {
-    // Initialize visited objects set on first call
-    if (!visitedObjects) {
-      visitedObjects = new WeakSet<object>();
-    }
+    if (typeof data === 'string') return this.filterString(data);
+    if (!data || typeof data !== 'object') return data;
+    visitedObjects ??= new WeakSet<object>();
 
-    if (typeof data === 'string') {
-      return this.filterString(data);
-    }
-    
     if (data instanceof Date || data instanceof RegExp || data instanceof Error ||
         data instanceof Map || data instanceof Set) return data;
 
@@ -65,37 +60,20 @@ export class DefaultPIIFilter implements PIIFilter {
   }
 
   private filterString(str: string): string {
-    let filtered = str;
-    
-    for (const [type, pattern] of Object.entries(this.patterns)) {
-      const replacement = this.replacements[type];
-      if (replacement) {
-        filtered = filtered.replace(pattern, replacement);
-      }
-    }
-    
-    return filtered;
+    const patterns = this.patterns;
+    const mask = this.replacements;
+    let result = str;
+    if (str.includes('@')) result = result.replace(patterns.email, mask.email!);
+    if (str.includes('Bearer')) result = result.replace(patterns.jwt, mask.jwt!);
+    if (!/\d/.test(result)) return result;
+
+    result = result.replace(patterns.creditCard, mask.creditCard!);
+    if (result.includes('-')) result = result.replace(patterns.ssn, mask.ssn!);
+    if (result.includes('.')) result = result.replace(patterns.ipAddress, mask.ipAddress!);
+    return result.replace(patterns.phone, mask.phone!);
   }
 
   private isSensitiveKey(key: string): boolean {
-    const sensitiveKeys = [
-      'password',
-      'secret',
-      'token',
-      'apikey',
-      'api_key',
-      'authorization',
-      'auth',
-      'cookie',
-      'session',
-      'private',
-      'cardnumber',
-      'card_number',
-      'cvv',
-      'cvc',
-    ];
-    
-    const lowerKey = key.toLowerCase();
-    return sensitiveKeys.some(sensitive => lowerKey.includes(sensitive));
+    return /password|secret|token|api_?key|auth|cookie|session|private|card_?number|cvv|cvc/i.test(key);
   }
 }

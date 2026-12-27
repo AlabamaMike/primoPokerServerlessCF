@@ -12,6 +12,10 @@ npm run test:staging
 
 The build writes `dist/backend.mjs`. The staging command creates eleven synthetic players with random credentials on the staging Worker. It exercises password login, access and refresh tokens, public and hidden tables, live seat counts, friend invitations and removal, profile visibility and deletion, wallet operations with play chips, two WebSockets, a showdown, a fold on the next hand, and logout. It uses no production accounts. The synthetic player rows remain in staging.
 
+## Staging redeploy check
+
+Run `npm run test:staging -- redeploy <target-version>` against the previous staging build. Use the first 12 hexadecimal characters of the new bundle SHA-256. Upload the tested bundle to staging as soon as the command prints `READY`. The probe creates three synthetic accounts and checks that a funded hand survives, the next hand starts, another player can sit and all chips are accounted for after leaving. Run `npm run test:staging` separately for the full acceptance suite.
+
 ## Release gate
 
 Use Node 24 and Python 3. The local suite runs engine and storage tests, then starts an isolated Miniflare instance with the D1 migration sequence. It exercises the same clients as staging against the bundled Worker. No production traffic is sent by either test command.

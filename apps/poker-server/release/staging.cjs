@@ -786,7 +786,79 @@ async function main() {
   console.log('PASS logout invalidates session and refresh');
   await phaseOne(table.config);
 }
-main().catch(e => {
+// Start this probe against the old staging build just before uploading a new bundle.
+// Only synthetic accounts and an isolated private table are used.
+async function checkRedeploy(expected) {
+  assert(process.argv[2] === 'stage' && /^[a-f0-9]{12}$/.test(expected));
+  const version = async () => (await api('health?probe=' + crypto.randomUUID())).version;
+  assert.notEqual(await version(), expected, 'Target build is already active');
+  const people = await Promise.all(Array.from({ length: 3 }, extraUser));
+  const [a, b, c] = people;
+  const { tableId } = await api('tables', a.token, {
+    name: 'Staging recovery ' + crypto.randomUUID().slice(0, 6),
+    gameType: 'texas_holdem',
+    bettingStructure: 'no_limit',
+    gameFormat: 'cash',
+    maxPlayers: 6,
+    minBuyIn: 20,
+    maxBuyIn: 200,
+    smallBlind: 1,
+    bigBlind: 2,
+    isPrivate: true,
+    timeBank: 90,
+  });
+  const path = 'tables/' + tableId;
+  const state = () => api(path + '?probe=' + crypto.randomUUID());
+  const seated = [];
+  async function join(u) {
+    await api(path + '/join', u.token, { buyIn: 100 });
+    seated.push(u);
+  }
+  try {
+    await join(a);
+    await join(b);
+    await Promise.all([connect(a, tableId), connect(b, tableId)]);
+    const initial = await state();
+    assert(initial.gameState.gameId && initial.activePlayerId);
+    console.log('READY funded staging hand underway');
+    let consecutive = 0;
+    for (let i = 0; i < 45 && consecutive < 3; i++) {
+      consecutive = (await version()) === expected ? consecutive + 1 : 0;
+      if (consecutive < 3) await pause(500);
+    }
+    assert.equal(consecutive, 3, 'New staging build did not stabilize');
+    for (const u of seated) {
+      if (u.socket.readyState !== WebSocket.OPEN) await connect(u, tableId);
+    }
+    let now = await state();
+    assert.equal(now.gameState.gameId, initial.gameState.gameId);
+    assert.equal(now.activePlayerId, initial.activePlayerId);
+    console.log('PASS same hand and actor after deployment');
+    const actor = seated.find(u => u.id === now.activePlayerId);
+    await api(path + '/action', actor.token, { action: 'fold' });
+    for (let i = 0; i < 25; i++) {
+      now = await state();
+      if (now.gameState?.gameId !== initial.gameState.gameId && now.activePlayerId) break;
+      await pause(300);
+    }
+    assert(now.activePlayerId && now.gameState?.gameId);
+    assert.notEqual(now.gameState.gameId, initial.gameState.gameId);
+    console.log('PASS next hand dealt');
+    await join(c);
+    assert.equal((await state()).playerCount, 3);
+    console.log('PASS funded third seat');
+  } finally {
+    for (const u of seated) u.socket?.close();
+    for (const u of seated) await api(path + '/leave', u.token, {});
+    const wallets = await Promise.all(people.map(u => api('wallet/balance', u.token)));
+    assert.equal(wallets.reduce((total, w) => total + w.balance, 0), 30000);
+    assert(wallets.every(w => w.pending === 0));
+    console.log('PASS all 30000 chips accounted for, no holds');
+  }
+}
+
+const run = process.argv[3] === 'redeploy' ? checkRedeploy(process.argv[4]) : main();
+run.catch(e => {
   console.error(e.message);
   process.exitCode = 1;
 });

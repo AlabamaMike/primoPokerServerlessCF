@@ -13,6 +13,7 @@ on:
       - main
     paths:
       - 'apps/poker-desktop/**'
+      - '.github/workflows/build-desktop-windows.yml'
   workflow_dispatch:
     inputs:
       release_version:
@@ -108,18 +109,22 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Version: $VERSION"
 
-      - name: Find installer files
+      - name: Prepare unique installer for this draft
         id: find_files
+        shell: bash
         run: |
-          NSIS_FILE=$(find ./installers -name "*.exe" -type f | head -1)
-          echo "nsis_file=$NSIS_FILE" >> $GITHUB_OUTPUT
-          echo "Found NSIS installer: $NSIS_FILE"
-
-          if [ -f "$NSIS_FILE" ]; then
-            NSIS_NAME="Primo-Poker_${{ steps.version.outputs.version }}_x64-setup.exe"
-            echo "nsis_name=$NSIS_NAME" >> $GITHUB_OUTPUT
-            echo "Will upload as: $NSIS_NAME"
+          set -euo pipefail
+          mapfile -d '' installers < <(find ./installers -type f -iname '*-setup.exe' -print0)
+          if (( ${#installers[@]} != 1 )); then
+            echo "::error::Expected exactly one NSIS installer, found ${#installers[@]}"
+            exit 1
           fi
+          # GitHub normalizes whitespace in asset names. Preserve earlier builds,
+          # including reruns of the same commit, without replacing their assets.
+          name="Primo-Poker_${{ steps.version.outputs.version }}_${GITHUB_SHA:0:12}_${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}_x64-setup.exe"
+          mv -- "${installers[0]}" "./installers/$name"
+          echo "nsis_file=./installers/$name" >> "$GITHUB_OUTPUT"
+          echo "nsis_name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
@@ -132,15 +137,10 @@ jobs:
             This is the first public release of the Primo Poker desktop client for Windows.
 
             ### Installation
-            1. Download `Primo-Poker_${{ steps.version.outputs.version }}_x64-setup.exe` below
+            1. Download `${{ steps.find_files.outputs.nsis_name }}` below
             2. Run the installer
             3. Windows SmartScreen may warn about unsigned application - click "More info" → "Run anyway"
             4. Launch "Primo Poker" from Start Menu
-
-            ### Test Credentials
-            For immediate testing:
-            - Username: `e2e_test_1754187899779`
-            - Password: `TestPass123!_1754187899779`
 
             ### Known Issues
             - **Player Limit**: Games with 6+ players may experience button rotation issues. Please limit games to 2-5 players.
@@ -162,4 +162,4 @@ jobs:
           prerelease: false
           files: |
             ${{ steps.find_files.outputs.nsis_file }}
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true

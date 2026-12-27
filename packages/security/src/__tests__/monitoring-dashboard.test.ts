@@ -249,6 +249,9 @@ describe('Security Monitoring Dashboard', () => {
       expect(mockServer.send).toHaveBeenCalledWith(
         expect.stringContaining('"type":"metrics"')
       );
+      const onClose = mockServer.addEventListener.mock.calls.find(([type]) => type === 'close')?.[1];
+      expect(onClose).toBeInstanceOf(Function);
+      onClose();
     });
   });
 });

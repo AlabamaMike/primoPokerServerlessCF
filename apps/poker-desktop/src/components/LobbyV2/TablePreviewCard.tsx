@@ -22,6 +22,7 @@ const TablePreviewCard: React.FC<TablePreviewCardProps> = ({ table }) => {
     waitlist?: number;
   }>({});
 
+  const [previousStats, setPreviousStats] = useState(prevValuesRef.current);
   const [animatingStats, setAnimatingStats] = useState<Set<string>>(new Set());
   
   useEffect(() => {
@@ -44,6 +45,7 @@ const TablePreviewCard: React.FC<TablePreviewCardProps> = ({ table }) => {
       newAnimatingStats.add('waitlist');
     }
     
+    setPreviousStats(prevValues);
     setAnimatingStats(newAnimatingStats);
     
     // Clear animations after delay
@@ -63,7 +65,7 @@ const TablePreviewCard: React.FC<TablePreviewCardProps> = ({ table }) => {
   }, [table?.players, table?.avgPot, table?.handsPerHour, table?.waitlist]);
 
   const getTrend = (current: number, fieldName: string): 'up' | 'down' | 'stable' => {
-    const prev = prevValuesRef.current[fieldName as keyof typeof prevValuesRef.current];
+    const prev = previousStats[fieldName as keyof typeof previousStats];
     if (prev === undefined || prev === current) return 'stable';
     return current > prev ? 'up' : 'down';
   };

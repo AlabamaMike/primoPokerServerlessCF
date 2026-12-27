@@ -120,7 +120,7 @@ export const TransactionStatus: React.FC<TransactionStatusProps> = ({
       role="status"
       aria-label={`Transaction status: ${config.label}`}
       className={clsx(
-        'transaction-status',
+        'transaction-status transition-all',
         `transaction-status--${variant}`,
         `transaction-status--${size}`,
         variantClasses[variant],

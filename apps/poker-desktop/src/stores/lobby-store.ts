@@ -91,7 +91,7 @@ const getStakeLevel = (bigBlind: number): StakeLevel => {
 const filteredTablesSelector = createFilteredTablesSelector();
 
 // Helper function to get combined state from all stores
-const getCombinedState = (): LobbyState => {
+const getCombinedState = () => {
   const tableState = useTableStore.getState();
   const filterState = useFilterStore.getState();
   const uiState = useUIStore.getState();
@@ -122,14 +122,6 @@ const getCombinedState = (): LobbyState => {
     lastUpdateTimestamp: tableState.lastUpdateTimestamp,
     updateCount: tableState.updateCount,
     
-    // Actions will be delegated to respective stores
-    setFilters: () => {},
-    selectTable: () => {},
-    toggleFavorite: () => {},
-    fetchTables: async () => {},
-    fetchStats: async () => {},
-    joinTable: async () => false,
-    joinWaitlist: async () => null
   };
 };
 

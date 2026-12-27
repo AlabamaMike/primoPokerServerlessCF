@@ -23,30 +23,30 @@
         <div class='clearfix'>
             
             <div class='fl pad1y space-right2'>
-                <span class="strong">78.12% </span>
+                <span class="strong">70% </span>
                 <span class="quiet">Statements</span>
-                <span class='fraction'>25/32</span>
+                <span class='fraction'>7/10</span>
             </div>
         
             
             <div class='fl pad1y space-right2'>
-                <span class="strong">83.33% </span>
+                <span class="strong">100% </span>
                 <span class="quiet">Branches</span>
-                <span class='fraction'>5/6</span>
+                <span class='fraction'>0/0</span>
             </div>
         
             
             <div class='fl pad1y space-right2'>
-                <span class="strong">66.66% </span>
+                <span class="strong">60% </span>
                 <span class="quiet">Functions</span>
-                <span class='fraction'>4/6</span>
+                <span class='fraction'>3/5</span>
             </div>
         
             
             <div class='fl pad1y space-right2'>
-                <span class="strong">78.12% </span>
+                <span class="strong">70% </span>
                 <span class="quiet">Lines</span>
-                <span class='fraction'>25/32</span>
+                <span class='fraction'>7/10</span>
             </div>
         
             
@@ -94,38 +94,46 @@
 <a name='L29'></a><a href='#L29'>29</a>
 <a name='L30'></a><a href='#L30'>30</a>
 <a name='L31'></a><a href='#L31'>31</a>
-<a name='L32'></a><a href='#L32'>32</a></td><td class="line-coverage quiet"><span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">250497x</span>
-<span class="cline-any cline-yes">990x</span>
-<span class="cline-any cline-yes">990x</span>
-<span class="cline-any cline-yes">990x</span>
+<a name='L32'></a><a href='#L32'>32</a></td><td class="line-coverage quiet"><span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">6x</span>
+<span class="cline-any cline-yes">34077x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">37x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-yes">2x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<<<<<<< HEAD
+<span class="cline-any cline-yes">250529x</span>
+=======
+<<<<<<< HEAD
+<span class="cline-any cline-yes">250421x</span>
+=======
+<span class="cline-any cline-yes">250529x</span>
+>>>>>>> origin/main
+>>>>>>> origin/main
+<span class="cline-any cline-yes">1028x</span>
+<span class="cline-any cline-yes">1028x</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-no">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span>
 <span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-yes">990x</span>
-<span class="cline-any cline-yes">250497x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-no">&nbsp;</span>
-<span class="cline-any cline-yes">1x</span></td><td class="text"><pre class="prettyprint lang-js">import { LoggingEventEmitter, LoggingEventListener, LoggingEvent } from './types';
+<span class="cline-any cline-neutral">&nbsp;</span>
+<span class="cline-any cline-neutral">&nbsp;</span></td><td class="text"><pre class="prettyprint lang-js">import { LoggingEventEmitter, LoggingEventListener, LoggingEvent } from './types';
 &nbsp;
 export class SimpleEventEmitter implements LoggingEventEmitter {
   private listeners: Set&lt;LoggingEventListener&gt; = new Set();
@@ -142,20 +150,20 @@ export class SimpleEventEmitter implements LoggingEventEmitter {
     for (const listener of this.listeners) {
       try {
         listener(event);
-      } <span class="branch-0 cbranch-no" title="branch not covered" >catch (error) {</span>
-<span class="cstat-no" title="statement not covered" >        // Prevent listener errors from affecting other listeners</span>
+      } catch (error) {
+        // Prevent listener errors from affecting other listeners
 <span class="cstat-no" title="statement not covered" >        console.error('Error in logging event listener:', error);</span>
-<span class="cstat-no" title="statement not covered" >      }</span>
+      }
     }
   }
 &nbsp;
-<span class="fstat-no" title="function not covered" >  clear(): void {</span>
+<span class="fstat-no" title="function not covered" >  clear(</span>): void {
 <span class="cstat-no" title="statement not covered" >    this.listeners.clear();</span>
-<span class="cstat-no" title="statement not covered" >  }</span>
+  }
 &nbsp;
-<span class="fstat-no" title="function not covered" >  listenerCount(): number {</span>
+<span class="fstat-no" title="function not covered" >  listenerCount(</span>): number {
 <span class="cstat-no" title="statement not covered" >    return this.listeners.size;</span>
-<span class="cstat-no" title="statement not covered" >  }</span>
+  }
 }</pre></td></tr></table></pre>
 
                 <div class='push'></div><!-- for sticky footer -->
@@ -163,7 +171,15 @@ export class SimpleEventEmitter implements LoggingEventEmitter {
             <div class='footer quiet pad2 space-top1 center small'>
                 Code coverage generated by
                 <a href="https://istanbul.js.org/" target="_blank" rel="noopener noreferrer">istanbul</a>
-                at 2026-12-27T17:32:24.737Z
+<<<<<<< HEAD
+                at 2025-08-07T22:13:34.890Z
+=======
+<<<<<<< HEAD
+                at 2025-08-07T22:15:26.881Z
+=======
+                at 2025-08-07T22:13:34.890Z
+>>>>>>> origin/main
+>>>>>>> origin/main
             </div>
         <script src="../prettify.js"></script>
         <script>

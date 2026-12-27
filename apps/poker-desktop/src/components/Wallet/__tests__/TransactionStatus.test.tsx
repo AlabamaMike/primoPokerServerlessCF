@@ -9,7 +9,7 @@ describe('TransactionStatus', () => {
     
     const statusElement = screen.getByText('Completed');
     expect(statusElement).toBeInTheDocument();
-    expect(statusElement).toHaveClass('text-green-600');
+    expect(statusElement.parentElement).toHaveClass('text-green-600');
     expect(screen.getByTestId('status-icon-completed')).toBeInTheDocument();
   });
 
@@ -18,7 +18,7 @@ describe('TransactionStatus', () => {
     
     const statusElement = screen.getByText('Pending');
     expect(statusElement).toBeInTheDocument();
-    expect(statusElement).toHaveClass('text-yellow-600');
+    expect(statusElement.parentElement).toHaveClass('text-yellow-600');
     expect(screen.getByTestId('status-icon-pending')).toBeInTheDocument();
   });
 
@@ -27,7 +27,7 @@ describe('TransactionStatus', () => {
     
     const statusElement = screen.getByText('Failed');
     expect(statusElement).toBeInTheDocument();
-    expect(statusElement).toHaveClass('text-red-600');
+    expect(statusElement.parentElement).toHaveClass('text-red-600');
     expect(screen.getByTestId('status-icon-failed')).toBeInTheDocument();
   });
 
@@ -36,7 +36,7 @@ describe('TransactionStatus', () => {
     
     const statusElement = screen.getByText('Processing');
     expect(statusElement).toBeInTheDocument();
-    expect(statusElement).toHaveClass('text-blue-600');
+    expect(statusElement.parentElement).toHaveClass('text-blue-600');
     expect(screen.getByTestId('status-spinner')).toBeInTheDocument();
   });
 
@@ -104,7 +104,7 @@ describe('TransactionStatus', () => {
     
     const statusElement = screen.getByText('Canceled');
     expect(statusElement).toBeInTheDocument();
-    expect(statusElement).toHaveClass('text-gray-600');
+    expect(statusElement.parentElement).toHaveClass('text-gray-600');
   });
 
   it('should show retry option for failed status', () => {

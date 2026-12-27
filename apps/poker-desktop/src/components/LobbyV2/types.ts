@@ -25,6 +25,7 @@ export type GameType = 'nlhe' | 'plo' | 'plo5' | 'shortdeck' | 'mixed';
 export type TableFeature = 'featured' | 'speed' | 'lucky8' | 'beginner' | 'deepstack' | 'rakeback' | 'jackpot';
 
 export interface Filters {
+  speed?: Table['speed'] | 'all';
   gameTypes: GameType[];
   stakes: StakeLevel[];
   tableSizes: number[];

@@ -127,17 +127,15 @@ describe('WalletErrorBoundary', () => {
     // Error is shown
     expect(screen.getByText('Wallet Error')).toBeInTheDocument();
     
-    // Click try again
-    const tryAgainButton = screen.getByLabelText('Retry the failed operation');
-    fireEvent.click(tryAgainButton);
-    
-    // Rerender with no error
     rerender(
       <WalletErrorBoundary>
         <ErrorComponent shouldThrow={false} />
       </WalletErrorBoundary>
     );
-    
+
+    // Click try again
+    const tryAgainButton = screen.getByLabelText('Retry the failed operation');
+    fireEvent.click(tryAgainButton);
     // Should show normal content
     expect(screen.getByText('No error')).toBeInTheDocument();
   });

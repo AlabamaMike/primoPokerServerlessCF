@@ -2,10 +2,14 @@ import { renderHook, act, waitFor } from '@testing-library/react'
 import { useApi, useApiMutation, useApiQuery, useOptimisticMutation } from '../hooks'
 import { BaseError, ErrorCode, ConnectionError, isRetryableError } from '@primo-poker/shared'
 
+class TestError extends BaseError {
+  protected getDefaultUserMessage() { return 'Request failed' }
+}
+
 // Mock API functions
 const mockSuccessApi = jest.fn().mockResolvedValue({ data: 'success' })
 const mockErrorApi = jest.fn().mockRejectedValue(
-  new BaseError({ 
+  new TestError({
     code: ErrorCode.INTERNAL_ERROR, 
     message: 'API Error',
     httpStatus: 500,
@@ -86,7 +90,7 @@ describe('useApi', () => {
   })
 
   it('should not retry on non-retryable errors', async () => {
-    const nonRetryableError = new BaseError({
+    const nonRetryableError = new TestError({
       code: ErrorCode.AUTH_UNAUTHORIZED,
       message: 'Unauthorized',
       httpStatus: 401,
@@ -171,8 +175,9 @@ describe('useApi', () => {
 
     const { result, unmount } = renderHook(() => useApi(mockSlowApi))
 
+    let pending!: Promise<unknown>
     act(() => {
-      result.current.execute()
+      pending = result.current.execute()
     })
 
     expect(result.current.isLoading).toBe(true)
@@ -180,9 +185,7 @@ describe('useApi', () => {
     unmount()
 
     // Request should be cancelled and state should not update
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 1100))
-    })
+    await expect(pending).rejects.toThrow('Request aborted')
   })
 })
 
@@ -230,7 +233,7 @@ describe('useApiQuery', () => {
     )
 
     await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 100))
+      await jest.advanceTimersByTimeAsync(100)
     })
 
     expect(mockSuccessApi).not.toHaveBeenCalled()
@@ -326,17 +329,15 @@ describe('useOptimisticMutation', () => {
       await mockSuccessApi()
     })
 
+    let rejection!: Promise<void>
     act(() => {
-      try {
-        result.current.mutate()
-      } catch (error) {
-        // Expected error
-      }
+      rejection = expect(result.current.mutate()).rejects.toThrow('API Error')
     })
 
     // Should show optimistic data immediately
     expect(result.current.data).toEqual({ id: 'temp', value: 'optimistic' })
 
+    await act(async () => { await rejection })
     // Wait for error and rollback
     await waitFor(() => {
       expect(result.current.error).toBeTruthy()

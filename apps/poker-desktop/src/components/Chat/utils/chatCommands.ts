@@ -17,6 +17,7 @@ const VALID_COMMANDS = [
 export type ValidCommand = typeof VALID_COMMANDS[number];
 
 export function parseCommand(message: string): ChatCommand | null {
+  message = message.trim();
   if (!message.startsWith('/')) {
     return null;
   }

@@ -18,8 +18,10 @@ Object.defineProperty(window, 'matchMedia', {
 });
 
 // Mock IntersectionObserver
-global.IntersectionObserver = jest.fn().mockImplementation(() => ({
-  observe: jest.fn(),
+global.IntersectionObserver = jest.fn().mockImplementation(callback => ({
+  observe: jest.fn((target: Element) => {
+    queueMicrotask(() => callback([{ target, isIntersecting: true }]));
+  }),
   unobserve: jest.fn(),
   disconnect: jest.fn(),
 }));
@@ -61,6 +63,7 @@ const localStorageMock = (() => {
 })();
 
 Object.defineProperty(window, 'localStorage', {
+  writable: true,
   value: localStorageMock,
 });
 

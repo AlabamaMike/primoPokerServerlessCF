@@ -17,10 +17,11 @@ export function useContainerSize() {
     const container = containerRef.current;
     if (!container) return;
 
-    const updateDimensions = () => {
+    const updateDimensions = (entries?: ResizeObserverEntry[]) => {
+      const bounds = entries?.[0]?.contentRect;
       setDimensions({
-        width: container.clientWidth,
-        height: container.clientHeight
+        width: bounds?.width ?? container.clientWidth,
+        height: bounds?.height ?? container.clientHeight
       });
     };
 
@@ -32,7 +33,7 @@ export function useContainerSize() {
     resizeObserver.observe(container);
 
     return () => resizeObserver.disconnect();
-  }, []);
+  }, [containerRef.current]);
 
   return { containerRef, ...dimensions };
 }

@@ -5,6 +5,7 @@ module.exports = {
   testMatch:['**/*.test.ts','**/*.test.tsx','**/*.spec.ts','**/*.spec.tsx'],
   transform:{'^.+\\.tsx?$':['ts-jest',{tsconfig:{jsx:'react-jsx',isolatedModules:true,esModuleInterop:true}}]},
   moduleNameMapper:{
+    '^.+\\.css$':'<rootDir>/src/test/style-stub.cjs',
     '^react$': require.resolve('react'),
     '^react/jsx-runtime$': require.resolve('react/jsx-runtime'),
     '^react-dom$': require.resolve('react-dom'),

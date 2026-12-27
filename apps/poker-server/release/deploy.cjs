@@ -5,14 +5,20 @@ const { setTimeout: delay } = require('node:timers/promises');
 const upload = require('./upload.cjs');
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
 const token = process.env.CLOUDFLARE_API_TOKEN;
+const d1Token = process.env.CLOUDFLARE_D1_API_TOKEN;
 const base = '/accounts/' + account;
 const name = stage => 'primo-poker-server' + (stage ? '-staging' : '');
 const url = stage => 'https://' + name(stage) + '.alabamamike.workers.dev/api/';
 async function request({ method, path, body }) {
+  const credential = path.startsWith(base + '/d1/database/') ? d1Token : token;
+  if (!credential) throw Error('Missing database credential');
   const response = await fetch('https://api.cloudflare.com/client/v4' + path, {
     method,
     body,
-    headers: { Authorization: 'Bearer ' + token, ...(typeof body==='string'?{'Content-Type':'application/json'}:{}) },
+    headers: {
+      Authorization: 'Bearer ' + credential,
+      ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}),
+    },
   });
   if (!response.ok) throw Error('Cloudflare ' + method + ' failed with HTTP ' + response.status);
   return response.json();
@@ -20,8 +26,7 @@ async function request({ method, path, body }) {
 async function current(stage) {
   const path = base + '/workers/scripts/' + name(stage) + '/deployments';
   const versions = (await request({ method: 'GET', path })).result.deployments[0].versions;
-  if (versions.length !== 1 || versions[0].percentage !== 100)
-    throw Error('Unexpected traffic split');
+  if (versions.length !== 1 || versions[0].percentage !== 100) throw Error('Unexpected traffic split');
   return versions[0].version_id;
 }
 async function ready(stage, sha) {
@@ -47,9 +52,7 @@ async function ready(stage, sha) {
         ['wallet/balance', 401],
         ['admin/me', 401],
       ]) {
-        if (
-          (await fetch(url(stage) + path, { signal: AbortSignal.timeout(10000) })).status !== status
-        )
+        if ((await fetch(url(stage) + path, { signal: AbortSignal.timeout(10000) })).status !== status)
           throw Error();
       }
       if (++passes === 3) return;
@@ -67,11 +70,33 @@ async function release() {
   const prod = await current(false);
   const stage = await current(true);
   const operationsDB = require('./operations-db.cjs');
-  const query = await operationsDB(request,base,true,stage);
-  console.log(await upload(request, base, true, js, sha, stage));
-  await ready(true, sha);
+  // A rerun after an operator release can verify both deployed bundles
+  // without admin grants, database writes or a new production upload.
+  const matches = async staging => {
+    const path = base + '/workers/scripts/' + name(staging) + '/content/v2';
+    const response = await fetch('https://api.cloudflare.com/client/v4' + path, {
+      headers: { Authorization: 'Bearer ' + token },
+    });
+    return require('./deployed-bundle.cjs')(response, sha);
+  };
+  const alreadyLive = (await matches(false)) && (await matches(true));
+  if (!alreadyLive && !d1Token)
+    throw Error(
+      'New releases require CLOUDFLARE_D1_API_TOKEN for isolated staff tests and D1 migrations. No changes made.'
+    );
+  if (!alreadyLive) {
+    const query = await operationsDB(request, base, true, stage);
+    console.log(await upload(request, base, true, js, sha, stage));
+    await ready(true, sha);
+    const version = await current(true);
+    await require('./admin-cases.cjs')(url(true), query);
+    if (version !== (await current(true))) throw Error('Staging changed during staff tests');
+  } else {
+    console.log('Verified identical SHA256 on staging and production. No D1 or Worker writes.');
+    await ready(true, sha);
+  }
   const tested = await current(true);
-  await require('./admin-cases.cjs')(url(true),query);
+  if (!(await matches(true))) throw Error('Unexpected staging artifact');
   execFileSync(process.execPath, ['staging.cjs', 'stage'], {
     cwd: __dirname,
     stdio: 'inherit',
@@ -81,8 +106,11 @@ async function release() {
   if (tested !== (await current(true))) throw Error('Staging changed during tests');
   await ready(true, sha);
   if (tested !== (await current(true))) throw Error('Staging changed after verification');
-  await operationsDB(request,base,false,prod);
-  console.log(await upload(request, base, false, js, sha, prod));
+  if (!alreadyLive) {
+    await operationsDB(request, base, false, prod);
+    console.log(await upload(request, base, false, js, sha, prod));
+  } else if (prod !== (await current(false))) throw Error('Production changed during verification');
+  if (!(await matches(false))) throw Error('Unexpected production artifact');
   await ready(false, sha);
 }
 release().catch(error => {

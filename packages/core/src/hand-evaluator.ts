@@ -127,13 +127,11 @@ export class Hand {
 
   private checkFullHouse(cards: Card[]): HandEvaluation | null {
     const rankGroups = this.groupByRank(cards);
-    const threeOfAKindRank = Object.keys(rankGroups).find(
-      rank => rankGroups[rank as Rank]?.length === 3
-    ) as Rank | undefined;
-    
-    const pairRank = Object.keys(rankGroups).find(
-      rank => rank !== threeOfAKindRank && rankGroups[rank as Rank]?.length >= 2
-    ) as Rank | undefined;
+    const ranks = (Object.keys(rankGroups) as Rank[]).sort(
+      (a, b) => CardUtils.getRankValue(b) - CardUtils.getRankValue(a)
+    );
+    const threeOfAKindRank = ranks.find(rank => rankGroups[rank]!.length === 3);
+    const pairRank = ranks.find(rank => rank !== threeOfAKindRank && rankGroups[rank]!.length >= 2);
 
     if (threeOfAKindRank && pairRank) {
       const tripCards = rankGroups[threeOfAKindRank]!.slice(0, 3);
@@ -317,7 +315,7 @@ export class Hand {
     }
 
     // Check for A-2-3-4-5 straight (wheel)
-    const wheelRanks = [Rank.ACE, Rank.FIVE, Rank.FOUR, Rank.THREE, Rank.TWO];
+    const wheelRanks = [Rank.FIVE, Rank.FOUR, Rank.THREE, Rank.TWO, Rank.ACE];
     const hasWheelRanks = wheelRanks.every(rank => 
       uniqueRanks.includes(rank)
     );

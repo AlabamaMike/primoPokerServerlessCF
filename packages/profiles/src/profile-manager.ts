@@ -5,11 +5,11 @@ export interface PlayerProfile {
   playerId: string;
   displayName: string;
   bio: string;
-  avatarUrl?: string;
-  countryCode?: string;
+  avatarUrl?: string | undefined;
+  countryCode?: string | undefined;
   isPublic: boolean;
-  statistics?: ProfileStatistics;
-  achievements?: Achievement[];
+  statistics?: ProfileStatistics | undefined;
+  achievements?: Achievement[] | undefined;
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date;
@@ -50,11 +50,11 @@ export const AchievementSchema = z.object({
 
 export const CreateProfileDataSchema = z.object({
   playerId: z.string().uuid(),
-  displayName: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/, {
-    message: 'Display name can only contain letters, numbers, underscores, and hyphens'
+  displayName: z.string().trim().min(3).max(20).regex(/^[a-zA-Z0-9_ -]+$/, {
+    message: 'Display name can only contain letters, numbers, spaces, underscores, and hyphens'
   }),
   bio: z.string().max(500).optional(),
-  avatarUrl: z.string().url().optional(),
+  avatarUrl: z.string().url().regex(/^https?:\/\//i).optional(),
   countryCode: z.string().length(2).regex(/^[A-Z]{2}$/, {
     message: 'Country code must be a valid ISO 3166-1 alpha-2 code'
   }).optional(),
@@ -62,11 +62,11 @@ export const CreateProfileDataSchema = z.object({
 });
 
 export const UpdateProfileDataSchema = z.object({
-  displayName: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/, {
-    message: 'Display name can only contain letters, numbers, underscores, and hyphens'
+  displayName: z.string().trim().min(3).max(20).regex(/^[a-zA-Z0-9_ -]+$/, {
+    message: 'Display name can only contain letters, numbers, spaces, underscores, and hyphens'
   }).optional(),
   bio: z.string().max(500).optional(),
-  avatarUrl: z.string().url().optional(),
+  avatarUrl: z.string().url().regex(/^https?:\/\//i).optional(),
   countryCode: z.string().length(2).regex(/^[A-Z]{2}$/, {
     message: 'Country code must be a valid ISO 3166-1 alpha-2 code'
   }).optional(),
@@ -77,16 +77,16 @@ export interface CreateProfileData {
   playerId: string;
   displayName: string;
   bio?: string;
-  avatarUrl?: string;
-  countryCode?: string;
+  avatarUrl?: string | undefined;
+  countryCode?: string | undefined;
   isPublic: boolean;
 }
 
 export interface UpdateProfileData {
   displayName?: string;
   bio?: string;
-  avatarUrl?: string;
-  countryCode?: string;
+  avatarUrl?: string | undefined;
+  countryCode?: string | undefined;
   isPublic?: boolean;
 }
 
@@ -94,11 +94,11 @@ export interface PublicPlayerProfile {
   playerId: string;
   displayName: string;
   bio?: string;
-  avatarUrl?: string;
-  countryCode?: string;
+  avatarUrl?: string | undefined;
+  countryCode?: string | undefined;
   isPublic: boolean;
-  statistics?: ProfileStatistics;
-  achievements?: Achievement[];
+  statistics?: ProfileStatistics | undefined;
+  achievements?: Achievement[] | undefined;
 }
 
 /**
@@ -119,7 +119,7 @@ export class ProfileManager {
   async createProfile(data: CreateProfileData): Promise<PlayerProfile> {
     // Validate input data
     const validatedData = CreateProfileDataSchema.parse(data);
-    if (this.profiles.has(validatedData.playerId)) {
+    if (this.profiles.has(validatedData.playerId) && !this.profiles.get(validatedData.playerId)?.deletedAt) {
       throw new ProfileAlreadyExistsError(`Profile already exists for player ${validatedData.playerId}`);
     }
 

@@ -76,7 +76,7 @@ export class LobbyBroadcastManager {
     }
     
     // Update last state
-    this.lastState = new Map(newState)
+    this.lastState = structuredClone(newState)
     
     // Add to pending changes
     this.pendingChanges.push(...changes)
@@ -169,8 +169,10 @@ export class LobbyBroadcastManager {
     table: TableListing,
     broadcastFn: (message: WebSocketMessage) => Promise<void>
   ): Promise<void> {
+    if (type === 'table_removed') this.lastState.delete(table.tableId)
+    else this.lastState.set(table.tableId, structuredClone(table))
     this.sequenceNumber++
-    
+
     const message = createWebSocketMessage(
       type,
       {

@@ -44,14 +44,14 @@ describe('IdempotencyService', () => {
         key: 'existing-key',
         userId: 'user-123',
         action: 'deposit',
-        requestHash: 'hash123',
+        requestHash: require('node:crypto').createHash('sha256').update(JSON.stringify({amount:100})).digest('hex'),
         response: { success: true, balance: 1000 },
         status: 'completed',
         createdAt: new Date(),
         expiresAt: new Date(Date.now() + 3600000)
       };
 
-      mockKV.get.mockResolvedValue(JSON.stringify(existingRecord));
+      mockKV.get.mockResolvedValue(existingRecord);
 
       const result = await service.checkIdempotency(
         'existing-key',
@@ -76,7 +76,7 @@ describe('IdempotencyService', () => {
         expiresAt: new Date(Date.now() - 3600000) // 1 hour ago
       };
 
-      mockKV.get.mockResolvedValue(JSON.stringify(expiredRecord));
+      mockKV.get.mockResolvedValue(expiredRecord);
 
       const result = await service.checkIdempotency(
         'expired-key',
@@ -101,7 +101,7 @@ describe('IdempotencyService', () => {
         expiresAt: new Date(Date.now() + 3600000)
       };
 
-      mockKV.get.mockResolvedValue(JSON.stringify(existingRecord));
+      mockKV.get.mockResolvedValue(existingRecord);
 
       // Different request body
       const result = await service.checkIdempotency(
@@ -170,7 +170,7 @@ describe('IdempotencyService', () => {
         expiresAt: new Date(Date.now() + 3600000)
       };
 
-      mockKV.get.mockResolvedValue(JSON.stringify(existingRecord));
+      mockKV.get.mockResolvedValue(existingRecord);
 
       await service.storeCompletedResponse(
         'update-key',
@@ -245,8 +245,8 @@ describe('IdempotencyService', () => {
 
       mockKV.list.mockResolvedValue({ keys });
       mockKV.get
-        .mockResolvedValueOnce(JSON.stringify(records[0]))
-        .mockResolvedValueOnce(JSON.stringify(records[1]));
+        .mockResolvedValueOnce(records[0])
+        .mockResolvedValueOnce(records[1]);
 
       const result = await service.getUserIdempotencyKeys('user-123');
 
@@ -263,7 +263,7 @@ describe('IdempotencyService', () => {
 
       mockKV.list.mockResolvedValue({ keys });
       mockKV.get
-        .mockResolvedValueOnce(JSON.stringify({
+        .mockResolvedValueOnce({
           key: 'active',
           userId: 'user-123',
           action: 'deposit',
@@ -272,8 +272,8 @@ describe('IdempotencyService', () => {
           status: 'completed',
           createdAt: new Date(),
           expiresAt: new Date(Date.now() + 3600000) // Future
-        }))
-        .mockResolvedValueOnce(JSON.stringify({
+        })
+        .mockResolvedValueOnce({
           key: 'expired',
           userId: 'user-123',
           action: 'withdraw',
@@ -282,7 +282,7 @@ describe('IdempotencyService', () => {
           status: 'completed',
           createdAt: new Date(Date.now() - 7200000),
           expiresAt: new Date(Date.now() - 3600000) // Past
-        }));
+        });
 
       const result = await service.getUserIdempotencyKeys('user-123');
 

@@ -1,4 +1,3 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
 import { 
   ResponseValidator, 
@@ -166,14 +165,12 @@ describe('Response Validation', () => {
           transactions: [
             {
               id: 'tx-123',
-              user_id: 'user-123',
+              playerId: 'user-123',
               type: 'deposit',
               amount: 100,
-              currency: 'USD',
-              status: 'completed',
-              reference_id: 'ref-123',
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString()
+              balance: 10100,
+              description: 'Deposit',
+              timestamp: Date.now()
             }
           ],
           next_cursor: 'cursor-123'
@@ -277,7 +274,7 @@ describe('Response Validation', () => {
     });
 
     it('should wrap handler with validation', async () => {
-      const mockHandler = vi.fn(async () => {
+      const mockHandler = jest.fn(async () => {
         return new Response(JSON.stringify({
           success: true,
           data: {

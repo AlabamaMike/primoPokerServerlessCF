@@ -18,14 +18,14 @@ describe('useToggle', () => {
     const { result } = renderHook(() => useToggle(false));
     
     act(() => {
-      const [, , toggle] = result.current;
+      const [, { toggle }] = result.current;
       toggle();
     });
     
     expect(result.current[0]).toBe(true);
     
     act(() => {
-      const [, , toggle] = result.current;
+      const [, { toggle }] = result.current;
       toggle();
     });
     
@@ -36,7 +36,7 @@ describe('useToggle', () => {
     const { result } = renderHook(() => useToggle(false));
     
     act(() => {
-      const [, setTrue] = result.current;
+      const [, { setTrue }] = result.current;
       setTrue();
     });
     
@@ -47,7 +47,7 @@ describe('useToggle', () => {
     const { result } = renderHook(() => useToggle(true));
     
     act(() => {
-      const [, , , setFalse] = result.current;
+      const [, { setFalse }] = result.current;
       setFalse();
     });
     
@@ -57,11 +57,11 @@ describe('useToggle', () => {
   it('should memoize callback functions', () => {
     const { result, rerender } = renderHook(() => useToggle());
     
-    const [, setTrue1, toggle1, setFalse1] = result.current;
+    const [, { setTrue: setTrue1, toggle: toggle1, setFalse: setFalse1 }] = result.current;
     
     rerender();
     
-    const [, setTrue2, toggle2, setFalse2] = result.current;
+    const [, { setTrue: setTrue2, toggle: toggle2, setFalse: setFalse2 }] = result.current;
     
     expect(setTrue1).toBe(setTrue2);
     expect(toggle1).toBe(toggle2);
@@ -72,7 +72,7 @@ describe('useToggle', () => {
     const { result } = renderHook(() => useToggle(false));
     
     act(() => {
-      const [, , toggle] = result.current;
+      const [, { toggle }] = result.current;
       toggle();
       toggle();
       toggle();

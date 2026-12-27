@@ -131,7 +131,7 @@ export class AvatarHandler {
     return result.objects.map((obj: any) => ({
       key: obj.key,
       size: obj.size,
-      lastModified: obj.uploaded ? new Date(obj.uploaded) : undefined,
+      ...(obj.uploaded && { lastModified: new Date(obj.uploaded) }),
     }));
   }
 

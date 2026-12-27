@@ -13,19 +13,19 @@ export interface CacheEntry {
   ttl: number;
   createdAt: number;
   lastAccessed: number;
-  namespace?: string;
+  namespace?: string | undefined;
 }
 
 export interface CacheOptions {
   ttl?: number; // Time to live in milliseconds
-  namespace?: string; // Optional namespace for grouping
+  namespace?: string | undefined; // Optional namespace for grouping
 }
 
 export interface CacheBatchOperation {
   key: string;
   value?: any;
   ttl?: number;
-  namespace?: string;
+  namespace?: string | undefined;
 }
 
 export interface CacheStats {
@@ -66,21 +66,21 @@ export class CacheDO {
     try {
       switch (url.pathname) {
         case '/get':
-          return this.handleGet(request);
+          return await this.handleGet(request);
         case '/set':
-          return this.handleSet(request);
+          return await this.handleSet(request);
         case '/delete':
-          return this.handleDelete(request);
+          return await this.handleDelete(request);
         case '/has':
-          return this.handleHas(request);
+          return await this.handleHas(request);
         case '/clear':
-          return this.handleClear(request);
+          return await this.handleClear(request);
         case '/batch':
-          return this.handleBatch(request);
+          return await this.handleBatch(request);
         case '/warm':
-          return this.handleWarm(request);
+          return await this.handleWarm(request);
         case '/stats':
-          return this.handleStats();
+          return await this.handleStats();
         default:
           return new Response('Not Found', { status: 404 });
       }
@@ -96,7 +96,7 @@ export class CacheDO {
   }
 
   private async handleGet(request: Request): Promise<Response> {
-    const { key, namespace } = await request.json();
+    const { key, namespace } = await request.json<CacheBatchOperation>();
     const fullKey = this.getFullKey(key, namespace);
     
     const entry = this.cache.get(fullKey);
@@ -133,7 +133,7 @@ export class CacheDO {
   }
 
   private async handleSet(request: Request): Promise<Response> {
-    const { key, value, ttl, namespace } = await request.json();
+    const { key, value, ttl, namespace } = await request.json<CacheBatchOperation>();
     const fullKey = this.getFullKey(key, namespace);
     
     // Check if we need to evict entries
@@ -167,7 +167,7 @@ export class CacheDO {
   }
 
   private async handleDelete(request: Request): Promise<Response> {
-    const { key, namespace } = await request.json();
+    const { key, namespace } = await request.json<CacheBatchOperation>();
     const fullKey = this.getFullKey(key, namespace);
     
     const deleted = this.cache.delete(fullKey);
@@ -183,7 +183,7 @@ export class CacheDO {
   }
 
   private async handleHas(request: Request): Promise<Response> {
-    const { key, namespace } = await request.json();
+    const { key, namespace } = await request.json<CacheBatchOperation>();
     const fullKey = this.getFullKey(key, namespace);
     
     const entry = this.cache.get(fullKey);
@@ -195,7 +195,7 @@ export class CacheDO {
   }
 
   private async handleClear(request: Request): Promise<Response> {
-    const { namespace } = await request.json();
+    const { namespace } = await request.json<CacheOptions>();
     
     if (namespace) {
       // Clear only entries in the namespace
@@ -220,7 +220,7 @@ export class CacheDO {
   }
 
   private async handleBatch(request: Request): Promise<Response> {
-    const { operations } = await request.json();
+    const { operations } = await request.json<{ operations: CacheBatchOperation[] }>();
     const results: any[] = [];
 
     for (const op of operations) {
@@ -272,7 +272,7 @@ export class CacheDO {
   }
 
   private async handleWarm(request: Request): Promise<Response> {
-    const { type, data } = await request.json();
+    const { type, data } = await request.json<{type: string; data: Array<{id: string}>}>();
     
     switch (type) {
       case 'lobby':

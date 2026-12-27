@@ -1,0 +1,33 @@
+# Primo Poker Worker release
+
+This directory builds the server from TypeScript sources using package versions pinned independently of the desktop client. Use Node.js 24 and run the following from this directory.
+
+```sh
+npm ci --workspaces=false
+npm run build
+python3 ../tests/test_d1_migrations.py
+npm test
+npm run test:staging
+```
+
+The build writes `dist/backend.mjs`. The staging command creates eleven synthetic players with random credentials on the staging Worker. It exercises password login, access and refresh tokens, public and hidden tables, live seat counts, friend invitations and removal, profile visibility and deletion, wallet operations with play chips, two WebSockets, a showdown, a fold on the next hand, and logout. It uses no production accounts. The synthetic player rows remain in staging.
+
+## Staging redeploy check
+
+Run `npm run test:staging -- redeploy <target-version>` against the previous staging build. Use the first 12 hexadecimal characters of the new bundle SHA-256. Upload the tested bundle to staging as soon as the command prints `READY`. The probe creates three synthetic accounts and checks that a funded hand survives, the next hand starts, another player can sit and all chips are accounted for after leaving. Run `npm run test:staging` separately for the full acceptance suite.
+
+## Release gate
+
+Use Node 24 and Python 3. The local suite runs engine and storage tests, then starts an isolated Miniflare instance with the D1 migration sequence. It exercises the same clients as staging against the bundled Worker. No production traffic is sent by either test command.
+
+The release job uploads the tested ES module and its SHA-256 digest. On main, the deployment job checks the digest, verifies that main has not moved and runs `node deploy.cjs`. Provide `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` through the production environment's secrets. The API token needs access to read and update both Workers. Only the deployment step needs these secrets. The same immutable bytes must pass the staging health and integration checks before production is updated. Concurrent version changes or unexpected bindings stop deployment. A repeated upload of an already live digest leaves the Worker unchanged.
+
+## Deployment compatibility
+
+D1 is at `0010_game_players_fk.sql` and both Workers use Durable Object migration v7. This change requires no new namespace or D1 migration. The deployment helper uses the Cloudflare Workers API to preserve each target's bindings and secret values. Review this helper when adding a binding or migration.
+
+Cloudflare received the same ES module for both environments with separate bindings. Production retains its original D1 database, sessions KV, existing Durable Objects, queue, analytics, encryption key, and two R2 bindings. Migration v7 adds the SQLite-backed `LobbyDirectory` under `LOBBY_COORDINATOR`. It uses no new D1 tables. See the [frontend guide](frontend.md) for endpoints, privacy defaults and limitations. JWT and wallet signing keys are Cloudflare secrets. Never restore the old public signing key.
+
+Check live bindings before a future deployment. The historical Wrangler configuration is not a complete inventory. In particular, the account reported R2 disabled, the avatar bucket is unbound, and the two inherited R2 bindings have not been verified. The deployment did not change scheduled triggers. Do not reapply Durable Object migrations to existing namespaces. A rollback must preserve the new namespaces and secret bindings.
+
+The cash tests verify play chips only. They cover heads-up play and a nine-seat table, unequal all-ins, partial calls, side pots, automatic settlement and reconnect expiry. See [frontend integration](frontend.md#cash-game-integration). Older builds do not understand the new seat holds or pending settlement journal. Drain funded seats before any downgrade to an older build.

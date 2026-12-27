@@ -79,7 +79,7 @@ export class OpenAPIGenerator {
     const operation: OpenAPIV3.OperationObject = {
       operationId: config.operationId,
       summary: config.summary,
-      description: config.description,
+      ...(config.description !== undefined && { description: config.description }),
       tags: config.tags || [],
       security: config.security === false ? [] : [{ bearerAuth: [] }],
       parameters: [],
@@ -91,7 +91,7 @@ export class OpenAPIGenerator {
       operation.parameters = config.parameters.map(param => ({
         name: param.name,
         in: param.in,
-        description: param.description,
+        ...(param.description !== undefined && { description: param.description }),
         required: param.required !== false,
         schema: this.zodToOpenAPI(param.schema)
       }));
@@ -100,7 +100,7 @@ export class OpenAPIGenerator {
     // Add request body
     if (config.requestBody) {
       operation.requestBody = {
-        description: config.requestBody.description,
+        ...(config.requestBody.description !== undefined && { description: config.requestBody.description }),
         required: config.requestBody.required !== false,
         content: {
           'application/json': {
@@ -179,7 +179,7 @@ export class OpenAPIGenerator {
       return {
         type: 'object',
         properties,
-        required: required.length > 0 ? required : undefined
+        ...(required.length && { required })
       };
     }
 

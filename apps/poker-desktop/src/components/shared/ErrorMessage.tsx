@@ -1,12 +1,14 @@
 import React from 'react';
 
 export interface ErrorMessageProps {
+  title?: string;
   error: Error | string | null;
   onRetry?: () => void;
   className?: string;
 }
 
 export const ErrorMessage: React.FC<ErrorMessageProps> = ({ 
+  title,
   error, 
   onRetry,
   className = '' 
@@ -32,7 +34,8 @@ export const ErrorMessage: React.FC<ErrorMessageProps> = ({
             d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" 
           />
         </svg>
-        <p className="text-sm">{errorMessage}</p>
+        {title && <h2>{title}</h2>}
+        <p className="text-sm">{errorMessage || 'An unexpected error occurred'}</p>
       </div>
       {onRetry && (
         <button

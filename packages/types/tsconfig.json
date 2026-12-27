@@ -2,11 +2,27 @@
   "extends": "../../tsconfig.json",
   "compilerOptions": {
     "rootDir": "./src",
-    "outDir": "./src",
+    "outDir": "./dist",
     "composite": true,
     "declarationMap": true,
-    "declaration": true
+    "declaration": true,
+    "tsBuildInfoFile": "./dist/.tsbuildinfo",
+    "types": [
+      "@cloudflare/workers-types",
+      "node",
+      "jest"
+    ],
+    "lib": [
+      "ES2022"
+    ]
   },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.spec.ts"]
+  "include": [
+    "src/**/*"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "**/*.test.ts",
+    "**/*.spec.ts"
+  ]
 }

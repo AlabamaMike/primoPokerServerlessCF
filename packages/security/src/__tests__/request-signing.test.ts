@@ -69,7 +69,7 @@ describe('Request Signing', () => {
         const request = new Request('https://api.example.com/test', {
           headers: {
             'X-Signature': 'invalid-signature',
-            'X-Timestamp': Date.now().toString()
+            'X-Timestamp': Math.floor(Date.now() / 1000).toString()
           }
         });
 
@@ -119,7 +119,7 @@ describe('Request Signing', () => {
           headers: {
             'X-API-Key': apiKey,
             'X-Signature': 'signature',
-            'X-Timestamp': Date.now().toString()
+            'X-Timestamp': Math.floor(Date.now() / 1000).toString()
           }
         });
 

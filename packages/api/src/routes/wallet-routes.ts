@@ -1,3 +1,4 @@
+import { sendWallet } from '@primo-poker/persistence';
 /**
  * Enhanced Wallet Routes
  * 
@@ -10,8 +11,6 @@ import type { DurableObjectStub } from '@cloudflare/workers-types';
 import { 
   ApiResponse, 
   PlayerWallet,
-  BuyInRequest,
-  BuyInResponse,
   WorkerEnvironment,
   RandomUtils
 } from '@primo-poker/shared';
@@ -28,10 +27,8 @@ import {
   DepositRequestSchema,
   WithdrawRequestSchema,
   TransferRequestSchema,
-  BuyInRequestSchema,
-  CashOutRequestSchema,
   TransactionQuerySchema,
-  validateRequestBody,
+  AuditLogQuerySchema,
   validateQueryParams
 } from '../validation/wallet-schemas';
 import { 
@@ -53,7 +50,7 @@ interface AuthenticatedRequest extends IRequest {
 }
 
 export class WalletRoutes {
-  private router: ReturnType<typeof Router>;
+  private readonly router = Router({ base: '/api/wallet' });
   private cacheService?: WalletCacheService;
   private auditLogger?: AuditLogger;
   private idempotencyService?: IdempotencyService;
@@ -63,7 +60,6 @@ export class WalletRoutes {
   private readonly MAX_BATCH_SIZE = 100;
 
   constructor() {
-    this.router = Router();
     this.setupRoutes();
   }
 
@@ -111,16 +107,10 @@ export class WalletRoutes {
   /**
    * Initialize cache and audit services if KV is available
    */
-  private initializeServices(env: WorkerEnvironment): void {
+  private initializeServices(env: WorkerEnvironment & {KV?:KVNamespace}): void {
     if (env.KV) {
-      if (!this.cacheService) {
-        this.cacheService = new WalletCacheService(env.KV, {
-          ttlSeconds: 300,
-          staleWhileRevalidateSeconds: 60,
-          negativeCacheTtlSeconds: 30
-        });
-      }
-      
+      // A table can settle through its alarm without a client API request.
+      // Always read spendable funds from the wallet object.
       if (!this.auditLogger) {
         this.auditLogger = new AuditLogger(env.KV);
       }
@@ -146,7 +136,7 @@ export class WalletRoutes {
       this.initializeServices(request.env!);
       const startTime = Date.now();
       
-      let wallet: PlayerWallet;
+
       
       // Try cache first
       if (this.cacheService) {
@@ -171,15 +161,12 @@ export class WalletRoutes {
         `http://wallet/wallet?playerId=${encodeURIComponent(request.user.userId)}`,
         { method: 'GET' }
       );
-      const response = await walletDO.fetch(doRequest);
+      const response = await sendWallet(walletDO, doRequest, request.env!);
 
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || 'Failed to fetch wallet');
-      }
+      if (!response.ok) return response;
 
       const doResponse = await response.json() as any;
-      wallet = doResponse.data?.wallet || doResponse;
+      const wallet: PlayerWallet = doResponse.data?.wallet || doResponse;
 
       // Cache for future requests
       if (this.cacheService) {
@@ -213,7 +200,7 @@ export class WalletRoutes {
 
       this.initializeServices(request.env!);
       
-      let wallet: PlayerWallet;
+
       
       if (this.cacheService) {
         const cached = await this.cacheService.getCachedWallet(request.user.userId);
@@ -231,15 +218,12 @@ export class WalletRoutes {
         `http://wallet/wallet?playerId=${encodeURIComponent(request.user.userId)}`,
         { method: 'GET' }
       );
-      const response = await walletDO.fetch(doRequest);
+      const response = await sendWallet(walletDO, doRequest, request.env!);
 
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || 'Failed to fetch wallet');
-      }
+      if (!response.ok) return response;
 
       const doResponse = await response.json() as any;
-      wallet = doResponse.data?.wallet || doResponse;
+      const wallet: PlayerWallet = doResponse.data?.wallet || doResponse;
 
       if (this.cacheService) {
         await this.cacheService.setCachedWallet(wallet);
@@ -256,158 +240,28 @@ export class WalletRoutes {
     }
   }
 
-  /**
-   * Handle deposit with optimistic updates and idempotency
-   */
+  async spendable(env: WorkerEnvironment, playerId: string): Promise<number> {
+    const response = await sendWallet(this.getWalletDO(env),
+      new Request('https://wallet/wallet/spendable?playerId=' + encodeURIComponent(playerId)), env);
+    if (!response.ok) throw new Error('Wallet unavailable');
+    return (await response.json<{balance: number}>()).balance;
+  }
+
   private async handleDeposit(request: AuthenticatedRequest): Promise<Response> {
-    try {
-      if (!request.user?.userId) {
-        return this.errorResponse('User not authenticated', 401);
-      }
-
-      const body = await safeJsonParse(request);
-      const validation = createSanitizedValidator(DepositRequestSchema)(body);
-      
-      if (!validation.success) {
-        return this.errorResponse(validation.error, 400);
-      }
-
-      this.initializeServices(request.env!);
-
-      // Check idempotency if key provided
-      if (validation.data.idempotencyKey && this.idempotencyService) {
-        const idempotencyCheck = await this.idempotencyService.checkIdempotency(
-          validation.data.idempotencyKey,
-          request.user.userId,
-          'deposit',
-          validation.data
-        );
-
-        if (idempotencyCheck.exists && idempotencyCheck.record) {
-          logger.info('Idempotent request detected for deposit', {
-            userId: request.user.userId,
-            key: validation.data.idempotencyKey,
-            status: idempotencyCheck.record.status
-          });
-
-          // Return cached response
-          if (idempotencyCheck.record.status === 'completed') {
-            return this.successResponse(idempotencyCheck.record.response, request.rateLimitInfo);
-          } else if (idempotencyCheck.record.status === 'failed') {
-            return this.errorResponse(
-              idempotencyCheck.record.response?.error || 'Deposit failed',
-              400
-            );
-          }
-          // If pending, allow retry (could be a previous timeout)
-        }
-
-        // Store pending request
-        await this.idempotencyService.storePendingRequest(
-          validation.data.idempotencyKey,
-          request.user.userId,
-          'deposit',
-          validation.data
-        );
-      }
-
-      // Record audit log
-      await this.recordAuditLog(request, 'deposit', validation.data.amount, 'pending');
-
-      // Make deposit via DO
-      const walletDO = this.getWalletDO(request.env!);
-      const doRequest = new Request(
-        'http://wallet/wallet/deposit',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            playerId: request.user.userId,
-            amount: validation.data.amount,
-            method: validation.data.method,
-            idempotencyKey: validation.data.idempotencyKey
-          })
-        }
-      );
-
-      const response = await walletDO.fetch(doRequest);
-      const doResponse = await response.json() as any;
-
-      if (!response.ok || !doResponse.success) {
-        throw new Error(doResponse.error || 'Deposit failed');
-      }
-
-      const result = {
-        success: true,
-        newBalance: doResponse.data?.newBalance || doResponse.newBalance,
-        transactionId: doResponse.data?.transactionId || doResponse.transactionId || RandomUtils.generateUUID()
-      };
-
-      // Update cache after successful deposit
-      if (this.cacheService) {
-        const walletRequest = new Request(
-          `http://wallet/wallet?playerId=${encodeURIComponent(request.user.userId)}`,
-          { method: 'GET' }
-        );
-        const walletResponse = await walletDO.fetch(walletRequest);
-        if (walletResponse.ok) {
-          const walletData = await walletResponse.json() as any;
-          const wallet = walletData.data?.wallet || walletData;
-          await this.cacheService.setCachedWallet(wallet);
-          await this.broadcastWalletUpdate(request.user.userId, wallet);
-        }
-      }
-
-      if (!result.success) {
-        await this.recordAuditLog(request, 'deposit', validation.data.amount, 'failed');
-        
-        // Store failed response for idempotency
-        if (validation.data.idempotencyKey && this.idempotencyService) {
-          await this.idempotencyService.storeCompletedResponse(
-            validation.data.idempotencyKey,
-            request.user.userId,
-            { error: result.error || 'Deposit failed' },
-            'failed'
-          );
-        }
-        
-        return this.errorResponse(result.error || 'Deposit failed', 400);
-      }
-
-      await this.recordAuditLog(request, 'deposit', validation.data.amount, 'success');
-
-      const responseData = {
-        success: true,
-        newBalance: result.newBalance,
-        transactionId: result.transactionId
-      };
-
-      // Store successful response for idempotency
-      if (validation.data.idempotencyKey && this.idempotencyService) {
-        await this.idempotencyService.storeCompletedResponse(
-          validation.data.idempotencyKey,
-          request.user.userId,
-          responseData,
-          'completed'
-        );
-      }
-
-      return this.successResponse(responseData, request.rateLimitInfo);
-    } catch (error) {
-      logger.error('Deposit error', error as Error);
-      
-      // Store error response for idempotency
-      if (validation.data?.idempotencyKey && this.idempotencyService) {
-        await this.idempotencyService.storeCompletedResponse(
-          validation.data.idempotencyKey,
-          request.user!.userId,
-          { error: 'Failed to process deposit' },
-          'failed'
-        );
-      }
-      
-      return this.errorResponse('Failed to process deposit', 500);
+    if (!request.user?.userId) return this.errorResponse('User not authenticated', 401);
+    const body = await safeJsonParse(request).catch(() => null);
+    const parsed = DepositRequestSchema.safeParse(body);
+    if (!parsed.success) return this.errorResponse('Invalid deposit', 400);
+    const header = request.headers.get('Idempotency-Key') ?? request.headers.get('X-Idempotency-Key');
+    if (header !== null && (!header || header.length > 128 ||
+        (parsed.data.idempotencyKey && header !== parsed.data.idempotencyKey))) {
+      return this.errorResponse('Invalid idempotency key', 400);
     }
+    return sendWallet(this.getWalletDO(request.env!), new Request('https://wallet/wallet/deposit', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...parsed.data, playerId: request.user.userId,
+        idempotencyKey: header ?? parsed.data.idempotencyKey })
+    }), request.env!);
   }
 
   /**
@@ -419,6 +273,7 @@ export class WalletRoutes {
         return this.errorResponse('User not authenticated', 401);
       }
 
+      const playerId = request.user.userId;
       const body = await safeJsonParse(request);
       const validation = createSanitizedValidator(WithdrawRequestSchema)(body);
       
@@ -433,7 +288,7 @@ export class WalletRoutes {
 
       return await this.executeWithIdempotency(
         validation.data.idempotencyKey,
-        request.user.userId,
+        playerId,
         'withdraw',
         validation.data,
         request.rateLimitInfo,
@@ -445,7 +300,7 @@ export class WalletRoutes {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                playerId: request.user.userId,
+                playerId: playerId,
                 amount: validation.data.amount,
                 method: validation.data.method,
                 idempotencyKey: validation.data.idempotencyKey
@@ -453,7 +308,7 @@ export class WalletRoutes {
             }
           );
 
-          const response = await walletDO.fetch(doRequest);
+          const response = await sendWallet(walletDO, doRequest, request.env!);
           const result = await response.json() as any;
 
           if (!response.ok || !result.success) {
@@ -463,19 +318,19 @@ export class WalletRoutes {
 
           // Invalidate cache after withdrawal
           if (this.cacheService) {
-            await this.cacheService.invalidateWallet(request.user.userId);
+            await this.cacheService.invalidateWallet(playerId);
           }
 
           // Get updated wallet and broadcast
           const walletRequest = new Request(
-            `http://wallet/wallet?playerId=${encodeURIComponent(request.user.userId)}`,
+            `http://wallet/wallet?playerId=${encodeURIComponent(playerId)}`,
             { method: 'GET' }
           );
           const walletResponse = await walletDO.fetch(walletRequest);
           if (walletResponse.ok) {
             const walletData = await walletResponse.json() as any;
             const wallet = walletData.data?.wallet || walletData;
-            await this.broadcastWalletUpdate(request.user.userId, wallet);
+            await this.broadcastWalletUpdate(playerId, wallet);
           }
 
           await this.recordAuditLog(request, 'withdraw', validation.data.amount, 'success');
@@ -505,6 +360,7 @@ export class WalletRoutes {
         return this.errorResponse('User not authenticated', 401);
       }
 
+      const playerId = request.user.userId;
       const body = await safeJsonParse(request);
       const validation = createSanitizedValidator(TransferRequestSchema)(body);
       
@@ -514,11 +370,14 @@ export class WalletRoutes {
 
       this.initializeServices(request.env!);
 
+      const recipient = await request.env!.DB.prepare('SELECT id FROM players WHERE id=?')
+        .bind(validation.data.toPlayerId).first();
+      if (!recipient) return this.errorResponse('Player not found', 404);
       await this.recordAuditLog(request, 'transfer', validation.data.amount, 'pending');
 
       return await this.executeWithIdempotency(
         validation.data.idempotencyKey,
-        request.user.userId,
+        playerId,
         'transfer',
         validation.data,
         request.rateLimitInfo,
@@ -530,15 +389,16 @@ export class WalletRoutes {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                playerId: request.user.userId,
-                toTableId: validation.data.to_table_id,
+                fromPlayerId: playerId,
+                toPlayerId: validation.data.toPlayerId,
+                description: 'Player chip transfer',
                 amount: validation.data.amount,
                 idempotencyKey: validation.data.idempotencyKey
               })
             }
           );
 
-          const response = await walletDO.fetch(doRequest);
+          const response = await sendWallet(walletDO, doRequest, request.env!);
           const result = await response.json() as any;
 
           if (!response.ok || !result.success) {
@@ -548,7 +408,7 @@ export class WalletRoutes {
 
           // Invalidate cache for sender
           if (this.cacheService) {
-            await this.cacheService.invalidateWallet(request.user.userId);
+            await this.cacheService.invalidateWallet(playerId);
           }
 
           await this.recordAuditLog(request, 'transfer', validation.data.amount, 'success');
@@ -557,9 +417,9 @@ export class WalletRoutes {
             success: true,
             data: {
               success: true,
-              newBalance: result.data?.newBalance || result.newBalance,
+              newBalance: result.data.fromBalance,
               transferredAmount: result.data?.transferredAmount || validation.data.amount,
-              transactionId: result.data?.transactionId || result.transactionId
+              transactionId: result.data.transferId
             }
           };
         }
@@ -570,165 +430,34 @@ export class WalletRoutes {
     }
   }
 
-  /**
-   * Handle buy-in with caching and idempotency
-   */
-  private async handleBuyIn(request: AuthenticatedRequest): Promise<Response> {
-    try {
-      if (!request.user?.userId) {
-        return this.errorResponse('User not authenticated', 401);
-      }
-
-      const body = await safeJsonParse(request);
-      const validation = createSanitizedValidator(BuyInRequestSchema)(body);
-      
-      if (!validation.success) {
-        return this.errorResponse(validation.error, 400);
-      }
-
-      this.initializeServices(request.env!);
-      
-      const buyInRequest: BuyInRequest = {
-        tableId: validation.data.tableId,
-        amount: validation.data.amount,
-        playerId: request.user.userId
-      };
-      
-      await this.recordAuditLog(request, 'buyin', buyInRequest.amount, 'pending');
-      
-      return await this.executeWithIdempotency(
-        validation.data.idempotencyKey,
-        request.user.userId,
-        'buyin',
-        validation.data,
-        request.rateLimitInfo,
-        async () => {
-          const walletDO = this.getWalletDO(request.env!);
-          const doRequest = new Request(
-            'http://wallet/wallet/buy-in',
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                ...buyInRequest,
-                idempotencyKey: validation.data.idempotencyKey
-              })
-            }
-          );
-
-          const response = await walletDO.fetch(doRequest);
-          const result = await response.json() as any;
-
-          if (!response.ok || !result.success) {
-            await this.recordAuditLog(request, 'buyin', buyInRequest.amount, 'failed');
-            return { success: false, error: result.error || 'Buy-in failed' };
-          }
-
-          // Invalidate cache after buy-in
-          if (this.cacheService) {
-            await this.cacheService.invalidateWallet(request.user.userId);
-          }
-
-          await this.recordAuditLog(request, 'buyin', buyInRequest.amount, 'success');
-
-          return { success: true, data: result.data || result };
-        }
-      );
-    } catch (error) {
-      logger.error('Buy-in error', error as Error);
-      return this.errorResponse('Failed to process buy-in', 500);
+  // Legacy wallet routes are aliases for seating and leaving. Only the
+  // authenticated table may supply a cash-out value to the wallet.
+  private async tableOperation(request: AuthenticatedRequest, join: boolean): Promise<Response> {
+    const user = request.user;
+    if (!user || !request.env?.GAME_TABLES) return this.errorResponse('Authentication required', 401);
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+    if (!body || typeof body.tableId !== 'string' || !/^[a-f0-9-]{36}$/i.test(body.tableId)) {
+      return this.errorResponse('Invalid table ID', 400);
     }
+    const ns = request.env.GAME_TABLES;
+    const response = await ns.get(ns.idFromName(body.tableId)).fetch('http://internal/' + (join ? 'join' : 'leave'), {
+      method: 'POST',
+      headers: { 'X-Player-ID': user.userId, 'X-Username': user.username },
+      body: JSON.stringify(join ? { buyIn: body.amount, password: body.password } : {})
+    });
+    const result = await response.json<{ error?: string }>();
+    if (!join && [404, 409].includes(response.status)) {
+      const released = await sendWallet(this.getWalletDO(request.env), new Request('https://wallet/wallet/legacy-release', {
+        method: 'POST', body: JSON.stringify({ playerId: user.userId, tableId: body.tableId })
+      }), request.env);
+      if (released.ok) return released;
+    }
+    if (!response.ok) return this.errorResponse(result.error || 'Table operation failed', response.status);
+    return this.successResponse(result, request.rateLimitInfo);
   }
 
-  /**
-   * Handle cash-out with idempotency
-   */
-  private async handleCashOut(request: AuthenticatedRequest): Promise<Response> {
-    try {
-      if (!request.user?.userId) {
-        return this.errorResponse('User not authenticated', 401);
-      }
-
-      const body = await safeJsonParse(request);
-      const validation = createSanitizedValidator(CashOutRequestSchema)(body);
-      
-      if (!validation.success) {
-        return this.errorResponse(validation.error, 400);
-      }
-
-      this.initializeServices(request.env!);
-
-      await this.recordAuditLog(request, 'cashout', validation.data.chipAmount, 'pending');
-
-      return await this.executeWithIdempotency(
-        validation.data.idempotencyKey,
-        request.user.userId,
-        'cashout',
-        validation.data,
-        request.rateLimitInfo,
-        async () => {
-          const walletDO = this.getWalletDO(request.env!);
-          const doRequest = new Request(
-            'http://wallet/wallet/cash-out',
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                playerId: request.user.userId,
-                tableId: validation.data.tableId,
-                chipAmount: validation.data.chipAmount,
-                idempotencyKey: validation.data.idempotencyKey
-              })
-            }
-          );
-
-          const response = await walletDO.fetch(doRequest);
-          const result = await response.json() as any;
-
-          if (!response.ok || !result.success) {
-            await this.recordAuditLog(request, 'cashout', validation.data.chipAmount, 'failed');
-            throw new Error(result.error || 'Cash-out failed');
-          }
-
-          // Get updated wallet for cache and broadcast
-          const walletRequest = new Request(
-            `http://wallet/wallet?playerId=${encodeURIComponent(request.user.userId)}`,
-            { method: 'GET' }
-          );
-          const walletResponse = await walletDO.fetch(walletRequest);
-
-          if (walletResponse.ok) {
-            const walletData = await walletResponse.json() as any;
-            const wallet = walletData.data?.wallet || walletData;
-
-            // Update cache
-            if (this.cacheService) {
-              await this.cacheService.setCachedWallet(wallet);
-            }
-
-            // Broadcast update
-            await this.broadcastWalletUpdate(request.user.userId, wallet);
-
-            await this.recordAuditLog(request, 'cashout', validation.data.chipAmount, 'success');
-
-            return {
-              success: true,
-              data: {
-                success: true,
-                newBalance: wallet.balance,
-                cashedOut: validation.data.chipAmount
-              }
-            };
-          } else {
-            throw new Error('Failed to get updated wallet after cash-out');
-          }
-        }
-      );
-    } catch (error) {
-      logger.error('Cash-out error', error as Error);
-      return this.errorResponse('Failed to process cash-out', 500);
-    }
-  }
+  private handleBuyIn(request: AuthenticatedRequest) { return this.tableOperation(request, true); }
+  private handleCashOut(request: AuthenticatedRequest) { return this.tableOperation(request, false); }
 
   /**
    * Get transaction history with caching
@@ -772,7 +501,7 @@ export class WalletRoutes {
         `http://wallet/wallet/transactions?playerId=${encodeURIComponent(request.user.userId)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
         { method: 'GET' }
       );
-      const response = await walletDO.fetch(doRequest);
+      const response = await sendWallet(walletDO, doRequest, request.env!);
 
       if (!response.ok) {
         const error = await response.text();
@@ -820,7 +549,7 @@ export class WalletRoutes {
         }
         
         // Sanitize each player ID
-        playerIds = rawBody.playerIds.map(id => sanitizePlayerId(id));
+        playerIds = rawBody.playerIds.map((id:string) => sanitizePlayerId(id));
       } catch (error) {
         return this.errorResponse(error instanceof Error ? error.message : 'Invalid player ID format', 400);
       }
@@ -857,7 +586,7 @@ export class WalletRoutes {
             `http://wallet/wallet?playerId=${encodeURIComponent(playerId)}`,
             { method: 'GET' }
           );
-          const response = await walletDO.fetch(doRequest);
+          const response = await sendWallet(walletDO, doRequest, request.env!);
 
           if (response.ok) {
             const doResponse = await response.json() as any;
@@ -908,7 +637,7 @@ export class WalletRoutes {
     }
 
     const webSocketPair = new WebSocketPair();
-    const [client, server] = Object.values(webSocketPair);
+    const { 0: client, 1: server } = webSocketPair;
 
     server.accept();
 
@@ -920,7 +649,7 @@ export class WalletRoutes {
         if (data.type === 'authenticate' && data.token) {
           // Verify authentication token
           if (request.env?.JWT_SECRET) {
-            const authManager = new AuthenticationManager(request.env.JWT_SECRET);
+            const authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
             const result = await authManager.verifyAccessToken(data.token);
             
             if (!result.valid || !result.payload) {
@@ -1044,7 +773,7 @@ export class WalletRoutes {
         'http://wallet/wallet/stats',
         { method: 'GET' }
       );
-      const response = await walletDO.fetch(doRequest);
+      const response = await sendWallet(walletDO, doRequest, request.env!);
 
       if (!response.ok) {
         const error = await response.text();
@@ -1086,7 +815,7 @@ export class WalletRoutes {
           return this.errorResponse('Invalid player IDs', 400);
         }
         
-        playerIds = rawBody.playerIds.map(id => sanitizePlayerId(id));
+        playerIds = rawBody.playerIds.map((id:string) => sanitizePlayerId(id));
       } catch (error) {
         return this.errorResponse(error instanceof Error ? error.message : 'Invalid player ID format', 400);
       }
@@ -1099,7 +828,7 @@ export class WalletRoutes {
             `http://wallet/wallet?playerId=${encodeURIComponent(playerId)}`,
             { method: 'GET' }
           );
-          const response = await walletDO.fetch(doRequest);
+          const response = await sendWallet(walletDO, doRequest, request.env!);
           if (response.ok) {
             const doResponse = await response.json() as any;
             return doResponse.data?.wallet || doResponse;
@@ -1118,7 +847,7 @@ export class WalletRoutes {
   }
 
   /**
-   * Get audit logs for the authenticated user
+   * Get audit logs for the authenticated user with time restrictions and pagination
    */
   private async handleGetAuditLogs(request: AuthenticatedRequest): Promise<Response> {
     try {
@@ -1133,13 +862,67 @@ export class WalletRoutes {
       }
 
       const url = new URL(request.url);
-      const limit = parseInt(url.searchParams.get('limit') || '100');
+      const validation = validateQueryParams(AuditLogQuerySchema, url.searchParams);
+      
+      if (!validation.success) {
+        return this.errorResponse(validation.error, 400);
+      }
 
-      const logs = await this.auditLogger.queryByUser(request.user.userId, limit);
+      const { limit = 100, page = 1, startDate, endDate, daysBack = 30 } = validation.data;
+
+      // Calculate date range
+      let queryStartDate: Date;
+      let queryEndDate: Date = new Date();
+
+      if (startDate && endDate) {
+        // If both dates provided, validate the range
+        queryStartDate = new Date(startDate);
+        queryEndDate = new Date(endDate);
+        
+        // Enforce maximum 90-day range
+        const rangeInDays = (queryEndDate.getTime() - queryStartDate.getTime()) / (1000 * 60 * 60 * 24);
+        if (rangeInDays > 90) {
+          return this.errorResponse('Date range cannot exceed 90 days', 400);
+        }
+      } else if (startDate) {
+        // If only start date provided, use it with max 90 days forward
+        queryStartDate = new Date(startDate);
+        const maxEndDate = new Date(queryStartDate);
+        maxEndDate.setDate(maxEndDate.getDate() + 90);
+        queryEndDate = new Date() < maxEndDate ? new Date() : maxEndDate;
+      } else {
+        // Default: use daysBack parameter (default 30 days)
+        queryStartDate = new Date();
+        queryStartDate.setDate(queryStartDate.getDate() - daysBack);
+      }
+
+      // Ensure start date is not more than 90 days ago
+      const ninetyDaysAgo = new Date();
+      ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
+      if (queryStartDate < ninetyDaysAgo) {
+        queryStartDate = ninetyDaysAgo;
+      }
+
+      const result = await this.auditLogger.queryByUser(request.user.userId, {
+        limit,
+        page,
+        startDate: queryStartDate,
+        endDate: queryEndDate
+      });
 
       return this.successResponse({
-        logs,
-        count: logs.length
+        logs: result.logs,
+        pagination: {
+          page,
+          limit,
+          totalCount: result.totalCount,
+          totalPages: Math.ceil(result.totalCount / limit),
+          hasMore: result.hasMore
+        },
+        dateRange: {
+          startDate: queryStartDate.toISOString(),
+          endDate: queryEndDate.toISOString()
+        }
       }, request.rateLimitInfo);
     } catch (error) {
       logger.error('Get audit logs error', error as Error);

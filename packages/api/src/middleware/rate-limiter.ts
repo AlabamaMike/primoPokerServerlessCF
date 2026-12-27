@@ -148,7 +148,7 @@ export const socialRateLimiter = new RateLimiter({
   maxRequests: 20,           // 20 requests per minute
   keyGenerator: (request) => {
     // Rate limit by authenticated user ID
-    const userId = (request as any).user?.id || 'anonymous';
+    const userId = (request as any).user?.userId || 'anonymous';
     return `social:${userId}`;
   }
 });

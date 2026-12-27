@@ -40,7 +40,7 @@ const MessageInput: React.FC<MessageInputProps & { disabled?: boolean }> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     
-    if (!isConnected) return;
+    if (!isConnected || disabled) return;
     
     // Check rate limiting
     if (!defaultRateLimiter.canSendMessage()) {
@@ -176,7 +176,7 @@ const MessageInput: React.FC<MessageInputProps & { disabled?: boolean }> = ({
           ref={emojiButtonRef}
           type="button"
           onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-          disabled={!isConnected}
+          disabled={!isConnected || disabled}
           className="
             p-2 text-gray-400 hover:text-white
             disabled:opacity-50 disabled:cursor-not-allowed

@@ -1,26 +1,21 @@
+import { createSuccessResponse as successResponse, createErrorResponse as errorResponse } from '../utils/response-helpers';
 import { IRequest, Router } from 'itty-router';
 import { 
-  ApiResponse,
-  ValidationUtils,
   RandomUtils,
-  WorkerEnvironment,
-  ErrorCode
+  WorkerEnvironment
 } from '@primo-poker/shared';
 import { logger } from '@primo-poker/core';
 import { AuthenticationManager, TokenPayload } from '@primo-poker/security';
 import { 
   CreateProfileDataSchema, 
   UpdateProfileDataSchema,
-  CreateProfileData,
-  UpdateProfileData,
+  PlayerProfile,
   ProfileCacheManager,
-  fetchProfileWithCache,
   createErrorResponse,
   createSuccessResponse,
   extractCorrelationId,
   ProfileErrorCode,
-  withErrorHandling,
-  ProfileNotFoundError
+  withErrorHandling
 } from '@primo-poker/profiles';
 
 // Extended request interface with authentication
@@ -50,210 +45,102 @@ const cacheManager = new ProfileCacheManager({
   }
 });
 
-// Authentication middleware with correlation ID
 async function authenticateRequest(request: AuthenticatedRequest): Promise<Response | void> {
-  const correlationId = extractCorrelationId(request);
-  const authHeader = request.headers.get('Authorization');
-  
-  if (!authHeader?.startsWith('Bearer ')) {
-    return createErrorResponse(
-      ErrorCode.AUTH_UNAUTHORIZED,
-      'Missing or invalid authorization header',
-      correlationId
-    );
+  const auth = request.headers.get('Authorization');
+  if (!auth?.startsWith('Bearer ') || !request.env?.JWT_SECRET) {
+    return errorResponse('Authentication required', 401);
   }
-
-  const token = authHeader.slice(7);
-  
-  if (request.env?.JWT_SECRET) {
-    const authManager = new AuthenticationManager(request.env.JWT_SECRET);
-    const result = await authManager.verifyAccessToken(token);
-    
-    if (!result.valid) {
-      return createErrorResponse(
-        ErrorCode.AUTH_INVALID_TOKEN,
-        result.error || 'Invalid token',
-        correlationId
-      );
-    }
-
-    if (result.payload) {
-      request.user = result.payload;
-    }
-  }
+  const manager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
+  const result = await manager.verifyAccessToken(auth.slice(7));
+  if (!result.valid || !result.payload) return errorResponse('Invalid access token', 401);
+  request.user = result.payload;
 }
 
-// Get current user's profile with caching
-profileRoutes.get('/api/profiles/me', authenticateRequest, withErrorHandling(async (request: AuthenticatedRequest) => {
-  const correlationId = extractCorrelationId(request);
-  logger.setContext({ correlationId, operation: 'getMyProfile' });
+function profileStore(request: AuthenticatedRequest) {
+  const ns = request.env!.PROFILE_DO;
+  return ns.get(ns.idFromName('profiles'));
+}
 
-  if (!request.user || !request.env?.PROFILE_DO) {
-    return createErrorResponse(
-      ProfileErrorCode.SERVICE_UNAVAILABLE,
-      'Not authenticated or service unavailable',
-      correlationId
-    );
+// Never include internal version data, session information, or account fields.
+function fields({ playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt }: PlayerProfile) {
+  return { playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt };
+}
+
+function profileRead(data: Partial<PlayerProfile>) {
+  return successResponse(data);
+}
+
+profileRoutes.get('/api/profiles/me', authenticateRequest, async (request: AuthenticatedRequest) => {
+  const { userId, username } = request.user!;
+  const response = await profileStore(request).fetch('http://internal/profile/' + userId);
+  if (response.status === 404) {
+    return profileRead({ playerId: userId, displayName: username, bio: '', isPublic: false });
   }
-
-  // Use caching for private profiles
-  return fetchProfileWithCache(
-    request,
-    request.user.userId,
-    false, // private profile
-    async () => {
-      const profileDO = request.env!.PROFILE_DO.idFromName('profiles');
-      const profileObj = request.env!.PROFILE_DO.get(profileDO);
-
-      const response = await profileObj.fetch(
-        `http://internal/profile/${request.user!.userId}`,
-        { method: 'GET' }
-      );
-
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || 'Profile not found');
-      }
-
-      return await response.json();
-    },
-    cacheManager
-  );
-}, 'getMyProfile'));
-
-// Create or update current user's profile
-profileRoutes.put('/api/profiles/me', authenticateRequest, async (request: AuthenticatedRequest) => {
-  const correlationId = request.headers.get('X-Correlation-ID') || RandomUtils.generateUUID();
-  logger.setContext({ correlationId, operation: 'updateMyProfile' });
-
-  try {
-    if (!request.user || !request.env?.PROFILE_DO) {
-      return errorResponse('Not authenticated or service unavailable', 401);
-    }
-
-    const body = await request.json();
-    
-    // Check if profile exists
-    const profileDO = request.env.PROFILE_DO.idFromName('profiles');
-    const profileObj = request.env.PROFILE_DO.get(profileDO);
-
-    const checkResponse = await profileObj.fetch(
-      `http://internal/profile/${request.user.userId}`,
-      { method: 'GET' }
-    );
-
-    let response: Response;
-    
-    if (checkResponse.status === 404) {
-      // Create new profile
-      const createData: CreateProfileData = {
-        playerId: request.user.userId,
-        displayName: body.displayName || request.user.username,
-        bio: body.bio || '',
-        avatarUrl: body.avatarUrl,
-        countryCode: body.countryCode,
-        isPublic: body.isPublic ?? true
-      };
-
-      const validationResult = CreateProfileDataSchema.safeParse(createData);
-      if (!validationResult.success) {
-        return errorResponse('Invalid profile data', 400);
-      }
-
-      response = await profileObj.fetch(
-        `http://internal/profile`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(createData)
-        }
-      );
-    } else {
-      // Update existing profile
-      const updateData: UpdateProfileData = {
-        displayName: body.displayName,
-        bio: body.bio,
-        avatarUrl: body.avatarUrl,
-        countryCode: body.countryCode,
-        isPublic: body.isPublic
-      };
-
-      const validationResult = UpdateProfileDataSchema.safeParse(updateData);
-      if (!validationResult.success) {
-        return errorResponse('Invalid profile data', 400);
-      }
-
-      response = await profileObj.fetch(
-        `http://internal/profile/${request.user.userId}`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(updateData)
-        }
-      );
-    }
-
-    if (!response.ok) {
-      const error = await response.text();
-      return errorResponse(error || 'Failed to update profile', response.status);
-    }
-
-    const profile = await response.json();
-    return successResponse(profile);
-  } catch (error: any) {
-    logger.error('Update profile error', error);
-    return createErrorResponse(
-      ProfileErrorCode.PROFILE_UPDATE_FAILED,
-      error.message || 'Failed to update profile',
-      correlationId,
-      error
-    );
-  } finally {
-    logger.clearContext();
-  }
+  if (!response.ok) return errorResponse('Failed to read profile', response.status);
+  return profileRead(fields(await response.json<PlayerProfile>()));
 });
 
-// Get public profile by player ID with caching
-profileRoutes.get('/api/profiles/:playerId', withErrorHandling(async (request: AuthenticatedRequest) => {
-  const correlationId = extractCorrelationId(request);
-  logger.setContext({ correlationId, operation: 'getPublicProfile' });
+profileRoutes.put('/api/profiles/me', authenticateRequest, async (request: AuthenticatedRequest) => {
+  const { userId, username } = request.user!;
+  const parsed = UpdateProfileDataSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success || !Object.keys(parsed.data).length) return Response.json({
+    success: false, error: { code: 'INVALID_PROFILE', message: 'Invalid profile data',
+      fields: parsed.success ? { profile: ['Provide at least one field'] } : parsed.error.flatten().fieldErrors }
+  }, { status: 400 });
+  const store = profileStore(request);
+  const url = 'http://internal/profile/' + userId;
+  const current = await store.fetch(url);
+  const create = current.status === 404;
+  if (!create && !current.ok) return errorResponse('Failed to read profile', current.status);
+  const data = create ? {
+    playerId: userId, displayName: username, isPublic: false, ...parsed.data
+  } : parsed.data;
+  if (create && !CreateProfileDataSchema.safeParse(data).success) return errorResponse('Invalid profile data');
+  const response = await store.fetch(create ? 'http://internal/profile' : url, {
+    method: create ? 'POST' : 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  });
+  if (!response.ok) return errorResponse('Failed to save profile', response.status);
+  return successResponse(fields(await response.json<PlayerProfile>()));
+});
 
-  const playerId = request.params?.playerId;
-  if (!playerId || !request.env?.PROFILE_DO) {
-    return createErrorResponse(
-      ProfileErrorCode.PROFILE_INVALID_DATA,
-      'Invalid request',
-      correlationId
-    );
+profileRoutes.delete('/api/profiles/me', authenticateRequest, async (request: AuthenticatedRequest) => {
+  const response = await profileStore(request).fetch('http://internal/profile/' + request.user!.userId, {
+    method: 'DELETE'
+  });
+  if (!response.ok && response.status !== 404) return errorResponse('Failed to delete profile', response.status);
+  return new Response(null, { status: 204 });
+});
+
+profileRoutes.get('/api/profiles', async (request: AuthenticatedRequest) => {
+  const query = new URL(request.url).searchParams;
+  const search = (query.get('search') ?? query.get('q') ?? '').trim().toLowerCase();
+  const limit = Number(query.get('limit') ?? 50);
+  const offset = Number(query.get('offset') ?? 0);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0) {
+    return errorResponse('Invalid pagination');
   }
+  const response = await profileStore(request).fetch('http://internal/profiles');
+  if (!response.ok) return errorResponse('Failed to read profiles', response.status);
+  const profiles = await response.json<PlayerProfile[]>();
+  return successResponse(profiles.filter(p => p.isPublic === true && !p.deletedAt &&
+      p.displayName.toLowerCase().includes(search))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName) || a.playerId.localeCompare(b.playerId))
+    .slice(offset, offset + limit).map(fields));
+});
 
-  // Use caching for public profiles
-  return fetchProfileWithCache(
-    request,
-    playerId,
-    true, // public profile
-    async () => {
-      const profileDO = request.env!.PROFILE_DO.idFromName('profiles');
-      const profileObj = request.env!.PROFILE_DO.get(profileDO);
+async function publicOnly(request: AuthenticatedRequest): Promise<Response | void> {
+  const id = request.params?.playerId;
+  if (!id || !/^[a-f0-9-]{36}$/i.test(id)) return errorResponse('Profile not found', 404);
+  const response = await profileStore(request).fetch('http://internal/profile/' + id + '?public=true');
+  if (!response.ok) return errorResponse('Profile unavailable', response.status);
+  const profile = await response.json<PlayerProfile>();
+  if (profile.isPublic !== true || profile.deletedAt) return errorResponse('Profile not found', 404);
+  request.publicProfile = fields(profile);
+}
 
-      const response = await profileObj.fetch(
-        `http://internal/profile/${playerId}?public=true`,
-        { method: 'GET' }
-      );
-
-      if (!response.ok) {
-        const error = await response.text();
-        if (response.status === 404) {
-          throw new ProfileNotFoundError(playerId, correlationId);
-        }
-        throw new Error(error || 'Profile not found');
-      }
-
-      return await response.json();
-    },
-    cacheManager
-  );
-}, 'getPublicProfile'));
+profileRoutes.get('/api/profiles/:playerId', publicOnly, (request: IRequest) => profileRead(request.publicProfile));
 
 // Upload avatar with enhanced validation
 profileRoutes.post('/api/profiles/me/avatar', authenticateRequest, withErrorHandling(async (request: AuthenticatedRequest) => {
@@ -268,6 +155,7 @@ profileRoutes.post('/api/profiles/me/avatar', authenticateRequest, withErrorHand
     );
   }
 
+  if (!request.env.AVATAR_BUCKET) return errorResponse('Avatar uploads unavailable', 503);
   const contentType = request.headers.get('Content-Type');
   if (!contentType?.includes('multipart/form-data')) {
     return createErrorResponse(
@@ -278,9 +166,9 @@ profileRoutes.post('/api/profiles/me/avatar', authenticateRequest, withErrorHand
   }
 
   const formData = await request.formData();
-  const file = formData.get('avatar') as File;
+  const file = formData.get('avatar') as File | string | null;
 
-  if (!file) {
+  if (!file || typeof file === 'string') {
     return createErrorResponse(
       ProfileErrorCode.AVATAR_UPLOAD_FAILED,
       'No avatar file provided',
@@ -299,6 +187,7 @@ profileRoutes.post('/api/profiles/me/avatar', authenticateRequest, withErrorHand
     );
   }
 
+  try {
     // Forward to profile DO
     const profileDO = request.env.PROFILE_DO.idFromName('profiles');
     const profileObj = request.env.PROFILE_DO.get(profileDO);
@@ -338,81 +227,8 @@ profileRoutes.post('/api/profiles/me/avatar', authenticateRequest, withErrorHand
   }
 }, 'uploadAvatar'));
 
-// Delete current user's profile
-profileRoutes.delete('/api/profiles/me', authenticateRequest, async (request: AuthenticatedRequest) => {
-  const correlationId = request.headers.get('X-Correlation-ID') || RandomUtils.generateUUID();
-  logger.setContext({ correlationId, operation: 'deleteMyProfile' });
-
-  try {
-    if (!request.user || !request.env?.PROFILE_DO) {
-      return errorResponse('Not authenticated or service unavailable', 401);
-    }
-
-    const profileDO = request.env.PROFILE_DO.idFromName('profiles');
-    const profileObj = request.env.PROFILE_DO.get(profileDO);
-
-    const response = await profileObj.fetch(
-      `http://internal/profile/${request.user.userId}`,
-      { method: 'DELETE' }
-    );
-
-    if (!response.ok && response.status !== 204) {
-      const error = await response.text();
-      return errorResponse(error || 'Failed to delete profile', response.status);
-    }
-
-    return new Response(null, { 
-      status: 204,
-      headers: getCorsHeaders()
-    });
-  } catch (error) {
-    logger.error('Delete profile error', error);
-    return errorResponse('Failed to delete profile', 500);
-  } finally {
-    logger.clearContext();
-  }
-});
-
-// List all public profiles (with pagination)
-profileRoutes.get('/api/profiles', async (request: AuthenticatedRequest) => {
-  const correlationId = request.headers.get('X-Correlation-ID') || RandomUtils.generateUUID();
-  logger.setContext({ correlationId, operation: 'listProfiles' });
-
-  try {
-    if (!request.env?.PROFILE_DO) {
-      return errorResponse('Service unavailable', 503);
-    }
-
-    // TODO: Implement pagination and filtering
-    const profileDO = request.env.PROFILE_DO.idFromName('profiles');
-    const profileObj = request.env.PROFILE_DO.get(profileDO);
-
-    const response = await profileObj.fetch(
-      `http://internal/profiles`,
-      { method: 'GET' }
-    );
-
-    if (!response.ok) {
-      const error = await response.text();
-      return errorResponse(error || 'Failed to fetch profiles', response.status);
-    }
-
-    const profiles = await response.json();
-    
-    // Filter to only public profiles
-    const publicProfiles = profiles.filter((p: any) => p.isPublic);
-    
-    return successResponse(publicProfiles);
-  } catch (error) {
-    logger.error('List profiles error', error);
-    return errorResponse('Failed to fetch profiles', 500);
-  } finally {
-    logger.clearContext();
-  }
-});
-
 // Get player statistics with caching
-profileRoutes.get('/api/profiles/:playerId/statistics', withErrorHandling(async (request: AuthenticatedRequest) => {
+profileRoutes.get('/api/profiles/:playerId/statistics', publicOnly, withErrorHandling(async (request: AuthenticatedRequest) => {
   const correlationId = extractCorrelationId(request);
   logger.setContext({ correlationId, operation: 'getPlayerStatistics' });
 
@@ -447,7 +263,7 @@ profileRoutes.get('/api/profiles/:playerId/statistics', withErrorHandling(async 
 }, 'getPlayerStatistics'));
 
 // Get player session history
-profileRoutes.get('/api/profiles/:playerId/sessions', async (request: AuthenticatedRequest) => {
+profileRoutes.get('/api/profiles/:playerId/sessions', publicOnly, async (request: AuthenticatedRequest) => {
   const correlationId = request.headers.get('X-Correlation-ID') || RandomUtils.generateUUID();
   logger.setContext({ correlationId, operation: 'getSessionHistory' });
 
@@ -484,7 +300,7 @@ profileRoutes.get('/api/profiles/:playerId/sessions', async (request: Authentica
 });
 
 // Get player achievements
-profileRoutes.get('/api/profiles/:playerId/achievements', async (request: AuthenticatedRequest) => {
+profileRoutes.get('/api/profiles/:playerId/achievements', publicOnly, async (request: AuthenticatedRequest) => {
   const correlationId = request.headers.get('X-Correlation-ID') || RandomUtils.generateUUID();
   logger.setContext({ correlationId, operation: 'getPlayerAchievements' });
 

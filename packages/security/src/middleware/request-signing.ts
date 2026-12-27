@@ -1,4 +1,4 @@
-import { Context } from '@cloudflare/workers-types';
+type Context = ExecutionContext;
 
 /**
  * Request Signing Middleware
@@ -137,8 +137,8 @@ export class RequestSigner {
 
     return {
       valid,
-      reason: valid ? undefined : 'Invalid signature',
-      apiKey
+      ...(!valid && { reason: 'Invalid signature' }),
+      ...(apiKey && { apiKey })
     };
   }
 
@@ -398,7 +398,7 @@ export class RequestSigner {
 
     let result = 0;
     for (let i = 0; i < aBuffer.length; i++) {
-      result |= aBuffer[i] ^ bBuffer[i];
+      result |= aBuffer[i]! ^ bBuffer[i]!;
     }
 
     return result === 0;

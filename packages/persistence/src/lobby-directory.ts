@@ -1,0 +1,231 @@
+// Only the game objects publish summaries. The Worker exposes read-only projections.
+export interface TableSummary {
+  id: string
+  name: string
+  gameType: string
+  bettingStructure?: string
+  smallBlind: number
+  bigBlind: number
+  minBuyIn: number
+  maxBuyIn: number
+  maxPlayers: number
+  playerCount: number
+  isActive: boolean
+  createdAt: number
+  lastActivity: number
+  revision: number
+  totals?: { hands: number; chips: number; flopPlayers: number; recent: number[] }
+}
+
+interface Query {
+  filters: {
+    stakes?: string[]
+    seatsAvailable?: string
+    gameType?: string
+    minStakes?: number
+    maxStakes?: number
+    search?: string
+    hasSeats?: boolean
+  }
+  sort?: { field: string; direction: string }
+  cursor?: string
+  limit: number
+}
+
+export type Result = {
+  hand: number
+  time: number
+  blind: number
+  players: { id: string; paid: number; award: number }[]
+}
+
+function metrics(row: TableSummary, now: number) {
+  const t = row.totals
+  return {
+    avgPot: t?.hands ? t.chips / t.hands : 0,
+    handsPerHour: t?.recent.filter(time => now - time < 3600000).length ?? 0,
+    playersPerFlop: t?.hands ? t.flopPlayers / t.hands : 0,
+  }
+}
+
+export class LobbyDirectory {
+  private readonly sql: SqlStorage
+
+  private readonly state: DurableObjectState
+  constructor(state: DurableObjectState) {
+    this.state = state
+    this.sql = state.storage.sql
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS listings (
+      id TEXT PRIMARY KEY, activity INTEGER, revision INTEGER, summary TEXT
+    )`)
+    this.sql.exec(
+      'CREATE TABLE IF NOT EXISTS online (room TEXT, player TEXT, PRIMARY KEY(room, player))'
+    )
+    this.sql.exec('CREATE TABLE IF NOT EXISTS recorded (room TEXT PRIMARY KEY, hand INTEGER)')
+    this.sql.exec(
+      'CREATE TABLE IF NOT EXISTS scores (player TEXT, day INTEGER, hands INTEGER, wins INTEGER, paid INTEGER, net INTEGER, bb REAL, played INTEGER, PRIMARY KEY(player, day))'
+    )
+    this.sql.exec('CREATE INDEX IF NOT EXISTS listings_activity ON listings(activity)')
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname
+    if (path === '/activity' && request.method === 'PUT') {
+      const { room, online, results } = await request.json<{
+        room: string
+        online: string[]
+        results: Result[]
+      }>()
+      this.state.storage.transactionSync(() => {
+        this.sql.exec('DELETE FROM online WHERE room=?', room)
+        for (const id of online)
+          this.sql.exec('INSERT OR IGNORE INTO online VALUES (?,?)', room, id)
+        // A table retries in ascending hand order. Commit its high-water mark
+        // and daily totals together so a lost response cannot double-count.
+        for (const r of results) {
+          const written = this.sql
+            .exec(
+              'INSERT INTO recorded VALUES (?,?) ON CONFLICT(room) DO UPDATE SET hand=excluded.hand WHERE excluded.hand>recorded.hand RETURNING hand',
+              room,
+              r.hand
+            )
+            .toArray()
+          if (!written.length) continue
+          for (const { id, paid, award } of r.players) {
+            this.sql.exec(
+              `INSERT INTO scores VALUES (?,?,1,?,?,?,?,?)
+              ON CONFLICT(player,day) DO UPDATE SET hands=hands+1,wins=wins+excluded.wins,
+              paid=paid+excluded.paid,net=net+excluded.net,bb=bb+excluded.bb,played=max(played,excluded.played)`,
+              id,
+              Math.floor(r.time / 86400000),
+              Number(award > 0),
+              paid,
+              award - paid,
+              (award - paid) / r.blind,
+              r.time
+            )
+          }
+        }
+      })
+      return new Response(null, { status: 204 })
+    }
+    if (path === '/presence')
+      return Response.json(
+        [...this.sql.exec('SELECT DISTINCT player FROM online')].map(r => r.player)
+      )
+    if (path === '/scores') {
+      const { start, end, player } = await request.json<{
+        start: number
+        end: number
+        player: string | null
+      }>()
+      return Response.json(
+        this.sql
+          .exec(
+            `SELECT player as playerId,sum(hands) as handsPlayed,sum(wins) as handsWon,
+        sum(net) as winnings,round(100.0*sum(bb)/sum(hands),2) as winRate,
+        coalesce(round(100.0*sum(net)/nullif(sum(paid),0),2),0) as roi,max(played) as lastActiveAt
+        FROM scores WHERE day BETWEEN ? AND ? AND (? IS NULL OR player=?) GROUP BY player`,
+            start,
+            end,
+            player,
+            player
+          )
+          .toArray()
+      )
+    }
+    if (path !== '/tables') return new Response(null, { status: 404 })
+    const cutoff = Date.now() - 24 * 3600_000
+    if (request.method === 'PUT') {
+      const row = await request.json<TableSummary>()
+      if (row.lastActivity >= cutoff) {
+        this.sql.exec(
+          `INSERT INTO listings VALUES (?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET activity=excluded.activity,
+            revision=excluded.revision, summary=excluded.summary
+          WHERE excluded.revision >= listings.revision`,
+          row.id,
+          row.lastActivity,
+          row.revision,
+          JSON.stringify(row)
+        )
+      }
+      return new Response(null, { status: 204 })
+    }
+    if (request.method !== 'POST') return new Response(null, { status: 405 })
+    const { filters, sort, cursor, limit } = await request.json<Query>()
+    const offset = Number(cursor ?? 0)
+    const seats = filters.seatsAvailable
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 100 ||
+      (seats && !/^\d+(-\d+)?$/.test(seats))
+    ) {
+      return new Response('Invalid pagination or seat range', { status: 400 })
+    }
+    const [min, max] = (seats || '0-10').split('-').map(Number)
+    this.sql.exec('DELETE FROM listings WHERE activity < ?', cutoff)
+    const rows: TableSummary[] = []
+    for (const { summary } of this.sql.exec<{ summary: string }>('SELECT summary FROM listings')) {
+      const row: TableSummary = JSON.parse(summary)
+      const level = row.bigBlind <= 2 ? 'low' : row.bigBlind <= 10 ? 'medium' : 'high'
+      const available = row.maxPlayers - row.playerCount
+      if (row.bigBlind < (filters.minStakes ?? 0) || row.bigBlind > (filters.maxStakes ?? Infinity))
+        continue
+      if (filters.search && !row.name.toLowerCase().includes(filters.search)) continue
+      if (filters.hasSeats !== undefined && filters.hasSeats !== available > 0) continue
+      if (filters.gameType && filters.gameType !== row.gameType) continue
+      if (
+        filters.stakes?.length &&
+        !filters.stakes.includes(level) &&
+        !filters.stakes.includes(row.smallBlind + '/' + row.bigBlind)
+      )
+        continue
+      if (available < min! || available > (max ?? min!)) continue
+      rows.push(row)
+    }
+    const now = Date.now()
+    const rank = (row: TableSummary) =>
+      sort?.field === 'players'
+        ? row.playerCount
+        : sort?.field === 'stakes'
+          ? row.bigBlind
+          : sort?.field === 'avgPot'
+            ? metrics(row, now).avgPot
+            : sort?.field === 'handsPerHour'
+              ? metrics(row, now).handsPerHour
+              : row.createdAt
+    const direction = sort?.direction === 'asc' ? 1 : -1
+    rows.sort((a, b) => direction * (rank(a) - rank(b)) || a.id.localeCompare(b.id))
+    const tables = rows.slice(offset, offset + limit).map(row => ({
+      id: row.id,
+      name: row.name,
+      gameType: row.gameType,
+      bettingStructure: row.bettingStructure ?? null,
+      isActive: row.isActive,
+      minBuyIn: row.minBuyIn,
+      maxBuyIn: row.maxBuyIn,
+      createdAt: new Date(row.createdAt).toISOString(),
+      stakes: { smallBlind: row.smallBlind, bigBlind: row.bigBlind, currency: 'chips' },
+      seats: {
+        total: row.maxPlayers,
+        occupied: row.playerCount,
+        available: row.maxPlayers - row.playerCount,
+      },
+      statistics: metrics(row, now),
+      waitingList: 0,
+    }))
+    const hasMore = offset + limit < rows.length
+    return Response.json({
+      tables,
+      pagination: {
+        total: rows.length,
+        hasMore,
+        cursor: hasMore ? String(offset + limit) : undefined,
+      },
+    })
+  }
+}

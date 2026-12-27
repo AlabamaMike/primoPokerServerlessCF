@@ -16,8 +16,8 @@ export interface IdempotencyOptions {
 export class IdempotencyManager {
   private cache: Map<string, IdempotencyRecord> = new Map();
   private readonly TTL: number;
-  private readonly dedupeStrategy: 'cache' | 'coalesce' | 'both';
-  private coalescer?: RequestCoalescer;
+  readonly dedupeStrategy: 'cache' | 'coalesce' | 'both';
+  readonly coalescer?: RequestCoalescer;
 
   constructor(options: Partial<IdempotencyOptions> = {}) {
     this.TTL = options.ttl || 24 * 60 * 60 * 1000; // 24 hours default
@@ -33,7 +33,7 @@ export class IdempotencyManager {
     }
     
     // Clean up expired entries every hour
-    setInterval(() => this.cleanup(), 60 * 60 * 1000);
+    if (typeof WebSocketPair === 'undefined') setInterval(() => this.cleanup(), 60 * 60 * 1000).unref?.();
   }
 
   /**
@@ -131,38 +131,58 @@ export function withIdempotency<T extends IRequest>(
   handler: (request: T) => Promise<Response>,
   options?: Partial<IdempotencyOptions>
 ): (request: T) => Promise<Response> {
+  const pending = new Map<string, Promise<Response>>();
   const manager = options ? createIdempotencyManager(options) : idempotencyManager;
   
   return async (request: T): Promise<Response> => {
-    const idempotencyKey = request.headers?.get('Idempotency-Key');
+    const key = request.headers?.get('Idempotency-Key');
     
-    if (!idempotencyKey) {
+    if (!key) {
       return handler(request);
     }
     
+    const idempotencyKey = JSON.stringify([request.user?.userId, request.method, request.url, key]);
     // Apply deduplication strategy
     if (manager.dedupeStrategy === 'cache' || manager.dedupeStrategy === 'both') {
       // Check for cached response
       const cached = manager.getCachedResponse(idempotencyKey);
       if (cached) {
         logger.info('Returning cached idempotent response', { idempotencyKey });
-        cached.headers.set('X-Idempotent-Replay', 'true');
-        cached.headers.set('X-Dedupe-Strategy', 'cache');
-        return cached;
+        // Response headers are immutable, so we need to reconstruct the response
+        const headers = new Headers(cached.headers);
+        headers.set('X-Idempotent-Replay', 'true');
+        headers.set('X-Dedupe-Strategy', 'cache');
+        return new Response(cached.body, {
+          status: cached.status,
+          statusText: cached.statusText,
+          headers
+        });
       }
     }
     
     // Apply coalescing if enabled
     if (manager.coalescer && (manager.dedupeStrategy === 'coalesce' || manager.dedupeStrategy === 'both')) {
+      // Multiple batches may overlap. Share the operation until its receipt is
+      // cached and clone the body separately for each caller.
+      const inFlight = pending.get(idempotencyKey);
+      if (inFlight) return (await inFlight).clone();
+      const operation = manager.coalescer.coalesce(idempotencyKey, () => handler(request), request)
+        .then(async response => {
+          if (manager.dedupeStrategy === 'both' && response.ok) {
+            await manager.storeResponse(idempotencyKey, response);
+          }
+          const headers = new Headers(response.headers);
+          headers.set('X-Dedupe-Strategy', 'coalesce');
+          return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+        });
+      pending.set(idempotencyKey, operation);
       try {
-        const response = await manager.coalescer.coalesce(idempotencyKey, () => handler(request), request);
-        response.headers.set('X-Dedupe-Strategy', 'coalesce');
-        return response;
-      } catch (error) {
-        logger.error('Coalescing failed, falling back to direct execution', { idempotencyKey, error });
+        return await operation;
+      } finally {
+        pending.delete(idempotencyKey);
       }
     }
-    
+
     // Execute handler and cache response
     const response = await handler(request);
     

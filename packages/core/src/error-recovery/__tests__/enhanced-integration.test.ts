@@ -18,7 +18,7 @@ describe('Enhanced Error Recovery Integration Tests', () => {
   beforeEach(() => {
     errorRecovery = new ErrorRecoveryManager();
     jest.clearAllMocks();
-    jest.useFakeTimers();
+    jest.useFakeTimers({advanceTimers: true});
     
     // Initialize logger with test configuration
     LoggerFactory.initialize({
@@ -53,7 +53,7 @@ describe('Enhanced Error Recovery Integration Tests', () => {
 
       // Configure retry policy
       errorRecovery.configureRetryPolicy('external-api', {
-        maxAttempts: 3,
+        maxAttempts: 4,
         backoffStrategy: 'exponential',
         initialDelay: 100,
         maxDelay: 2000,
@@ -301,8 +301,8 @@ describe('Enhanced Error Recovery Integration Tests', () => {
       errorRecovery.configureRetryPolicy('memory-intensive', {
         maxAttempts: 5,
         backoffStrategy: 'exponential',
-        initialDelay: 10,
-        maxDelay: 100,
+        initialDelay: 100,
+        maxDelay: 1000,
         jitter: false,
       });
 
@@ -597,7 +597,8 @@ describe('Enhanced Error Recovery Integration Tests', () => {
       expect(metrics.totalOperations).toBe(3);
       expect(metrics.totalErrors).toBeGreaterThan(0);
       expect(metrics.successRate).toBeGreaterThan(0.5);
-      expect(metrics.errorRate).toBeLessThan(0.5);
+      expect(metrics.errorRate).toBeCloseTo(2 / 3); // One failure plus one recovered operation
+      expect(metrics.totalRecoveries).toBe(1);
     });
 
     it('should export circuit breaker metrics', async () => {

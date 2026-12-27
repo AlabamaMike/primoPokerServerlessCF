@@ -1,4 +1,4 @@
--- Migration 0003: Phase 2 Features - Wallet, Chat, Preferences, and Statistics
+-- Migration 0003: Phase 2 Features - Wallet, Chat, and Preferences
 
 -- Wallet transactions table for tracking all financial movements
 CREATE TABLE IF NOT EXISTS wallet_transactions (
@@ -55,35 +55,7 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     FOREIGN KEY (player_id) REFERENCES players (id)
 );
 
--- Player statistics for tracking performance
-CREATE TABLE IF NOT EXISTS player_statistics (
-    player_id TEXT PRIMARY KEY,
-    hands_played INTEGER NOT NULL DEFAULT 0,
-    hands_won INTEGER NOT NULL DEFAULT 0,
-    total_winnings INTEGER NOT NULL DEFAULT 0,
-    total_losses INTEGER NOT NULL DEFAULT 0,
-    biggest_pot_won INTEGER NOT NULL DEFAULT 0,
-    biggest_loss INTEGER NOT NULL DEFAULT 0,
-    favorite_hand TEXT,
-    total_rake_paid INTEGER NOT NULL DEFAULT 0,
-    tournaments_played INTEGER NOT NULL DEFAULT 0,
-    tournaments_won INTEGER NOT NULL DEFAULT 0,
-    best_tournament_finish INTEGER,
-    total_tournament_winnings INTEGER NOT NULL DEFAULT 0,
-    vpip_count INTEGER NOT NULL DEFAULT 0,
-    pfr_count INTEGER NOT NULL DEFAULT 0,
-    three_bet_count INTEGER NOT NULL DEFAULT 0,
-    fold_to_three_bet_count INTEGER NOT NULL DEFAULT 0,
-    showdown_count INTEGER NOT NULL DEFAULT 0,
-    showdown_won_count INTEGER NOT NULL DEFAULT 0,
-    all_in_count INTEGER NOT NULL DEFAULT 0,
-    all_in_won_count INTEGER NOT NULL DEFAULT 0,
-    bluff_count INTEGER NOT NULL DEFAULT 0,
-    successful_bluff_count INTEGER NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (player_id) REFERENCES players (id)
-);
+-- Period-based player statistics are defined in 0009.
 
 -- Create indexes for wallet_transactions
 CREATE INDEX IF NOT EXISTS idx_wallet_transactions_player_id ON wallet_transactions (player_id);
@@ -102,9 +74,3 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_created_at ON chat_messages (create
 
 -- Create indexes for user_preferences
 CREATE INDEX IF NOT EXISTS idx_user_preferences_updated_at ON user_preferences (updated_at);
-
--- Create indexes for player_statistics
-CREATE INDEX IF NOT EXISTS idx_player_statistics_hands_played ON player_statistics (hands_played);
-CREATE INDEX IF NOT EXISTS idx_player_statistics_total_winnings ON player_statistics (total_winnings);
-CREATE INDEX IF NOT EXISTS idx_player_statistics_tournaments_won ON player_statistics (tournaments_won);
-CREATE INDEX IF NOT EXISTS idx_player_statistics_updated_at ON player_statistics (updated_at);

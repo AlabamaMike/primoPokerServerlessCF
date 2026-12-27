@@ -291,6 +291,7 @@ describe('Metrics Routes', () => {
       expect(result.data.conditionId).toBe('high-error-rate');
 
       expect(mockMonitor.fetch).toHaveBeenCalledWith(
+        'http://internal/alerts/create',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify(alertCondition),
@@ -322,7 +323,7 @@ describe('Metrics Routes', () => {
   describe('GET /ws', () => {
     it('should forward WebSocket upgrade requests', async () => {
       const mockResponse = new Response(null, {
-        status: 101,
+        status: 101, webSocket: {} as WebSocket,
         headers: { 'Upgrade': 'websocket' },
       });
       mockMonitor.fetch.mockResolvedValue(mockResponse);

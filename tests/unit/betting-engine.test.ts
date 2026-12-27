@@ -1,381 +1,105 @@
-/**
- * BettingEngine Unit Tests - Phase 3B.2
- * 
- * Comprehensive tests for the advanced betting logic system
- */
+import { engine, action, seats, validate } from './betting-fixtures';
+import { GamePhase, PlayerStatus } from '@primo-poker/shared';
+import type { BettingAction } from '@primo-poker/core';
 
-import { BettingEngine, BettingResult, BettingError } from '@primo-poker/core'
-import { GamePlayer, PlayerStatus, GamePhase } from '@primo-poker/shared'
-
-describe('BettingEngine', () => {
-  let bettingEngine: BettingEngine
-  let mockPlayers: GamePlayer[]
-
-  beforeEach(() => {
-    bettingEngine = new BettingEngine()
-    
-    // Create mock players for testing
-    mockPlayers = [
-      {
-        id: 'player-1',
-        name: 'Alice',
-        status: PlayerStatus.PLAYING,
-        chipCount: 1000,
-        position: { seat: 0, isButton: false, isSmallBlind: true, isBigBlind: false },
-        // Runtime betting state
-        chips: 1000,
-        currentBet: 10, // Small blind
-        hasActed: true,
-        isFolded: false,
-        isAllIn: false
-      },
-      {
-        id: 'player-2', 
-        name: 'Bob',
-        status: PlayerStatus.PLAYING,
-        chipCount: 1500,
-        position: { seat: 1, isButton: false, isSmallBlind: false, isBigBlind: true },
-        // Runtime betting state
-        chips: 1500,
-        currentBet: 20, // Big blind
-        hasActed: true,
-        isFolded: false,
-        isAllIn: false
-      },
-      {
-        id: 'player-3',
-        name: 'Charlie', 
-        status: PlayerStatus.PLAYING,
-        chipCount: 800,
-        position: { seat: 2, isButton: true, isSmallBlind: false, isBigBlind: false },
-        // Runtime betting state
-        chips: 800,
-        currentBet: 0,
-        hasActed: false,
-        isFolded: false,
-        isAllIn: false
-      }
-    ]
-  })
-
-  describe('Action Validation', () => {
-    it('should validate fold action correctly', () => {
-      const result = bettingEngine.validateAction(
-        mockPlayers[2], // Charlie
-        'fold',
-        0,
-        mockPlayers,
-        20, // Current bet (big blind)
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(true)
-      expect(result.error).toBeUndefined()
-    })
-
-    it('should validate check when no bet to call', () => {
-      // Set up scenario where current bet equals player's bet
-      mockPlayers[2].currentBet = 20
-
-      const result = bettingEngine.validateAction(
-        mockPlayers[2],
-        'check',
-        0,
-        mockPlayers,
-        20,
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(true)
-    })
-
-    it('should reject check when bet is required', () => {
-      const result = bettingEngine.validateAction(
-        mockPlayers[2], // Charlie has 0 bet, current bet is 20
-        'check',
-        0,
-        mockPlayers,
-        20,
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(false)
-      expect(result.error?.type).toBe('invalid_action')
-    })
-
-    it('should validate call action correctly', () => {
-      const result = bettingEngine.validateAction(
-        mockPlayers[2], // Charlie needs to call 20
-        'call',
-        20,
-        mockPlayers,
-        20,
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(true)
-      expect(result.actionType).toBe('call')
-      expect(result.effectiveAmount).toBe(20)
-    })
-
-    it('should handle all-in when calling with insufficient chips', () => {
-      // Set Charlie's chips to less than call amount
-      mockPlayers[2].chips = 15
-
-      const result = bettingEngine.validateAction(
-        mockPlayers[2],
-        'call',
-        20,
-        mockPlayers,
-        20,
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(true)
-      expect(result.actionType).toBe('all_in')
-      expect(result.effectiveAmount).toBe(15)
-    })
-
-    it('should validate bet action correctly', () => {
-      // Reset to no current bet scenario
-      const noBetPlayers = mockPlayers.map(p => ({ ...p, currentBet: 0 }))
-
-      const result = bettingEngine.validateAction(
-        mockPlayers[2],
-        'bet',
-        100,
-        noBetPlayers,
-        0,
-        GamePhase.FLOP
-      )
-
-      expect(result.isValid).toBe(true)
-      expect(result.actionType).toBe('bet')
-      expect(result.effectiveAmount).toBe(100)
-    })
-
-    it('should reject bet when current bet exists', () => {
-      const result = bettingEngine.validateAction(
-        mockPlayers[2],
-        'bet',
-        100,
-        mockPlayers,
-        20, // Current bet exists
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(false)
-      expect(result.error?.type).toBe('invalid_action')
-    })
-
-    it('should validate raise action correctly', () => {
-      const result = bettingEngine.validateAction(
-        mockPlayers[2],
-        'raise',
-        50, // Raising to 50 (30 more than current 20)
-        mockPlayers,
-        20,
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(true)
-      expect(result.actionType).toBe('raise')
-      expect(result.effectiveAmount).toBe(50)
-    })
-
-    it('should reject insufficient raise amount', () => {
-      const result = bettingEngine.validateAction(
-        mockPlayers[2],
-        'raise',
-        25, // Only 5 more than current bet, minimum raise should be 20
-        mockPlayers,
-        20,
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(false)
-      expect(result.error?.type).toBe('insufficient_raise')
-    })
-
-    it('should validate all-in action correctly', () => {
-      const result = bettingEngine.validateAction(
-        mockPlayers[2],
-        'all_in',
-        800, // Charlie's full stack
-        mockPlayers,
-        20,
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(true)
-      expect(result.actionType).toBe('all_in')
-      expect(result.effectiveAmount).toBe(800)
-    })
-
-    it('should reject action from player with insufficient chips', () => {
-      const result = bettingEngine.validateAction(
-        mockPlayers[2],
-        'bet',
-        1000, // More than Charlie's 800 chips
-        mockPlayers,
-        0,
-        GamePhase.FLOP
-      )
-
-      expect(result.isValid).toBe(false)
-      expect(result.error?.type).toBe('insufficient_funds')
-    })
-  })
-
-  describe('Side Pot Calculation', () => {
-    it('should calculate side pots correctly with one all-in', () => {
-      const allInPlayers = [
-        { playerId: 'player-1', amount: 100 }, // All-in
-        { playerId: 'player-2', amount: 200 },
-        { playerId: 'player-3', amount: 200 }
-      ]
-
-      const sidePots = bettingEngine.calculateSidePots(allInPlayers)
-
-      expect(sidePots).toHaveLength(2)
-      expect(sidePots[0]).toEqual({
-        amount: 300, // 100 * 3 players
-        eligiblePlayers: ['player-1', 'player-2', 'player-3']
-      })
-      expect(sidePots[1]).toEqual({
-        amount: 200, // (200 - 100) * 2 players
-        eligiblePlayers: ['player-2', 'player-3']
-      })
-    })
-
-    it('should calculate side pots with multiple all-ins', () => {
-      const allInPlayers = [
-        { playerId: 'player-1', amount: 50 },  // First all-in
-        { playerId: 'player-2', amount: 150 }, // Second all-in
-        { playerId: 'player-3', amount: 300 }  // Still in
-      ]
-
-      const sidePots = bettingEngine.calculateSidePots(allInPlayers)
-
-      expect(sidePots).toHaveLength(3)
-      expect(sidePots[0].amount).toBe(150) // 50 * 3
-      expect(sidePots[1].amount).toBe(200) // (150 - 50) * 2
-      expect(sidePots[2].amount).toBe(150) // (300 - 150) * 1
-    })
-
-    it('should handle equal bets (no side pots needed)', () => {
-      const equalPlayers = [
-        { playerId: 'player-1', amount: 100 },
-        { playerId: 'player-2', amount: 100 },
-        { playerId: 'player-3', amount: 100 }
-      ]
-
-      const sidePots = bettingEngine.calculateSidePots(equalPlayers)
-
-      expect(sidePots).toHaveLength(1)
-      expect(sidePots[0].amount).toBe(300)
-      expect(sidePots[0].eligiblePlayers).toEqual(['player-1', 'player-2', 'player-3'])
-    })
-  })
-
-  describe('Blind Posting', () => {
-    it('should post blinds correctly', () => {
-      const result = bettingEngine.postBlinds(mockPlayers, 10, 20)
-
-      expect(result.success).toBe(true)
-      expect(result.smallBlindPlayer?.id).toBe('player-1')
-      expect(result.bigBlindPlayer?.id).toBe('player-2')
-      expect(result.smallBlindPlayer?.currentBet).toBe(10)
-      expect(result.bigBlindPlayer?.currentBet).toBe(20)
-    })
-
-    it('should handle insufficient chips for blinds', () => {
-      // Set small blind player to have less than required
-      mockPlayers[0].chips = 5
-
-      const result = bettingEngine.postBlinds(mockPlayers, 10, 20)
-
-      expect(result.success).toBe(true)
-      expect(result.smallBlindPlayer?.currentBet).toBe(5) // All-in
-      expect(result.smallBlindPlayer?.isAllIn).toBe(true)
-    })
-  })
-
-  describe('Betting Round Completion', () => {
-    it('should detect completed betting round', () => {
-      // All players have acted and matched the current bet
-      const completedPlayers = mockPlayers.map(p => ({
-        ...p,
-        hasActed: true,
-        currentBet: 20,
-        isFolded: false
-      }))
-
-      const isComplete = bettingEngine.isBettingRoundComplete(completedPlayers, 20)
-
-      expect(isComplete).toBe(true)
-    })
-
-    it('should detect incomplete betting round', () => {
-      // Player 3 hasn't acted yet
-      mockPlayers[2].hasActed = false
-
-      const isComplete = bettingEngine.isBettingRoundComplete(mockPlayers, 20)
-
-      expect(isComplete).toBe(false)
-    })
-
-    it('should handle folded players correctly', () => {
-      // Player 3 folded, others completed
-      const foldedScenario = mockPlayers.map((p, i) => ({
-        ...p,
-        hasActed: true,
-        currentBet: i === 2 ? 0 : 20,
-        isFolded: i === 2
-      }))
-
-      const isComplete = bettingEngine.isBettingRoundComplete(foldedScenario, 20)
-
-      expect(isComplete).toBe(true)
-    })
-
-    it('should handle all-in players correctly', () => {
-      // Player 1 is all-in with less than current bet, others completed
-      const allInScenario = mockPlayers.map((p, i) => ({
-        ...p,
-        hasActed: true,
-        currentBet: i === 0 ? 15 : 20, // Player 1 all-in with 15
-        isAllIn: i === 0,
-        isFolded: false
-      }))
-
-      const isComplete = bettingEngine.isBettingRoundComplete(allInScenario, 20)
-
-      expect(isComplete).toBe(true)
-    })
-  })
-
-  describe('Error Handling', () => {
-    it('should create proper error objects', () => {
-      const error = new BettingError('insufficient_funds', 'Not enough chips')
-
-      expect(error.type).toBe('insufficient_funds')
-      expect(error.message).toBe('Not enough chips')
-      expect(error.name).toBe('BettingError')
-    })
-
-    it('should handle edge cases gracefully', () => {
-      // Empty players array
-      const result = bettingEngine.validateAction(
-        mockPlayers[0],
-        'fold',
-        0,
-        [],
-        0,
-        GamePhase.PRE_FLOP
-      )
-
-      expect(result.isValid).toBe(true) // Fold should always be valid
-    })
-  })
-})
+describe('action validation', () => {
+  const cases: [BettingAction['type'], number, number, boolean][] = [
+    ['fold', 0, 10, true],
+    ['check', 0, 0, true],
+    ['check', 0, 10, false],
+    ['call', 10, 10, true],
+    ['call', 10, 0, false],
+    ['bet', 10, 0, true],
+    ['bet', 9, 0, false],
+    ['bet', 10, 5, false],
+    ['bet', 501, 0, false],
+    ['raise', 20, 10, true],
+    ['raise', 19, 10, false],
+    ['raise', 501, 10, false],
+    ['raise', 20, 0, false],
+    ['all-in', 500, 10, true],
+  ];
+  test.each(cases)('%s %i facing %i is valid = %s', (type, amount, bet, valid) => {
+    expect(validate(seats(0, bet), action(type, amount), bet).isValid).toBe(valid);
+  });
+  test('short call commits exactly the remaining stack', () => {
+    const players = seats(0, 310);
+    players.get('0')!.chips = 90;
+    expect(validate(players, action('call', 310), 310)).toEqual({
+      isValid: true,
+      correctedAmount: 90,
+    });
+    const result = engine.processAction(action('call', 310), players, 310);
+    expect(result.newPot).toBe(400);
+    expect(result.updatedPlayers.get('0')).toMatchObject({
+      status: PlayerStatus.ALL_IN,
+      chips: 0,
+      currentBet: 90,
+    });
+  });
+  test('empty stacks may fold but cannot call', () => {
+    const players = seats(500, 500);
+    expect(validate(players, action('call')).error).toMatch(/no chips/);
+    expect(validate(players, action('fold')).isValid).toBe(true);
+  });
+  test('invalid seats and actions return errors', () => {
+    const players = seats(0, 10);
+    expect(() => engine.getBettingRules('gone', players, 10, GamePhase.FLOP)).toThrow(
+      'Player not found'
+    );
+    expect(validate(players, action('invalid' as BettingAction['type'])).error).toBe(
+      'Invalid action type'
+    );
+  });
+});
+describe('pot layers', () => {
+  test.each([
+    [
+      [50, 100, 100],
+      [150, 100],
+    ],
+    [
+      [25, 50, 100, 100],
+      [100, 75, 100],
+    ],
+    [[40, 40], [80]],
+    [[0, 0], []],
+  ])('combines equal contributions %j', (bets, expected) => {
+    const pots = engine.calculateSidePots(seats(...bets));
+    expect(pots.map(p => p.amount)).toEqual(expected);
+    pots.forEach((p, i) => expect(p.isMain).toBe(i === 0));
+  });
+  test('folded player funds the pot without eligibility', () => {
+    const players = seats(50, 100, 100, 75);
+    players.get('3')!.isFolded = true;
+    expect(engine.calculateSidePots(players)).toEqual([
+      { amount: 200, isMain: true, eligiblePlayers: ['0', '1', '2'] },
+      { amount: 125, isMain: false, eligiblePlayers: ['1', '2'] },
+    ]);
+  });
+});
+test('blinds wrap and leave the original balances unchanged', () => {
+  const players = seats(0, 0, 0);
+  const { updatedPlayers, pot } = engine.postBlinds(players, 2);
+  expect([...updatedPlayers.values()].map(p => p.chips)).toEqual([495, 490, 500]);
+  expect(players.get('0')!.chips).toBe(500);
+  expect(pot).toBe(15);
+});
+test('an all-in small blind does not shift the big blind', () => {
+  const players = seats(0, 0, 0);
+  players.get('1')!.chips = 2;
+  const { updatedPlayers, pot } = engine.postBlinds(players, 0);
+  expect(pot).toBe(12);
+  expect(updatedPlayers.get('1')!.status).toBe(PlayerStatus.ALL_IN);
+  expect(updatedPlayers.get('2')!.currentBet).toBe(10);
+});
+test.each([PlayerStatus.FOLDED, PlayerStatus.ALL_IN, PlayerStatus.ACTIVE])(
+  'round completion with %s player',
+  status => {
+    const players = seats(10, 10, 5);
+    Object.assign(players.get('2')!, { status, isFolded: status === PlayerStatus.FOLDED });
+    expect(engine.isBettingRoundComplete(players, 10)).toBe(false);
+    for (const id of ['0', '1']) players.get(id)!.hasActed = true;
+    expect(engine.isBettingRoundComplete(players, 10)).toBe(status !== PlayerStatus.ACTIVE);
+  }
+);

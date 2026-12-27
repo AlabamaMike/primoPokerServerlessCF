@@ -59,7 +59,6 @@ export const CACHEABLE_CONTENT_TYPES = [
 
 // API routes that should be cached
 export const CACHEABLE_API_ROUTES = [
-  '/api/health',
   '/api/lobby/tables',
   '/api/tables',
   '/api/leaderboards',
@@ -68,6 +67,8 @@ export const CACHEABLE_API_ROUTES = [
 
 // API routes that should never be cached
 export const NON_CACHEABLE_API_ROUTES = [
+  // Release probes must observe the Worker currently serving this request.
+  '/api/health',
   '/api/auth/',
   '/api/wallet/',
   '/api/players/me',

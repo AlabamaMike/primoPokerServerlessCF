@@ -42,7 +42,8 @@ export function validateMessage(
     };
   }
   
-  const sanitized = sanitizeInput(trimmed);
+  // Preserve the command prefix while escaping the argument text.
+  const sanitized = trimmed.startsWith('/') ? '/' + sanitizeInput(trimmed.slice(1)) : sanitizeInput(trimmed);
   
   return { isValid: true, sanitized };
 }

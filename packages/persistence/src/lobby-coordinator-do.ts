@@ -1,3 +1,4 @@
+import { LobbyBroadcastManager } from './lobby-broadcast-manager'
 /**
  * LobbyCoordinator Durable Object - Phase 2
  * 
@@ -47,6 +48,9 @@ export class LobbyCoordinatorDurableObject {
   private state: LobbyCoordinatorState
   private durableObjectState: DurableObjectState
   private env: any
+  private readonly updates = new LobbyBroadcastManager({
+    batchingWindowMs: 100, maxBatchSize: 50, maxHistorySize: 10
+  })
   private initialized: boolean = false
   private connections: Map<string, LobbyWebSocketConnection> = new Map()
   private updateInterval: number | null = null
@@ -363,7 +367,7 @@ export class LobbyCoordinatorDurableObject {
         stakes: {
           smallBlind: table.stakes.smallBlind,
           bigBlind: table.stakes.bigBlind,
-          currency: table.stakes.currency || 'USD'
+          currency: 'currency' in table.stakes ? String(table.stakes.currency) : 'USD'
         },
         seats: {
           total: table.maxPlayers,
@@ -435,6 +439,11 @@ export class LobbyCoordinatorDurableObject {
 
     const body = await request.json() as { tableId: string; config: LobbyTableConfig; creatorId: string }
     const { tableId, config, creatorId } = body
+
+    if (!tableId || !creatorId || !config?.name || !config.gameType || !config.stakes ||
+        !Number.isSafeInteger(config.maxPlayers) || config.maxPlayers < 2) {
+      return Response.json({ success: false, error: 'Invalid table configuration' }, { status: 400 })
+    }
 
     // Create table listing
     const tableListing: TableListing = {
@@ -655,7 +664,7 @@ export class LobbyCoordinatorDurableObject {
     return new Response(JSON.stringify({
       success: true,
       data: {
-        tableId,
+        tableId: tableId ?? null,
         table: table ? {
           tableId: table.tableId,
           name: table.name,
@@ -862,13 +871,12 @@ export class LobbyCoordinatorDurableObject {
   /**
    * Broadcast table update to all connections
    */
-  private async broadcastTableUpdate(table: TableListing, eventType: string): Promise<void> {
-    const message = createWebSocketMessage(eventType, {
-      table,
-      timestamp: Date.now()
-    })
-
-    await this.broadcast(message)
+  private async broadcastTableUpdate(table: TableListing, eventType: 'table_created' | 'table_updated'): Promise<void> {
+    if (eventType === 'table_created') {
+      await this.updates.broadcastTableChange(eventType, table, message => this.broadcast(message))
+      return
+    }
+    await this.updates.updateState(this.state.tables, message => this.broadcast(message))
   }
 
   /**
@@ -1149,6 +1157,7 @@ export class LobbyCoordinatorDurableObject {
    * Cleanup on destruction
    */
   async destroy(): Promise<void> {
+    this.updates.cleanup()
     if (this.updateInterval) {
       clearInterval(this.updateInterval)
     }

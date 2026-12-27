@@ -3,13 +3,13 @@ import { AuthenticationManager } from '@primo-poker/security';
 import { StatisticsAggregator } from '@primo-poker/profiles';
 import { StatsPeriod, StatsUpdateRequestSchema } from '@primo-poker/shared';
 import { logger } from '@primo-poker/core';
-import { requireAuth, requireRole } from '../../middleware/auth';
+import { requireAdmin } from '../../middleware/role-auth';
 
-export function createStatisticsAdminRoutes(): Router<any> {
+export function createStatisticsAdminRoutes() {
   const router = Router();
 
   // Trigger statistics aggregation manually
-  router.post('/api/admin/statistics/aggregate', requireAuth, requireRole('admin'), async (request: any) => {
+  router.post('/api/admin/statistics/aggregate', requireAdmin, async (request: any) => {
     try {
       const body = await request.json();
       const { period = StatsPeriod.DAILY } = body;
@@ -22,7 +22,7 @@ export function createStatisticsAdminRoutes(): Router<any> {
       const aggregator = new StatisticsAggregator(request.env.DB, request.env.METRICS_NAMESPACE);
       
       // Run aggregation in the background
-      request.env.ctx.waitUntil(aggregator.runAggregation(period));
+      request.ctx.waitUntil(aggregator.runAggregation(period));
 
       return new Response(JSON.stringify({
         success: true,
@@ -45,7 +45,7 @@ export function createStatisticsAdminRoutes(): Router<any> {
   });
 
   // Calculate statistics for a specific player
-  router.post('/api/admin/statistics/player/:playerId', requireAuth, requireRole('admin'), async (request: any) => {
+  router.post('/api/admin/statistics/player/:playerId', requireAdmin, async (request: any) => {
     try {
       const { playerId } = request.params;
       const body = await request.json();
@@ -83,7 +83,7 @@ export function createStatisticsAdminRoutes(): Router<any> {
   });
 
   // Get job history
-  router.get('/api/admin/statistics/jobs', requireAuth, requireRole('admin'), async (request: any) => {
+  router.get('/api/admin/statistics/jobs', requireAdmin, async (request: any) => {
     try {
       const url = new URL(request.url);
       const limit = parseInt(url.searchParams.get('limit') || '20');
@@ -112,7 +112,7 @@ export function createStatisticsAdminRoutes(): Router<any> {
   });
 
   // Get aggregation status
-  router.get('/api/admin/statistics/status', requireAuth, requireRole('admin'), async (request: any) => {
+  router.get('/api/admin/statistics/status', requireAdmin, async (request: any) => {
     try {
       // Get latest job status from KV
       const kv = request.env.METRICS_NAMESPACE;

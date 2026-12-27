@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import MessageInput from '../MessageInput';
@@ -190,94 +190,18 @@ describe('MessageInput', () => {
     expect(input.value).toMatch(/^\/\w+ $/);
   });
 
-  describe('Rate Limiting', () => {
-    it('disables input when rate limited', () => {
-      const rateLimitedProps = {
-        ...mockProps,
-        isRateLimited: true,
-        rateLimitRetryAfter: 15
-      };
-
-      render(<MessageInput {...rateLimitedProps} />);
-      
-      const input = screen.getByTestId('chat-input');
-      const sendButton = screen.getByTestId('send-button');
-      
-      expect(input).toBeDisabled();
-      expect(sendButton).toBeDisabled();
-    });
-
-    it('shows rate limit message in placeholder', () => {
-      const rateLimitedProps = {
-        ...mockProps,
-        isRateLimited: true,
-        rateLimitRetryAfter: 30
-      };
-
-      render(<MessageInput {...rateLimitedProps} />);
-      
-      const input = screen.getByTestId('chat-input');
-      expect(input).toHaveAttribute('placeholder', expect.stringContaining('Rate limited - try again in'));
-    });
-
-    it('disables emoji button when rate limited', () => {
-      const rateLimitedProps = {
-        ...mockProps,
-        isRateLimited: true,
-        rateLimitRetryAfter: 10
-      };
-
-      render(<MessageInput {...rateLimitedProps} />);
-      
-      const emojiButton = screen.getByTestId('emoji-button');
-      expect(emojiButton).toBeDisabled();
-    });
-
-    it('shows correct placeholder when both disconnected and rate limited', () => {
-      const bothLimitedProps = {
-        ...mockProps,
-        isConnected: false,
-        isRateLimited: true,
-        rateLimitRetryAfter: 5
-      };
-
-      render(<MessageInput {...bothLimitedProps} />);
-      
-      const input = screen.getByTestId('chat-input');
-      // Rate limit takes priority over disconnected message
-      expect(input).toHaveAttribute('placeholder', expect.stringContaining('Rate limited'));
-    });
-
-    it('prevents message submission when rate limited', async () => {
-      const user = userEvent.setup();
-      const rateLimitedProps = {
-        ...mockProps,
-        isRateLimited: true,
-        rateLimitRetryAfter: 20
-      };
-
-      render(<MessageInput {...rateLimitedProps} />);
-      
-      const input = screen.getByTestId('chat-input');
-      const sendButton = screen.getByTestId('send-button');
-      
-      // Try to type and send (input is disabled, but test the handler)
-      await user.click(sendButton);
-      
-      expect(mockProps.onSendMessage).not.toHaveBeenCalled();
-    });
-
-    it('does not show character count when rate limited', () => {
-      const rateLimitedProps = {
-        ...mockProps,
-        isRateLimited: true,
-        rateLimitRetryAfter: 15,
-        maxLength: 100
-      };
-
-      render(<MessageInput {...rateLimitedProps} />);
-      
-      expect(screen.queryByTestId('char-count')).not.toBeInTheDocument();
-    });
+  it('preserves a draft and blocks form submission during a server cooldown', () => {
+    const { rerender } = render(<MessageInput {...mockProps} />);
+    const input = screen.getByTestId('chat-input');
+    fireEvent.change(input, { target: { value: 'Unsent' } });
+    rerender(<MessageInput {...mockProps} disabled />);
+    expect(input).toBeDisabled();
+    expect(screen.getByTestId('emoji-button')).toBeDisabled();
+    expect(screen.getByTestId('send-button')).toBeDisabled();
+    fireEvent.submit(input.closest('form')!);
+    expect(mockProps.onSendMessage).not.toHaveBeenCalled();
+    rerender(<MessageInput {...mockProps} />);
+    expect(input).toHaveValue('Unsent');
+    expect(input).toBeEnabled();
   });
 });

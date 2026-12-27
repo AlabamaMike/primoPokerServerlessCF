@@ -175,7 +175,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
                 id="search-transactions"
                 type="text"
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
                 placeholder="Search by description, ID, or amount..."
                 className="w-full border rounded px-3 py-1"
                 aria-label="Search transactions"
@@ -225,6 +225,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
       )}
 
       <div className="space-y-2">
+        {debouncedSearchTerm && !filteredTransactions.length && <p>No transactions match your search</p>}
         {paginatedTransactions.map((transaction) => (
           <div
             key={transaction.id}

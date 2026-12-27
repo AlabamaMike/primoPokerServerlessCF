@@ -14,6 +14,7 @@ const mockDb = {
   bind: jest.fn().mockReturnThis(),
   first: jest.fn(),
   run: jest.fn(),
+  batch: jest.fn(),
   all: jest.fn()
 };
 
@@ -38,11 +39,7 @@ describe('FriendRepository', () => {
         updated_at: '2025-01-01T00:00:00'
       };
 
-      mockDb.first
-        .mockResolvedValueOnce(null) // No existing friendship
-        .mockResolvedValueOnce(null) // Not blocked
-        .mockResolvedValueOnce(null) // No existing request
-        .mockResolvedValueOnce(mockResult); // Create request
+      mockDb.first.mockResolvedValueOnce(mockResult);
 
       const result = await repository.sendFriendRequest(senderId, receiverId);
 
@@ -54,7 +51,8 @@ describe('FriendRepository', () => {
         createdAt: '2025-01-01T00:00:00',
         updatedAt: '2025-01-01T00:00:00'
       });
-      expect(mockDb.prepare).toHaveBeenCalledTimes(4);
+      expect(mockDb.prepare).toHaveBeenCalledTimes(1);
+      expect(mockDb.bind).toHaveBeenCalledWith(senderId, receiverId);
     });
 
     it('should throw error when sending request to self', async () => {
@@ -70,7 +68,10 @@ describe('FriendRepository', () => {
       const senderId = 'user1';
       const receiverId = 'user2';
 
-      mockDb.first.mockResolvedValueOnce({ status: 'accepted' });
+      mockDb.first.mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
 
       await expect(repository.sendFriendRequest(senderId, receiverId))
         .rejects.toThrow(AlreadyFriendsError);
@@ -95,7 +96,8 @@ describe('FriendRepository', () => {
       mockDb.first
         .mockResolvedValueOnce(null) // No existing friendship
         .mockResolvedValueOnce(null) // Not blocked
-        .mockResolvedValueOnce({ status: 'pending' }); // Existing request
+        .mockResolvedValueOnce({ count: 0 }) // Not blocked in reverse
+        .mockResolvedValueOnce({ count: 0 }); // Not accepted
 
       await expect(repository.sendFriendRequest(senderId, receiverId))
         .rejects.toThrow(FriendRequestAlreadyExistsError);
@@ -106,27 +108,19 @@ describe('FriendRepository', () => {
     it('should accept a friend request', async () => {
       const requestId = 1;
       const accepterId = 'user2';
-      const mockRequest = {
-        id: requestId,
-        sender_id: 'user1',
-        receiver_id: accepterId,
-        status: 'pending'
-      };
-
-      mockDb.first.mockResolvedValueOnce(mockRequest);
-      mockDb.run.mockResolvedValueOnce({});
+      mockDb.batch.mockResolvedValueOnce([{ meta: { changes: 1 } }]);
 
       await repository.acceptFriendRequest(requestId, accepterId);
 
-      expect(mockDb.prepare).toHaveBeenCalledTimes(3); // SELECT, UPDATE, INSERT notification
-      expect(mockDb.run).toHaveBeenCalledTimes(2);
+      expect(mockDb.prepare).toHaveBeenCalledTimes(2); // UPDATE, INSERT notification
+      expect(mockDb.batch).toHaveBeenCalledTimes(1);
     });
 
     it('should throw error when request not found', async () => {
       const requestId = 999;
       const accepterId = 'user2';
 
-      mockDb.first.mockResolvedValueOnce(null);
+      mockDb.batch.mockResolvedValueOnce([{ meta: { changes: 0 } }]);
 
       await expect(repository.acceptFriendRequest(requestId, accepterId))
         .rejects.toThrow(FriendRequestNotFoundError);
@@ -137,19 +131,11 @@ describe('FriendRepository', () => {
     it('should reject a friend request', async () => {
       const requestId = 1;
       const rejecterId = 'user2';
-      const mockRequest = {
-        id: requestId,
-        sender_id: 'user1',
-        receiver_id: rejecterId,
-        status: 'pending'
-      };
-
-      mockDb.first.mockResolvedValueOnce(mockRequest);
-      mockDb.run.mockResolvedValueOnce({});
+      mockDb.run.mockResolvedValueOnce({ meta: { changes: 1 } });
 
       await repository.rejectFriendRequest(requestId, rejecterId);
 
-      expect(mockDb.prepare).toHaveBeenCalledTimes(2); // SELECT, UPDATE
+      expect(mockDb.prepare).toHaveBeenCalledTimes(1); // Conditional UPDATE
       expect(mockDb.run).toHaveBeenCalledTimes(1);
     });
 
@@ -157,7 +143,7 @@ describe('FriendRepository', () => {
       const requestId = 999;
       const rejecterId = 'user2';
 
-      mockDb.first.mockResolvedValueOnce(null);
+      mockDb.run.mockResolvedValueOnce({ meta: { changes: 0 } });
 
       await expect(repository.rejectFriendRequest(requestId, rejecterId))
         .rejects.toThrow(FriendRequestNotFoundError);
@@ -169,7 +155,7 @@ describe('FriendRepository', () => {
       const userId = 'user1';
       const friendId = 'user2';
 
-      mockDb.run.mockResolvedValueOnce({});
+      mockDb.run.mockResolvedValueOnce({meta:{changes:1}});
 
       await repository.removeFriend(userId, friendId);
 

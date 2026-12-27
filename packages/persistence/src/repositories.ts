@@ -148,6 +148,7 @@ export class D1PlayerRepository implements IPlayerRepository {
       id: row.id,
       username: row.username,
       email: row.email,
+      createdAt: row.created_at,
       chipCount: row.chip_count,
       status: row.status,
       timeBank: row.time_bank,

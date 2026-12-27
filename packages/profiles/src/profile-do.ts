@@ -1,4 +1,3 @@
-import { DurableObject } from '@cloudflare/workers-types';
 import { ProfileManager } from './profile-manager';
 import { AvatarHandler, AvatarConfig } from './avatar-handler';
 import { StatisticsManager } from './statistics-manager';
@@ -17,7 +16,7 @@ import { logger } from '@primo-poker/core';
  * Each instance manages profiles for all players, providing atomic operations
  * and consistent state management.
  */
-export class ProfileDurableObject extends DurableObject {
+export class ProfileDurableObject implements DurableObject {
   private profileManager: ProfileManager;
   private avatarHandler: AvatarHandler | null = null;
   private statisticsManager: StatisticsManager;
@@ -25,8 +24,7 @@ export class ProfileDurableObject extends DurableObject {
   private versionManager: ProfileVersionManager;
   private initialized = false;
 
-  constructor(state: DurableObjectState, env: any) {
-    super(state, env);
+  constructor(private readonly state: DurableObjectState, private readonly env: any) {
     this.profileManager = new ProfileManager();
     this.statisticsManager = new StatisticsManager();
     this.achievementManager = new AchievementManager();
@@ -126,13 +124,10 @@ export class ProfileDurableObject extends DurableObject {
   async deleteProfile(playerId: string): Promise<void> {
     await this.initialize();
     
+    // getProfile hides deleted records. Retain the reference before marking it deleted.
+    const profile = await this.profileManager.getProfile(playerId);
     await this.profileManager.deleteProfile(playerId);
-    
-    // Update persisted profile with deletion timestamp
-    const profile = await this.profileManager.getProfile(playerId).catch(() => null);
-    if (profile) {
-      await this.state.storage.put(`profile:${playerId}`, profile);
-    }
+    await this.state.storage.put(`profile:${playerId}`, profile);
   }
 
   /**
@@ -226,9 +221,9 @@ export class ProfileDurableObject extends DurableObject {
       if (path.startsWith('/profile/') && path.endsWith('/avatar') && request.method === 'POST') {
         const playerId = path.substring(9, path.length - 7);
         const formData = await request.formData();
-        const file = formData.get('avatar') as File;
+        const file = formData.get('avatar') as File | string | null;
         
-        if (!file) {
+        if (!file || typeof file === 'string') {
           return new Response('No file provided', { status: 400 });
         }
 
@@ -242,7 +237,7 @@ export class ProfileDurableObject extends DurableObject {
 
       // Statistics endpoints
       if (path === '/statistics/record-hand' && request.method === 'POST') {
-        const handData = await request.json();
+        const handData = await request.json<Parameters<typeof this.statisticsManager.recordHand>[0]>();
         const handStat = await this.statisticsManager.recordHand(handData);
         
         // Check for new achievements
@@ -270,7 +265,7 @@ export class ProfileDurableObject extends DurableObject {
       }
 
       if (path === '/statistics/start-session' && request.method === 'POST') {
-        const sessionData = await request.json();
+        const sessionData = await request.json<Parameters<typeof this.statisticsManager.startSession>[0]>();
         const session = await this.statisticsManager.startSession(sessionData);
         return new Response(JSON.stringify(session), {
           headers: { 'Content-Type': 'application/json' }
@@ -278,7 +273,7 @@ export class ProfileDurableObject extends DurableObject {
       }
 
       if (path === '/statistics/end-session' && request.method === 'POST') {
-        const { playerId, tableId, cashOutAmount } = await request.json();
+        const { playerId, tableId, cashOutAmount } = await request.json<{playerId:string,tableId:string,cashOutAmount:number}>();
         const session = await this.statisticsManager.endSession(playerId, tableId, cashOutAmount);
         return new Response(JSON.stringify(session), {
           headers: { 'Content-Type': 'application/json' }

@@ -1,4 +1,4 @@
-import { Context } from '@cloudflare/workers-types';
+type Context = ExecutionContext;
 
 /**
  * Security Headers Middleware
@@ -7,10 +7,10 @@ import { Context } from '@cloudflare/workers-types';
 
 export interface SecurityHeadersConfig {
   // Content Security Policy
-  contentSecurityPolicy?: string | ContentSecurityPolicyOptions;
+  contentSecurityPolicy?: false | string | ContentSecurityPolicyOptions;
   
   // Strict Transport Security
-  strictTransportSecurity?: string | StrictTransportSecurityOptions;
+  strictTransportSecurity?: false | string | StrictTransportSecurityOptions;
   
   // Other security headers
   xContentTypeOptions?: 'nosniff' | false;
@@ -456,7 +456,7 @@ export function validateContentType(
       );
     }
 
-    const baseType = contentType.split(';')[0].trim().toLowerCase();
+    const baseType = contentType.split(';')[0]!.trim().toLowerCase();
     
     if (!expectedTypes.includes(baseType)) {
       return new Response(

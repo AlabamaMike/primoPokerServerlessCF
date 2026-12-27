@@ -1,12 +1,19 @@
+import { sendWallet } from '../signed-wallet'
 /**
  * WalletManager Durable Object Unit Tests
  */
 
 import { WalletManagerDurableObject } from '../wallet-manager-do'
-import type { BuyInRequest, TransferRequest } from '../wallet-manager-do'
+import type { TransferRequest } from '../wallet-manager-do'
 
 // Mock Durable Object environment
 class MockDurableObjectState {
+  private tail = Promise.resolve()
+  blockConcurrencyWhile<T>(run: () => Promise<T>) {
+    const job = this.tail.then(run)
+    this.tail = job.then(() => {}, () => {})
+    return job
+  }
   storage: MockStorage = new MockStorage()
   
   transaction(fn: () => Promise<void>): Promise<void> {
@@ -22,7 +29,9 @@ class MockStorage {
   }
   
   async put(key: string, value: any): Promise<void> {
-    this.data.set(key, value)
+    if (typeof key === 'object') {
+      for (const [k, v] of Object.entries(key)) this.data.set(k, structuredClone(v))
+    } else this.data.set(key, structuredClone(value))
   }
   
   async delete(key: string): Promise<boolean> {
@@ -46,10 +55,17 @@ describe('WalletManagerDurableObject', () => {
   let durableObject: WalletManagerDurableObject
   let mockState: MockDurableObjectState
   let mockEnv: any
+  const send = (req: Request) => sendWallet(durableObject as unknown as DurableObjectStub, req, mockEnv)
+
+  async function balance() {
+    const response = await send(new Request('http://localhost/wallet?playerId=player-123'))
+    expect(response.ok).toBe(true)
+    return (await response.json<{ data: { availableBalance: number } }>()).data.availableBalance
+  }
 
   beforeEach(() => {
     mockState = new MockDurableObjectState()
-    mockEnv = {}
+    mockEnv = {WALLET_HMAC_SECRET: 'test-local-wallet-signing'}
     durableObject = new WalletManagerDurableObject(mockState as any, mockEnv)
   })
 
@@ -60,14 +76,14 @@ describe('WalletManagerDurableObject', () => {
         body: JSON.stringify({ playerId: 'player-123' })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
       expect(result.success).toBe(true)
       expect(result.data.wallet.playerId).toBe('player-123')
       expect(result.data.wallet.balance).toBe(10000)
-      expect(result.data.wallet.currency).toBe('USD')
+      expect(result.data.wallet.currency).toBe('CHIPS')
     })
 
     it('should initialize a wallet with custom balance', async () => {
@@ -79,7 +95,7 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -88,7 +104,7 @@ describe('WalletManagerDurableObject', () => {
 
     it('should not allow re-initializing existing wallet', async () => {
       // Initialize first time
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123' })
       }))
@@ -99,7 +115,7 @@ describe('WalletManagerDurableObject', () => {
         body: JSON.stringify({ playerId: 'player-123' })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(400)
@@ -111,189 +127,192 @@ describe('WalletManagerDurableObject', () => {
   describe('Buy-In Operations', () => {
     beforeEach(async () => {
       // Initialize a wallet for testing
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
     })
 
     it('should process valid buy-in', async () => {
-      const buyInRequest: BuyInRequest = {
+      const buyInRequest = {
+        kind: 'reserve', holdId: 'seat-table-1',
         playerId: 'player-123',
         tableId: 'table-1',
         amount: 200
       }
 
-      const request = new Request('http://localhost/wallet/buy-in', {
+      const request = new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify(buyInRequest)
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
       expect(result.success).toBe(true)
-      expect(result.chipCount).toBe(200)
-      expect(result.walletBalance).toBe(800) // 1000 - 200
+      expect(result.data.amount).toBe(200)
+      expect(await balance()).toBe(800) // 1000 - 200
     })
 
     it('should reject buy-in with insufficient funds', async () => {
-      const buyInRequest: BuyInRequest = {
+      const buyInRequest = {
+        kind: 'reserve', holdId: 'seat-table-1',
         playerId: 'player-123',
         tableId: 'table-1',
         amount: 1500
       }
 
-      const request = new Request('http://localhost/wallet/buy-in', {
+      const request = new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify(buyInRequest)
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(400)
       expect(result.success).toBe(false)
-      expect(result.error).toContain('Insufficient funds')
+      expect(result.error).toContain('Insufficient available balance')
     })
 
     it('should reject negative buy-in amount', async () => {
-      const buyInRequest: BuyInRequest = {
+      const buyInRequest = {
+        kind: 'reserve', holdId: 'seat-table-1',
         playerId: 'player-123',
         tableId: 'table-1',
         amount: -100
       }
 
-      const request = new Request('http://localhost/wallet/buy-in', {
+      const request = new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify(buyInRequest)
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(400)
       expect(result.success).toBe(false)
-      expect(result.error).toBe('Buy-in amount must be positive')
+      expect(result.error).toBe('Invalid table operation')
     })
 
     it('should handle multiple buy-ins correctly', async () => {
       // First buy-in
-      await durableObject.fetch(new Request('http://localhost/wallet/buy-in', {
+      await send(new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-1',
+          tableId: 'table-1', kind: 'reserve', holdId: 'seat-' + 'table-1',
           amount: 200
         })
       }))
 
       // Second buy-in
-      const request = new Request('http://localhost/wallet/buy-in', {
+      const request = new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-2',
+          tableId: 'table-2', kind: 'reserve', holdId: 'seat-' + 'table-2',
           amount: 300
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
       expect(result.success).toBe(true)
-      expect(result.walletBalance).toBe(500) // 1000 - 200 - 300
+      expect(await balance()).toBe(500) // 1000 - 200 - 300
     })
   })
 
   describe('Cash-Out Operations', () => {
     beforeEach(async () => {
       // Initialize wallet and process buy-in
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/buy-in', {
+      await send(new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-1',
+          tableId: 'table-1', kind: 'reserve', holdId: 'seat-' + 'table-1',
           amount: 200
         })
       }))
     })
 
     it('should process cash-out with profit', async () => {
-      const request = new Request('http://localhost/wallet/cash-out', {
+      const request = new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-1',
-          chipAmount: 300
+          tableId: 'table-1', kind: 'settle', holdId: 'seat-' + 'table-1',
+          amount: 300
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
       expect(result.success).toBe(true)
-      expect(result.data.cashOutAmount).toBe(300)
-      expect(result.data.netChange).toBe(100) // 300 - 200
-      expect(result.data.newBalance).toBe(1100) // 1000 + 100
+      expect(result.data.amount).toBe(300)
+      expect(result.data.amount - 200).toBe(100) // 300 - 200
+      expect(await balance()).toBe(1100) // 1000 + 100
     })
 
     it('should process cash-out with loss', async () => {
-      const request = new Request('http://localhost/wallet/cash-out', {
+      const request = new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-1',
-          chipAmount: 150
+          tableId: 'table-1', kind: 'settle', holdId: 'seat-' + 'table-1',
+          amount: 150
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
       expect(result.success).toBe(true)
-      expect(result.data.cashOutAmount).toBe(150)
-      expect(result.data.netChange).toBe(-50) // 150 - 200
-      expect(result.data.newBalance).toBe(950) // 1000 - 50
+      expect(result.data.amount).toBe(150)
+      expect(result.data.amount - 200).toBe(-50) // 150 - 200
+      expect(await balance()).toBe(950) // 1000 - 50
     })
 
     it('should handle cash-out with zero chips', async () => {
-      const request = new Request('http://localhost/wallet/cash-out', {
+      const request = new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-1',
-          chipAmount: 0
+          tableId: 'table-1', kind: 'settle', holdId: 'seat-' + 'table-1',
+          amount: 0
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
       expect(result.success).toBe(true)
-      expect(result.data.netChange).toBe(-200) // Lost all buy-in
-      expect(result.data.newBalance).toBe(800)
+      expect(result.data.amount - 200).toBe(-200) // Lost all buy-in
+      expect(await balance()).toBe(800)
     })
   })
 
   describe('Winnings and Losses', () => {
     beforeEach(async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-456', initialBalance: 1000 })
       }))
@@ -313,7 +332,7 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -321,11 +340,11 @@ describe('WalletManagerDurableObject', () => {
       expect(result.data.transactionCount).toBe(2)
 
       // Verify balances
-      const wallet123 = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-123'))
+      const wallet123 = await send(new Request('http://localhost/wallet?playerId=player-123'))
       const wallet123Result = await wallet123.json() as any
       expect(wallet123Result.data.wallet.balance).toBe(1100)
 
-      const wallet456 = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-456'))
+      const wallet456 = await send(new Request('http://localhost/wallet?playerId=player-456'))
       const wallet456Result = await wallet456.json() as any
       expect(wallet456Result.data.wallet.balance).toBe(1050)
     })
@@ -344,18 +363,18 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
       expect(result.success).toBe(true)
 
       // Verify balances
-      const wallet123 = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-123'))
+      const wallet123 = await send(new Request('http://localhost/wallet?playerId=player-123'))
       const wallet123Result = await wallet123.json() as any
       expect(wallet123Result.data.wallet.balance).toBe(950)
 
-      const wallet456 = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-456'))
+      const wallet456 = await send(new Request('http://localhost/wallet?playerId=player-456'))
       const wallet456Result = await wallet456.json() as any
       expect(wallet456Result.data.wallet.balance).toBe(970)
     })
@@ -363,7 +382,7 @@ describe('WalletManagerDurableObject', () => {
 
   describe('Deposits and Withdrawals', () => {
     beforeEach(async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
@@ -379,7 +398,7 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -398,7 +417,7 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -416,7 +435,7 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(400)
@@ -427,12 +446,12 @@ describe('WalletManagerDurableObject', () => {
 
   describe('Player-to-Player Transfers', () => {
     beforeEach(async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-456', initialBalance: 500 })
       }))
@@ -451,7 +470,7 @@ describe('WalletManagerDurableObject', () => {
         body: JSON.stringify(transfer)
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -473,7 +492,7 @@ describe('WalletManagerDurableObject', () => {
         body: JSON.stringify(transfer)
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(400)
@@ -494,7 +513,7 @@ describe('WalletManagerDurableObject', () => {
         body: JSON.stringify(transfer)
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(400)
@@ -515,24 +534,24 @@ describe('WalletManagerDurableObject', () => {
         body: JSON.stringify(transfer)
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(400)
       expect(result.success).toBe(false)
-      expect(result.error).toContain('Transfer amount must be between')
+      expect(result.error).toContain('Validation')
     })
   })
 
   describe('Transaction History', () => {
     beforeEach(async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
 
       // Create some transactions
-      await durableObject.fetch(new Request('http://localhost/wallet/deposit', {
+      await send(new Request('http://localhost/wallet/deposit', {
         method: 'POST',
         body: JSON.stringify({
           playerId: 'player-123',
@@ -541,11 +560,11 @@ describe('WalletManagerDurableObject', () => {
         })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/buy-in', {
+      await send(new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-1',
+          tableId: 'table-1', kind: 'reserve', holdId: 'seat-' + 'table-1',
           amount: 200
         })
       }))
@@ -553,7 +572,7 @@ describe('WalletManagerDurableObject', () => {
 
     it('should return transaction history', async () => {
       const request = new Request('http://localhost/wallet/transactions?playerId=player-123')
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -567,7 +586,7 @@ describe('WalletManagerDurableObject', () => {
 
     it('should filter transactions by type', async () => {
       const request = new Request('http://localhost/wallet/transactions?playerId=player-123&type=deposit')
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -580,23 +599,23 @@ describe('WalletManagerDurableObject', () => {
   describe('Wallet Statistics', () => {
     it('should return wallet statistics', async () => {
       // Create multiple wallets
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-1', initialBalance: 1000 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-2', initialBalance: 2000 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-3', initialBalance: 1500 })
       }))
 
       const request = new Request('http://localhost/wallet/stats')
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -610,7 +629,7 @@ describe('WalletManagerDurableObject', () => {
   describe('Health Check', () => {
     it('should return health status', async () => {
       const request = new Request('http://localhost/health')
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -624,7 +643,7 @@ describe('WalletManagerDurableObject', () => {
   describe('Error Handling', () => {
     it('should handle missing player ID', async () => {
       const request = new Request('http://localhost/wallet')
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(400)
@@ -633,11 +652,11 @@ describe('WalletManagerDurableObject', () => {
     })
 
     it('should handle invalid HTTP methods', async () => {
-      const request = new Request('http://localhost/wallet/buy-in', {
+      const request = new Request('http://localhost/wallet/table-funds', {
         method: 'GET' // Should be POST
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       
       expect(response.status).toBe(405)
     })
@@ -651,7 +670,7 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(404)
@@ -662,12 +681,12 @@ describe('WalletManagerDurableObject', () => {
 
   describe('Double-Entry Bookkeeping', () => {
     beforeEach(async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-456', initialBalance: 500 })
       }))
@@ -675,7 +694,7 @@ describe('WalletManagerDurableObject', () => {
 
     it('should maintain balanced books for transfers', async () => {
       // Perform transfer
-      await durableObject.fetch(new Request('http://localhost/wallet/transfer', {
+      await send(new Request('http://localhost/wallet/transfer', {
         method: 'POST',
         body: JSON.stringify({
           fromPlayerId: 'player-123',
@@ -686,10 +705,10 @@ describe('WalletManagerDurableObject', () => {
       }))
 
       // Get transactions for both players
-      const from123 = await durableObject.fetch(new Request('http://localhost/wallet/transactions?playerId=player-123&type=transfer'))
+      const from123 = await send(new Request('http://localhost/wallet/transactions?playerId=player-123&type=transfer'))
       const fromResult = await from123.json() as any
       
-      const to456 = await durableObject.fetch(new Request('http://localhost/wallet/transactions?playerId=player-456&type=transfer'))
+      const to456 = await send(new Request('http://localhost/wallet/transactions?playerId=player-456&type=transfer'))
       const toResult = await to456.json() as any
 
       // Verify double-entry
@@ -708,34 +727,34 @@ describe('WalletManagerDurableObject', () => {
 
     it('should maintain ledger balance consistency', async () => {
       // Perform multiple operations
-      await durableObject.fetch(new Request('http://localhost/wallet/deposit', {
+      await send(new Request('http://localhost/wallet/deposit', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', amount: 500 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/buy-in', {
+      await send(new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
-        body: JSON.stringify({ playerId: 'player-123', tableId: 'table-1', amount: 300 })
+        body: JSON.stringify({ playerId: 'player-123', tableId: 'table-1', kind: 'reserve', holdId: 'seat-' + 'table-1', amount: 300 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/cash-out', {
+      await send(new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
-        body: JSON.stringify({ playerId: 'player-123', tableId: 'table-1', chipAmount: 400 })
+        body: JSON.stringify({ playerId: 'player-123', tableId: 'table-1', kind: 'settle', holdId: 'seat-' + 'table-1', amount: 400 })
       }))
 
       // Get all transactions
-      const txnsResponse = await durableObject.fetch(new Request('http://localhost/wallet/transactions?playerId=player-123'))
+      const txnsResponse = await send(new Request('http://localhost/wallet/transactions?playerId=player-123'))
       const txnsResult = await txnsResponse.json() as any
 
       // Verify running balance
       let calculatedBalance = 0
       for (const txn of txnsResult.data.transactions.reverse()) {
         calculatedBalance += txn.amount
-        expect(txn.balance).toBe(calculatedBalance)
+        expect(txn.balance).toBe(txn.type === 'buy_in' ? calculatedBalance - txn.amount : calculatedBalance)
       }
 
       // Verify final balance matches
-      const walletResponse = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-123'))
+      const walletResponse = await send(new Request('http://localhost/wallet?playerId=player-123'))
       const walletResult = await walletResponse.json() as any
       expect(walletResult.data.wallet.balance).toBe(calculatedBalance)
     })
@@ -743,7 +762,7 @@ describe('WalletManagerDurableObject', () => {
 
   describe('Transaction Atomicity', () => {
     beforeEach(async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
@@ -754,11 +773,11 @@ describe('WalletManagerDurableObject', () => {
       const promises = []
       for (let i = 0; i < 5; i++) {
         promises.push(
-          durableObject.fetch(new Request('http://localhost/wallet/buy-in', {
+          send(new Request('http://localhost/wallet/table-funds', {
             method: 'POST',
             body: JSON.stringify({
               playerId: 'player-123',
-              tableId: `table-${i}`,
+              tableId: `table-${i}`, kind: 'reserve', holdId: 'seat-' + `table-${i}`,
               amount: 200
             })
           }))
@@ -777,39 +796,39 @@ describe('WalletManagerDurableObject', () => {
       expect(failureCount).toBe(0)
 
       // Verify final balance
-      const walletResponse = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-123'))
+      const walletResponse = await send(new Request('http://localhost/wallet?playerId=player-123'))
       const walletResult = await walletResponse.json() as any
       expect(walletResult.data.availableBalance).toBe(0)
       expect(walletResult.data.frozenAmount).toBe(1000)
     })
 
     it('should prevent race conditions in transfers', async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-456', initialBalance: 0 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-789', initialBalance: 0 })
       }))
 
       // Simulate concurrent transfers from same source
       const promises = [
-        durableObject.fetch(new Request('http://localhost/wallet/transfer', {
+        send(new Request('http://localhost/wallet/transfer', {
           method: 'POST',
           body: JSON.stringify({
             fromPlayerId: 'player-123',
             toPlayerId: 'player-456',
-            amount: 600
+            amount: 600, description: 'Parallel transfer'
           })
         })),
-        durableObject.fetch(new Request('http://localhost/wallet/transfer', {
+        send(new Request('http://localhost/wallet/transfer', {
           method: 'POST',
           body: JSON.stringify({
             fromPlayerId: 'player-123',
             toPlayerId: 'player-789',
-            amount: 600
+            amount: 600, description: 'Parallel transfer'
           })
         }))
       ]
@@ -822,7 +841,7 @@ describe('WalletManagerDurableObject', () => {
       expect(successCount).toBe(1)
 
       // Verify final balance
-      const walletResponse = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-123'))
+      const walletResponse = await send(new Request('http://localhost/wallet?playerId=player-123'))
       const walletResult = await walletResponse.json() as any
       expect(walletResult.data.wallet.balance).toBe(400)
     })
@@ -830,39 +849,30 @@ describe('WalletManagerDurableObject', () => {
 
   describe('Transaction Rollback', () => {
     beforeEach(async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
     })
 
     it('should rollback failed buy-in', async () => {
-      const request = new Request('http://localhost/wallet/rollback-buy-in', {
+      const fund = (kind: 'reserve' | 'settle') => send(new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
-        body: JSON.stringify({
-          playerId: 'player-123',
-          tableId: 'table-1',
-          amount: 200,
-          reason: 'Table closed unexpectedly'
-        })
-      })
-
-      const response = await durableObject.fetch(request)
-      const result = await response.json() as any
-
-      expect(response.status).toBe(200)
-      expect(result.success).toBe(true)
-      expect(result.data.refundAmount).toBe(200)
-      expect(result.data.newBalance).toBe(1000)
+        body: JSON.stringify({ playerId: 'player-123', tableId: 'table-1', holdId: 'aborted', amount: 200, kind })
+      }))
+      expect((await fund('reserve')).status).toBe(200)
+      expect(await balance()).toBe(800)
+      expect((await fund('settle')).status).toBe(200)
+      expect(await balance()).toBe(1000)
     })
 
     it('should rollback incomplete hand', async () => {
       // Process buy-in first
-      await durableObject.fetch(new Request('http://localhost/wallet/buy-in', {
+      await send(new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-1',
+          tableId: 'table-1', kind: 'reserve', holdId: 'seat-' + 'table-1',
           amount: 300
         })
       }))
@@ -880,14 +890,14 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
       expect(result.success).toBe(true)
 
       // Verify transaction history shows rollback
-      const txnsResponse = await durableObject.fetch(new Request('http://localhost/wallet/transactions?playerId=player-123'))
+      const txnsResponse = await send(new Request('http://localhost/wallet/transactions?playerId=player-123'))
       const txnsResult = await txnsResponse.json() as any
       
       const rollbackTxn = txnsResult.data.transactions.find((t: any) => t.type === 'refund')
@@ -899,7 +909,7 @@ describe('WalletManagerDurableObject', () => {
 
   describe('Idempotency', () => {
     beforeEach(async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
@@ -909,45 +919,45 @@ describe('WalletManagerDurableObject', () => {
       const idempotencyKey = 'buy-in-123-456'
       
       // First request
-      const request1 = new Request('http://localhost/wallet/buy-in', {
+      const request1 = new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-1',
+          tableId: 'table-1', kind: 'reserve', holdId: 'seat-' + 'table-1',
           amount: 200
         })
       })
 
-      const response1 = await durableObject.fetch(request1)
+      const response1 = await send(request1)
       const result1 = await response1.json() as any
 
       // Duplicate request with same idempotency key
-      const request2 = new Request('http://localhost/wallet/buy-in', {
+      const request2 = new Request('http://localhost/wallet/table-funds', {
         method: 'POST',
         headers: { 'Idempotency-Key': idempotencyKey },
         body: JSON.stringify({
           playerId: 'player-123',
-          tableId: 'table-1',
+          tableId: 'table-1', kind: 'reserve', holdId: 'seat-' + 'table-1',
           amount: 200
         })
       })
 
-      const response2 = await durableObject.fetch(request2)
+      const response2 = await send(request2)
       const result2 = await response2.json() as any
 
       // Should return same result
       expect(result2).toEqual(result1)
-      expect(response2.headers.get('X-Idempotent-Replayed')).toBe('true')
+      expect(response2.status).toBe(200)
 
       // Verify balance only deducted once
-      const walletResponse = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-123'))
+      const walletResponse = await send(new Request('http://localhost/wallet?playerId=player-123'))
       const walletResult = await walletResponse.json() as any
       expect(walletResult.data.availableBalance).toBe(800)
     })
 
     it('should handle duplicate transfer requests idempotently', async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-456', initialBalance: 0 })
       }))
@@ -966,7 +976,7 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      await durableObject.fetch(request1)
+      await send(request1)
 
       // Duplicate request
       const request2 = new Request('http://localhost/wallet/transfer', {
@@ -980,15 +990,15 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response2 = await durableObject.fetch(request2)
+      const response2 = await send(request2)
       expect(response2.headers.get('X-Idempotent-Replayed')).toBe('true')
 
       // Verify balances
-      const wallet123 = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-123'))
+      const wallet123 = await send(new Request('http://localhost/wallet?playerId=player-123'))
       const wallet123Result = await wallet123.json() as any
       expect(wallet123Result.data.wallet.balance).toBe(700)
 
-      const wallet456 = await durableObject.fetch(new Request('http://localhost/wallet?playerId=player-456'))
+      const wallet456 = await send(new Request('http://localhost/wallet?playerId=player-456'))
       const wallet456Result = await wallet456.json() as any
       expect(wallet456Result.data.wallet.balance).toBe(300)
     })
@@ -996,17 +1006,17 @@ describe('WalletManagerDurableObject', () => {
 
   describe('RAKE Transactions', () => {
     beforeEach(async () => {
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-123', initialBalance: 1000 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'player-456', initialBalance: 1000 })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+      await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
         body: JSON.stringify({ playerId: 'house', initialBalance: 0 })
       }))
@@ -1025,7 +1035,7 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -1034,7 +1044,7 @@ describe('WalletManagerDurableObject', () => {
       expect(result.data.winnerPayout).toBe(950)
 
       // Verify house wallet received rake
-      const houseWallet = await durableObject.fetch(new Request('http://localhost/wallet?playerId=house'))
+      const houseWallet = await send(new Request('http://localhost/wallet?playerId=house'))
       const houseResult = await houseWallet.json() as any
       expect(houseResult.data.wallet.balance).toBe(50)
     })
@@ -1055,7 +1065,7 @@ describe('WalletManagerDurableObject', () => {
         })
       })
 
-      const response = await durableObject.fetch(request)
+      const response = await send(request)
       const result = await response.json() as any
 
       expect(response.status).toBe(200)
@@ -1069,7 +1079,7 @@ describe('WalletManagerDurableObject', () => {
 
     it('should track rake statistics', async () => {
       // Process several rake collections
-      await durableObject.fetch(new Request('http://localhost/wallet/collect-rake', {
+      await send(new Request('http://localhost/wallet/collect-rake', {
         method: 'POST',
         body: JSON.stringify({
           tableId: 'table-1',
@@ -1081,7 +1091,7 @@ describe('WalletManagerDurableObject', () => {
         })
       }))
 
-      await durableObject.fetch(new Request('http://localhost/wallet/collect-rake', {
+      await send(new Request('http://localhost/wallet/collect-rake', {
         method: 'POST',
         body: JSON.stringify({
           tableId: 'table-1',
@@ -1094,7 +1104,7 @@ describe('WalletManagerDurableObject', () => {
       }))
 
       // Get rake statistics
-      const statsResponse = await durableObject.fetch(new Request('http://localhost/wallet/rake-stats?period=daily'))
+      const statsResponse = await send(new Request('http://localhost/wallet/rake-stats?period=daily'))
       const statsResult = await statsResponse.json() as any
 
       expect(statsResponse.status).toBe(200)
@@ -1110,7 +1120,7 @@ describe('WalletManagerDurableObject', () => {
       const initPromises = []
       for (let i = 1; i <= 10; i++) {
         initPromises.push(
-          durableObject.fetch(new Request('http://localhost/wallet/initialize', {
+          send(new Request('http://localhost/wallet/initialize', {
             method: 'POST',
             body: JSON.stringify({ playerId: `player-${i}`, initialBalance: 1000 })
           }))
@@ -1130,7 +1140,7 @@ describe('WalletManagerDurableObject', () => {
         if (i % 4 === 0) {
           // Deposits
           operations.push(
-            durableObject.fetch(new Request('http://localhost/wallet/deposit', {
+            send(new Request('http://localhost/wallet/deposit', {
               method: 'POST',
               body: JSON.stringify({
                 playerId: fromPlayer,
@@ -1141,11 +1151,11 @@ describe('WalletManagerDurableObject', () => {
         } else if (i % 4 === 1) {
           // Buy-ins
           operations.push(
-            durableObject.fetch(new Request('http://localhost/wallet/buy-in', {
+            send(new Request('http://localhost/wallet/table-funds', {
               method: 'POST',
               body: JSON.stringify({
                 playerId: fromPlayer,
-                tableId: `table-${i}`,
+                tableId: `table-${i}`, kind: 'reserve', holdId: 'seat-' + `table-${i}`,
                 amount: 100
               })
             }))
@@ -1153,19 +1163,19 @@ describe('WalletManagerDurableObject', () => {
         } else if (i % 4 === 2) {
           // Transfers
           operations.push(
-            durableObject.fetch(new Request('http://localhost/wallet/transfer', {
+            send(new Request('http://localhost/wallet/transfer', {
               method: 'POST',
               body: JSON.stringify({
                 fromPlayerId: fromPlayer,
                 toPlayerId: toPlayer,
-                amount: 25
+                amount: 25, description: 'Concurrent transfer'
               })
             }))
           )
         } else {
           // Withdrawals
           operations.push(
-            durableObject.fetch(new Request('http://localhost/wallet/withdraw', {
+            send(new Request('http://localhost/wallet/withdraw', {
               method: 'POST',
               body: JSON.stringify({
                 playerId: fromPlayer,
@@ -1183,18 +1193,15 @@ describe('WalletManagerDurableObject', () => {
       expect(responses.length).toBe(50)
 
       // Calculate expected total balance
-      const statsResponse = await durableObject.fetch(new Request('http://localhost/wallet/stats'))
+      const statsResponse = await send(new Request('http://localhost/wallet/stats'))
       const statsResult = await statsResponse.json() as any
 
-      // Initial: 10 players * 1000 = 10000
-      // Deposits: ~12 deposits * 50 = 600
-      // Withdrawals: ~12 withdrawals * 30 = -360
-      // Transfers: net zero
-      // Buy-ins: just frozen, not deducted
-      const expectedApproxBalance = 10000 + 600 - 360
-
-      expect(statsResult.data.totalBalance).toBeGreaterThan(expectedApproxBalance - 100)
-      expect(statsResult.data.totalBalance).toBeLessThan(expectedApproxBalance + 100)
+      // Reconcile accepted transactions, including rate-limited requests.
+      const expectedBalance = results.reduce((total: number, result: { success: boolean }, index) => {
+        if (!result.success) return total
+        return total + [50, 0, 0, -30][index % 4]!
+      }, 10000)
+      expect(statsResult.data.totalBalance).toBe(expectedBalance)
     })
   })
 })

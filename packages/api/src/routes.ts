@@ -1,17 +1,15 @@
+import { directory } from './routes/player-directory';
 import { IRequest, Router } from 'itty-router';
 import { 
   ApiResponse, 
   TableConfigSchema,
-  ValidationUtils,
   RandomUtils,
   PlayerStatus,
-  BuyInRequest,
-  BuyInResponse,
   PlayerWallet,
   WorkerEnvironment
 } from '@primo-poker/shared';
 import { TableManager, logger, LogLevel } from '@primo-poker/core';
-import { AuthenticationManager, TokenPayload, PasswordManager } from '@primo-poker/security';
+import { AuthenticationManager, TokenPayload, PasswordManager, UsernameSchema, EmailSchema } from '@primo-poker/security';
 import { D1PlayerRepository, D1GameRepository, WalletManager } from '@primo-poker/persistence';
 import { HealthChecker } from './routes/health';
 import { LobbyTablesRoute } from './routes/lobby/tables';
@@ -20,7 +18,7 @@ import { playerNotesRoutes } from './routes/player-notes';
 import { profileRoutes } from './routes/profiles';
 import { createStatisticsAdminRoutes } from './routes/admin/statistics';
 import { statisticsRoutes } from './routes/statistics';
-import { createMetricsRoutes } from './routes/metrics';
+import { metricsRoutes } from './routes/metrics';
 import { walletRoutes } from './routes/wallet-routes';
 import { 
   DepositRequestSchema, 
@@ -60,6 +58,7 @@ export class PokerAPIRoutes {
   }
 
   private setupRoutes(): void {
+    this.router.options('/api/*', this.handleOptionsRequest.bind(this));
     // Authentication routes
     this.router.post('/api/auth/register', this.handleRegister.bind(this));
     this.router.post('/api/auth/login', this.handleLogin.bind(this));
@@ -71,6 +70,7 @@ export class PokerAPIRoutes {
     this.router.put('/api/players/me', this.authenticateRequest.bind(this), this.handleUpdateProfile.bind(this));
 
     // Enhanced Wallet routes - mount the sub-router with authentication
+    this.router.all('/api/wallet', this.authenticateRequest.bind(this), walletRoutes.getRouter().handle);
     this.router.all('/api/wallet/*', this.authenticateRequest.bind(this), walletRoutes.getRouter().handle);
 
     // Table routes
@@ -97,34 +97,41 @@ export class PokerAPIRoutes {
     // Health check
     this.router.get('/api/health', this.handleHealthCheck.bind(this));
 
+    const auth = this.authenticateRequest.bind(this);
+    for (const path of ['/api/players/search', '/api/friends/search', '/api/blocks', '/api/friends/blocked']) {
+      this.router.get(path, auth, directory);
+    }
+    for (const path of ['/api/players/:playerId/block', '/api/blocks/:playerId', '/api/friends/block/:playerId']) {
+      this.router.post(path, auth, directory);
+      this.router.delete(path, auth, directory);
+    }
+    this.router.post('/api/blocks', auth, directory);
+    this.router.post('/api/friends/block', auth, directory);
+
     // Friend routes - mount the sub-router
-    this.router.all('/api/friends/*', friendRoutes.handle);
+    this.router.all('/api/friends/*', this.authenticateRequest.bind(this), friendRoutes.handle);
 
     // Player notes routes - mount the sub-router
-    this.router.all('/api/notes/*', playerNotesRoutes.handle);
+    this.router.all('/api/notes/*', auth, playerNotesRoutes.handle);
 
     // Profile routes - mount the sub-router
     this.router.all('/api/profiles/*', profileRoutes.handle);
 
     // Admin statistics routes - mount the sub-router
     const statisticsAdminRoutes = createStatisticsAdminRoutes();
-    this.router.all('/api/admin/statistics/*', statisticsAdminRoutes.handle);
+    this.router.all('/api/admin/statistics/*', this.authenticateRequest.bind(this), statisticsAdminRoutes.handle);
 
     // Public statistics routes - mount the sub-router
     this.router.all('/api/players/:playerId/statistics', this.authenticateRequest.bind(this), statisticsRoutes.handle);
     this.router.all('/api/leaderboards', statisticsRoutes.handle);
 
     // Performance metrics routes
-    const metricsRoutes = createMetricsRoutes();
     this.router.all('/api/metrics/*', metricsRoutes.handle);
 
     // OpenAPI documentation routes
     this.router.get('/api/openapi.json', openAPIRoute.handleGetOpenAPIJson.bind(openAPIRoute));
     this.router.get('/api/docs', openAPIRoute.handleGetSwaggerUI.bind(openAPIRoute));
     this.router.get('/api/redoc', openAPIRoute.handleGetReDoc.bind(openAPIRoute));
-
-    // CORS preflight handler - more specific patterns first
-    this.router.options('/api/*', this.handleOptionsRequest.bind(this));
 
     // Catch all
     this.router.all('*', this.handleNotFound.bind(this));
@@ -145,7 +152,7 @@ export class PokerAPIRoutes {
     
     // Initialize auth manager with secret from env
     if (request.env?.JWT_SECRET) {
-      this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+      this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
     }
 
     const result = await this.authManager.verifyAccessToken(token);
@@ -166,53 +173,21 @@ export class PokerAPIRoutes {
     logger.info('Register request received', { method: request.method, url: request.url });
     try {
       const body = await request.json() as { username: string; email: string; password: string };
-      logger.debug('Register request body', { username: body.username, email: body.email });
-      
-      if (!body.username || !body.email || !body.password) {
-        return this.errorResponse('Username, email, and password are required', 400);
-      }
-
-      // Validate email format
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(body.email)) {
-        return this.errorResponse('Invalid email format', 400);
-      }
+      const name = UsernameSchema.safeParse(body?.username);
+      const email = EmailSchema.safeParse(body?.email);
+      if (!name.success) return this.errorResponse(name.error.issues[0]!.message, 400);
+      if (!email.success) return this.errorResponse('Invalid email format', 400);
+      body.email = email.data;
 
       // Validate password strength
-      if (body.password.length < 6) {
+      if (typeof body.password !== 'string' || body.password.length < 6) {
         return this.errorResponse('Password must be at least 6 characters long', 400);
       }
 
       // Check if user already exists
       if (request.env?.DB) {
-        const playerRepo = new D1PlayerRepository(request.env.DB);
-        
-        // Check username
-        const existingByUsername = await playerRepo.findByUsername(body.username);
-        if (existingByUsername) {
-          logger.warn('Registration failed - username already exists', { username: body.username });
-          return this.errorResponse('Username already exists', 409);
-        }
-
-        // Check email
-        const existingByEmail = await playerRepo.findByEmail(body.email);
-        if (existingByEmail) {
-          logger.warn('Registration failed - email already exists', { email: body.email });
-          return this.errorResponse('Email already exists', 409);
-        }
-
         // Hash the password
         const { hash: passwordHash, salt: passwordSalt } = await PasswordManager.hashPassword(body.password);
-
-        // Create new player with password hash
-        const playerData = {
-          username: body.username,
-          email: body.email,
-          chipCount: 1000, // Starting chips
-          status: PlayerStatus.ACTIVE,
-          isDealer: false,
-          timeBank: 30000, // 30 seconds
-        };
 
         // Create player using a direct database insert to include password fields
         const playerId = RandomUtils.generateUUID();
@@ -220,26 +195,32 @@ export class PokerAPIRoutes {
         
         const stmt = request.env.DB.prepare(`
           INSERT INTO players (id, username, email, password_hash, password_salt, chip_count, status, is_dealer, time_bank, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM players WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+          )
         `);
         
-        await stmt.bind(
+        const inserted = await stmt.bind(
           playerId,
           body.username,
           body.email,
           passwordHash,
           passwordSalt,
-          1000,
+          10000,
           PlayerStatus.ACTIVE,
           false,
           30000,
           now,
-          now
+          now,
+          body.username,
+          body.email
         ).run();
+        if (!inserted.meta.changes) return this.errorResponse('Username or email already exists', 409);
 
         // Initialize auth manager and generate tokens for the new user
         if (request.env?.JWT_SECRET) {
-          this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+          this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
         }
 
         // Generate tokens for the new user
@@ -261,7 +242,8 @@ export class PokerAPIRoutes {
             id: playerId,
             username: body.username,
             email: body.email,
-            chipCount: 1000,
+            chipCount: 10000,
+            createdAt: now,
           },
           tokens: tokens,
           message: 'Registration successful'
@@ -272,7 +254,8 @@ export class PokerAPIRoutes {
       return this.errorResponse('Database not available', 500);
     } catch (error) {
       logger.error('Registration error', error, { correlationId });
-      return this.errorResponse(`Registration failed: ${error instanceof Error ? error.message : 'Unknown error'}`, 400);
+      if (error instanceof SyntaxError) return this.errorResponse('Invalid request body', 400);
+      return this.errorResponse('Registration failed', 500);
     } finally {
       logger.clearContext();
     }
@@ -294,7 +277,7 @@ export class PokerAPIRoutes {
 
       // Initialize auth manager
       if (request.env?.JWT_SECRET) {
-        this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
       }
 
       const result = await this.authManager.authenticate({
@@ -304,7 +287,7 @@ export class PokerAPIRoutes {
 
       if (!result.success) {
         logger.warn('Login failed - invalid credentials', { username: body.username });
-        return this.errorResponse(result.error || 'Authentication failed', 401);
+        return this.errorResponse('Invalid username or password', 401);
       }
 
       logger.info('Login successful', { 
@@ -334,7 +317,7 @@ export class PokerAPIRoutes {
       }
 
       if (request.env?.JWT_SECRET) {
-        this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
       }
 
       const result = await this.authManager.refreshTokens(body.refreshToken);
@@ -372,7 +355,8 @@ export class PokerAPIRoutes {
         return this.errorResponse('Player not found', 404);
       }
 
-      return this.successResponse(player);
+      const wallet = await walletRoutes.spendable(request.env, request.user.userId);
+      return this.successResponse({ ...player, chipCount: wallet });
     } catch (error) {
       return this.errorResponse('Failed to fetch profile', 500);
     }
@@ -384,20 +368,30 @@ export class PokerAPIRoutes {
     }
 
     try {
-      const body = await request.json() as Partial<{ username: string; email: string }>;
-      const playerRepo = new D1PlayerRepository(request.env.DB);
-      
-      const updates: any = {};
-      if (body.username) {
-        updates.username = ValidationUtils.sanitizeUsername(body.username);
-      }
-      if (body.email) {
-        updates.email = body.email;
-      }
+      const body = await request.json() as Record<string, unknown>;
+      if (!body || typeof body !== 'object' || Array.isArray(body) ||
+          !Object.keys(body).length || Object.keys(body).some(k => k !== 'username' && k !== 'email'))
+        return this.errorResponse('Expected username or email', 400);
+      const name = UsernameSchema.optional().safeParse(body.username);
+      const email = EmailSchema.optional().safeParse(body.email);
+      if (!name.success) return this.errorResponse(name.error.issues[0]!.message, 400);
+      if (!email.success) return this.errorResponse('Invalid email format', 400);
 
-      const updatedPlayer = await playerRepo.update(request.user.userId, updates);
-      return this.successResponse(updatedPlayer);
+      // The comparison and write must share one D1 statement to avoid races.
+      const id = request.user.userId;
+      const db = request.env.DB;
+      const changed = await db.prepare(
+        'UPDATE players SET username=COALESCE(?,username), email=COALESCE(?,email), updated_at=? ' +
+        'WHERE id=? AND NOT EXISTS (SELECT 1 FROM players WHERE id<>? AND ' +
+        '(username=? COLLATE NOCASE OR email=? COLLATE NOCASE))'
+      ).bind(name.data ?? null, email.data ?? null, new Date().toISOString(), id, id,
+        name.data ?? null, email.data ?? null).run();
+      const player = await new D1PlayerRepository(db).findById(id);
+      if (!player) return this.errorResponse('Player not found', 404);
+      if (!changed.meta.changes) return this.errorResponse('Username or email already exists', 409);
+      return this.successResponse({...player, chipCount: await walletRoutes.spendable(request.env, id)});
     } catch (error) {
+      if (error instanceof SyntaxError) return this.errorResponse('Invalid request body', 400);
       return this.errorResponse('Failed to update profile', 500);
     }
   }
@@ -405,14 +399,17 @@ export class PokerAPIRoutes {
   // Table handlers
   private async handleGetTables(request: AuthenticatedRequest): Promise<Response> {
     try {
-      // For now, return an empty array since we don't have a table registry yet
-      // In production, this would query a table registry or database
-      const tables: any[] = [];
-      
-      // If we have specific table IDs in KV storage or database, we could query them
-      // For demo purposes, let's check if there's a known table in the request
       const knownTableId = request.query?.tableId;
-      
+      if (!knownTableId) {
+        const response = await this.handleGetLobbyTables(request);
+        if (!response.ok) return response;
+        const { data } = await response.json<{ data: import('./routes/lobby/tables').LobbyTablesResponse }>();
+        return this.successResponse(data.tables.map(({ seats, stakes, ...table }) => ({
+          ...table, stakes: { smallBlind: stakes.smallBlind, bigBlind: stakes.bigBlind },
+          playerCount: seats.occupied, maxPlayers: seats.total
+        })));
+      }
+      const tables = [];
       if (knownTableId && request.env?.GAME_TABLES) {
         try {
           const durableObjectId = request.env.GAME_TABLES.idFromName(knownTableId as string);
@@ -473,7 +470,7 @@ export class PokerAPIRoutes {
     try {
       logger.debug('Parsing request body');
       const body = await request.json() as Record<string, any>;
-      logger.debug('Body parsed successfully', { body });
+
       
       // Validate table configuration
       config = {
@@ -482,12 +479,12 @@ export class PokerAPIRoutes {
       };
       
       logger.info('Creating table', { tableId: config.id });
-      logger.debug('Table config', { config });
+
 
       const configResult = TableConfigSchema.safeParse(config);
 
       if (!configResult.success) {
-        logger.error('Table config validation failed', configResult.error.format(), { config });
+        logger.error('Table config validation failed', configResult.error.format());
         return this.errorResponse('Invalid table configuration', 400);
       }
       logger.debug('Config validation passed');
@@ -501,7 +498,7 @@ export class PokerAPIRoutes {
       
       // Send create request to Durable Object
       const requestPayload = { config: configResult.data };
-      logger.debug('Sending create request to Durable Object', { tableId, payload: requestPayload });
+      logger.debug('Sending create request to Durable Object', { tableId });
       
       const createResponse = await gameTable.fetch(`http://internal/create`, {
         method: 'POST',
@@ -516,7 +513,7 @@ export class PokerAPIRoutes {
       logger.debug('Durable Object response received', { status: createResponse.status });
 
       if (!createResponse.ok) {
-        const error = await createResponse.text();
+        const error = (await createResponse.json<{error?: string}>().catch(() => null))?.error;
         logger.error('Durable Object returned error', { status: createResponse.status, error });
         return this.errorResponse(error || 'Failed to create table', createResponse.status);
       }
@@ -613,13 +610,13 @@ export class PokerAPIRoutes {
         },
         body: JSON.stringify({
           playerId: request.user.userId,
-          buyIn: body.buyIn || 100, // Default buy-in
+          buyIn: body.buyIn ?? 100, // Default buy-in
           password: body.password,
         }),
       });
 
       if (!joinResponse.ok) {
-        const error = await joinResponse.text();
+        const error = (await joinResponse.json<{error?: string}>().catch(() => null))?.error;
         logger.warn('Join table failed', { tableId, error, status: joinResponse.status });
         return this.errorResponse(error || 'Failed to join table', joinResponse.status);
       }
@@ -691,9 +688,8 @@ export class PokerAPIRoutes {
       
       const response = await gameTable.fetch(`https://table-object/action`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Player-ID': request.user.userId },
         body: JSON.stringify({
-          playerId: request.user.userId,
           action: body.action,
           amount: body.amount,
         }),
@@ -821,7 +817,7 @@ export class PokerAPIRoutes {
     return {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Idempotency-Key, X-Correlation-ID',
       'Access-Control-Max-Age': '86400',
     };
   }
@@ -956,7 +952,7 @@ export class PokerAPIRoutes {
 
       const result = await this.walletManager.transfer(
         request.user.userId,
-        validation.data.to_table_id,
+        validation.data.toPlayerId,
         validation.data.amount
       );
 
@@ -973,55 +969,6 @@ export class PokerAPIRoutes {
     } catch (error) {
       logger.error('Transfer error', error);
       return this.errorResponse('Failed to process transfer', 500);
-    }
-  }
-
-  private async handleBuyIn(request: AuthenticatedRequest): Promise<Response> {
-    try {
-      if (!request.user?.userId) {
-        return this.errorResponse('User not authenticated', 401);
-      }
-
-      const buyInRequest: BuyInRequest = await request.json();
-      
-      // Validate request
-      if (!buyInRequest.tableId || !buyInRequest.amount || buyInRequest.amount <= 0) {
-        return this.errorResponse('Invalid buy-in request', 400);
-      }
-
-      buyInRequest.playerId = request.user.userId;
-      const result = await this.walletManager.processBuyIn(buyInRequest);
-      
-      return this.successResponse(result);
-    } catch (error) {
-      logger.error('Buy-in error', error);
-      return this.errorResponse('Failed to process buy-in', 500);
-    }
-  }
-
-  private async handleCashOut(request: AuthenticatedRequest): Promise<Response> {
-    try {
-      if (!request.user?.userId) {
-        return this.errorResponse('User not authenticated', 401);
-      }
-
-      const body = await request.json() as { tableId: string; chipAmount: number };
-      
-      if (!body.tableId || !body.chipAmount || body.chipAmount <= 0) {
-        return this.errorResponse('Invalid cash-out request', 400);
-      }
-
-      await this.walletManager.processCashOut(request.user.userId, body.tableId, body.chipAmount);
-      const wallet = await this.walletManager.getWallet(request.user.userId);
-      
-      return this.successResponse({
-        success: true,
-        newBalance: wallet.balance,
-        cashedOut: body.chipAmount
-      });
-    } catch (error) {
-      logger.error('Cash-out error', error);
-      return this.errorResponse('Failed to process cash-out', 500);
     }
   }
 

@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import LobbyV2 from '../index';
-import { useLobbyStore } from '../../../stores/lobby-store';
+import { useTableStore } from '../../../stores/table-store';
 import { testSafeInvoke } from '../../../utils/test-utils';
 
 // Mock dependencies
@@ -15,26 +15,8 @@ const mockTestSafeInvoke = testSafeInvoke as jest.MockedFunction<typeof testSafe
 
 describe('LobbyV2', () => {
   beforeEach(() => {
-    // Reset store
-    useLobbyStore.setState({
-      tables: [],
-      isLoadingTables: false,
-      tablesError: null,
-      selectedTableId: null,
-      filters: {
-        gameType: 'all',
-        stakes: 'all',
-        speed: 'all',
-        tableSize: 'all',
-        features: []
-      },
-      stats: {
-        playersOnline: 0,
-        activeTables: 0,
-        totalPot: 0
-      },
-      favoriteTables: []
-    });
+    useTableStore.setState({ tables: [], selectedTableId: null, favoriteTables: [], tablesError: null });
+    localStorage.clear();
 
     // Mock API responses
     mockTestSafeInvoke.mockImplementation(async (command) => {
@@ -44,8 +26,8 @@ describe('LobbyV2', () => {
             id: 'table-1',
             name: 'Dragon\'s Fortune',
             gameType: 'nlhe',
-            stakes: { currency: '€', small: 1, big: 2 },
-            players: 5,
+            stakes: { smallBlind: 1, bigBlind: 2 },
+            currentPlayers: 5,
             maxPlayers: 6,
             avgPot: 88,
             waitlist: 0,
@@ -77,7 +59,7 @@ describe('LobbyV2', () => {
 
     // Check header elements
     expect(screen.getByText('Primo Poker')).toBeInTheDocument();
-    expect(screen.getByText('⚡ Quick Seat')).toBeInTheDocument();
+    expect(screen.getByText('Quick Seat')).toBeInTheDocument();
     
     // Check game type tabs
     expect(screen.getByText('Cash Games')).toBeInTheDocument();
@@ -117,12 +99,12 @@ describe('LobbyV2', () => {
   test('opens quick seat modal when button clicked', async () => {
     render(<LobbyV2 apiUrl="test-api" />);
 
-    const quickSeatButton = screen.getByText('⚡ Quick Seat');
+    const quickSeatButton = screen.getByText('Quick Seat');
     fireEvent.click(quickSeatButton);
 
     await waitFor(() => {
-      expect(screen.getByText('Quick Seat')).toBeInTheDocument();
-      expect(screen.getByText('Game Type')).toBeInTheDocument();
+      expect(screen.getAllByText('Quick Seat').length).toBeGreaterThan(1);
+      expect(screen.getAllByText('Game Type').length).toBeGreaterThan(1);
       expect(screen.getByText('Find Best Table')).toBeInTheDocument();
     });
   });
@@ -134,17 +116,9 @@ describe('LobbyV2', () => {
       expect(screen.getByText('Dragon\'s Fortune')).toBeInTheDocument();
     });
 
-    // Click on the table row
-    const tableRow = screen.getByText('Dragon\'s Fortune').closest('[class*="cursor-pointer"]');
-    if (tableRow) {
-      fireEvent.click(tableRow);
-    }
-
-    // Check that table preview shows
-    await waitFor(() => {
-      expect(screen.getByText('Join Table')).toBeInTheDocument();
-      expect(screen.getByText('No Limit Hold\'em')).toBeInTheDocument();
-    });
+    fireEvent.click(screen.getByTestId('table-row-table-1'));
+    expect(await screen.findByRole('heading', { name: "Dragon's Fortune" })).toBeInTheDocument();
+    expect(screen.getByText('Current Players')).toBeInTheDocument();
   });
 
   test('toggles favorite when star clicked', async () => {
@@ -155,7 +129,7 @@ describe('LobbyV2', () => {
     });
 
     // Find and click favorite button
-    const favoriteButtons = screen.getAllByText('☆');
+    const favoriteButtons = await screen.findAllByText('☆');
     fireEvent.click(favoriteButtons[0]);
 
     // Check that it changes to filled star
@@ -168,8 +142,7 @@ describe('LobbyV2', () => {
     render(<LobbyV2 apiUrl="test-api" />);
 
     await waitFor(() => {
-      expect(screen.getByText('Live Updates')).toBeInTheDocument();
-      expect(screen.getByText('Connected')).toBeInTheDocument();
+      expect(screen.getByText('Live')).toBeInTheDocument();
     });
   });
 
@@ -185,7 +158,7 @@ describe('LobbyV2', () => {
     mockTestSafeInvoke.mockResolvedValueOnce({ success: true });
 
     // Click JOIN button
-    const joinButton = screen.getByText('JOIN');
+    const joinButton = await screen.findByText('JOIN');
     fireEvent.click(joinButton);
 
     await waitFor(() => {
@@ -193,3 +166,9 @@ describe('LobbyV2', () => {
     });
   });
 });
+
+beforeAll(() => {
+  jest.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
+  jest.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+});
+afterAll(() => jest.restoreAllMocks());

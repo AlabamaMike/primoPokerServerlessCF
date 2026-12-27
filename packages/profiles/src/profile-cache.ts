@@ -211,10 +211,7 @@ export async function fetchProfileWithCache(
     );
 
     // Store in cache
-    const event = { 
-      waitUntil: (promise: Promise<any>) => promise 
-    } as FetchEvent;
-    event.waitUntil(cache.put(cacheKey, response.clone()));
+    await cache.put(cacheKey, response.clone());
 
     return response;
   } catch (error) {

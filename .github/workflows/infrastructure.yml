@@ -5,113 +5,31 @@ on:
     branches: [ main ]
     paths:
       - 'apps/poker-server/wrangler.toml'
-      - 'migrations/**'
+      - 'apps/poker-server/migrations/**'
       - '.github/workflows/infrastructure.yml'
   workflow_dispatch:
-    inputs:
-      action:
-        description: 'Infrastructure action'
-        required: true
-        default: 'validate'
-        type: choice
-        options:
-          - validate
-          - migrate
-          - rollback
 
 jobs:
   validate-infrastructure:
-    name: Validate Infrastructure
+    name: Validate Worker and D1 migrations
     runs-on: ubuntu-latest
-    
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Validate Wrangler configuration
+          python-version: '3.12'
+      - run: python3 apps/poker-server/tests/test_d1_migrations.py
+      - name: Check class bindings and migration order
         run: |
-          cd apps/poker-server
-          npx wrangler validate || echo "Wrangler validation skipped - API tokens may not be available"
-        continue-on-error: true
-
-      - name: Check D1 database configuration
-        run: |
-          cd apps/poker-server
-          echo "Validating D1 database configuration..."
-          echo "D1 database configuration will be validated during deployment"
-        continue-on-error: true
-
-      - name: Validate KV namespaces
-        run: |
-          cd apps/poker-server
-          echo "Validating KV namespace configuration..."
-          echo "KV namespaces will be created on deployment"
-        continue-on-error: true
-
-      - name: Check R2 bucket configuration
-        run: |
-          cd apps/poker-server
-          echo "Validating R2 bucket configuration..."
-          echo "R2 buckets will be created on deployment"
-        continue-on-error: true
-
-  database-migrations:
-    name: Database Migrations
-    runs-on: ubuntu-latest
-    if: false  # Temporarily disabled - requires Cloudflare API tokens
-    needs: validate-infrastructure
-    environment: production
-    
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run database migrations
-        run: |
-          cd apps/poker-server
-          echo "Running database migrations..."
-          
-          # Apply migrations to production D1 database
-          if [ -d "migrations" ]; then
-            for migration in migrations/*.sql; do
-              if [ -f "$migration" ]; then
-                echo "Applying migration: $migration"
-                npx wrangler d1 execute primo-poker-db --file="$migration"
-              fi
-            done
-          else
-            echo "No migrations directory found"
-          fi
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Verify database schema
-        run: |
-          cd apps/poker-server
-          echo "Verifying database schema..."
-          npx wrangler d1 execute primo-poker-db --command="SELECT name FROM sqlite_master WHERE type='table';"
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          python3 - <<'PYTHON'
+          import tomllib
+          from pathlib import Path
+          s = tomllib.loads(Path('apps/poker-server/wrangler.toml').read_text())
+          assert [m['tag'] for m in s['migrations']] == [f'v{i}' for i in range(1,8)]
+          declared = {c for m in s['migrations'] for k in ('new_classes','new_sqlite_classes') for c in m.get(k, [])}
+          assert declared == {b['class_name'] for b in s['durable_objects']['bindings']}
+          assert s['d1_databases'][0]['binding'] == 'DB'
+          PYTHON
 
   infrastructure-monitoring:
     name: Infrastructure Monitoring

@@ -1,13 +1,13 @@
 import { IRequest } from 'itty-router';
 import { z } from 'zod';
-import { ApiResponse, WorkerEnvironment } from '@primo-poker/shared';
+import { ApiResponse } from '@primo-poker/shared';
 
 /**
  * Contract test utilities for verifying API endpoints adhere to their contracts
  */
 
 // Mock environment for testing
-export const createMockEnv = (): WorkerEnvironment => ({
+export const createMockEnv = () => ({
   DB: {
     prepare: jest.fn().mockReturnValue({
       bind: jest.fn().mockReturnThis(),
@@ -240,7 +240,7 @@ export const runEndpointTests = async (
 ) => {
   for (const test of tests) {
     const response = await handler(test.request);
-    const body = await response.json();
+    const body = await response.json<ApiResponse>();
 
     expect(response.status).toBe(test.expectedStatus);
     

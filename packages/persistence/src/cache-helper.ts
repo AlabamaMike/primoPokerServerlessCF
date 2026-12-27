@@ -25,7 +25,7 @@ export class CacheHelper {
       body: JSON.stringify({ key, namespace }),
     }));
     
-    const result = await response.json();
+    const result = await response.json<{found:boolean; value:unknown}>();
     return result.found ? result.value : null;
   }
 
@@ -41,7 +41,7 @@ export class CacheHelper {
       body: JSON.stringify({ key, value, ttl, namespace }),
     }));
     
-    const result = await response.json();
+    const result = await response.json<{success:boolean}>();
     return result.success;
   }
 
@@ -57,7 +57,7 @@ export class CacheHelper {
       body: JSON.stringify({ key, namespace }),
     }));
     
-    const result = await response.json();
+    const result = await response.json<{deleted:boolean}>();
     return result.deleted;
   }
 
@@ -73,7 +73,7 @@ export class CacheHelper {
       body: JSON.stringify({ key, namespace }),
     }));
     
-    const result = await response.json();
+    const result = await response.json<{exists:boolean}>();
     return result.exists;
   }
 
@@ -107,7 +107,7 @@ export class CacheHelper {
       body: JSON.stringify({ operations }),
     }));
     
-    const result = await response.json();
+    const result = await response.json<{results:unknown[]}>();
     return result.results;
   }
 

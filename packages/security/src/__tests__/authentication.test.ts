@@ -210,7 +210,7 @@ describe('AuthenticationManager', () => {
       }, mockDb);
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('User not found');
+      expect(result.error).toBe('Invalid username or password');
     });
 
     it('should reject invalid password', async () => {
@@ -220,7 +220,7 @@ describe('AuthenticationManager', () => {
       }, mockDb);
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe('Invalid password');
+      expect(result.error).toBe('Invalid username or password');
     });
 
     it('should reject missing database', async () => {

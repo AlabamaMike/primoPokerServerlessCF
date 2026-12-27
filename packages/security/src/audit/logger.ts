@@ -1,4 +1,4 @@
-import { Context } from '@cloudflare/workers-types';
+
 
 /**
  * Security Audit Logger
@@ -58,12 +58,12 @@ export interface AuditEvent {
   timestamp: number;
   type: AuditEventType;
   severity: AuditSeverity;
-  userId?: string;
+  userId?: string | undefined;
   ipAddress?: string;
-  userAgent?: string;
+  userAgent?: string | undefined;
   metadata: Record<string, any>;
-  requestId?: string;
-  sessionId?: string;
+  requestId?: string | undefined;
+  sessionId?: string | undefined;
 }
 
 export interface AuditLoggerConfig {
@@ -76,7 +76,7 @@ export interface AuditLoggerConfig {
 }
 
 export class SecurityAuditLogger {
-  private config: Required<AuditLoggerConfig>;
+  private config: Required<Omit<AuditLoggerConfig,'r2Bucket'>> & Pick<AuditLoggerConfig,'r2Bucket'>;
   private eventBatch: AuditEvent[] = [];
   private flushTimer?: NodeJS.Timeout;
 
@@ -97,10 +97,10 @@ export class SecurityAuditLogger {
     severity: AuditSeverity,
     metadata: Record<string, any>,
     context?: {
-      userId?: string;
+      userId?: string | undefined;
       request?: Request;
-      requestId?: string;
-      sessionId?: string;
+      requestId?: string | undefined;
+      sessionId?: string | undefined;
     }
   ): Promise<void> {
     const event: AuditEvent = {
@@ -193,7 +193,7 @@ export class SecurityAuditLogger {
       eventTypeMap[type],
       AuditSeverity.WARNING,
       details,
-      { request }
+      request ? { request } : {}
     );
   }
 
@@ -205,7 +205,7 @@ export class SecurityAuditLogger {
     endTime?: number;
     type?: AuditEventType;
     severity?: AuditSeverity;
-    userId?: string;
+    userId?: string | undefined;
     limit?: number;
   }): Promise<AuditEvent[]> {
     // Flush any pending events first
@@ -337,7 +337,7 @@ export class SecurityAuditLogger {
   /**
    * Private helper methods
    */
-  private async flush(): Promise<void> {
+  async flush(): Promise<void> {
     if (this.eventBatch.length === 0) return;
 
     const events = [...this.eventBatch];
@@ -384,6 +384,7 @@ export class SecurityAuditLogger {
     this.flushTimer = setTimeout(() => {
       this.flush().catch(console.error);
     }, this.config.flushIntervalMs);
+    this.flushTimer.unref?.();
   }
 
   private generateEventId(): string {
@@ -392,7 +393,7 @@ export class SecurityAuditLogger {
 
   private extractIpAddress(request: Request): string {
     return request.headers.get('CF-Connecting-IP') ||
-           request.headers.get('X-Forwarded-For')?.split(',')[0].trim() ||
+           request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
            'unknown';
   }
 }

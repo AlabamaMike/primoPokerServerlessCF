@@ -70,6 +70,7 @@ export const PlayerSchema = z.object({
   isDealer: z.boolean().default(false),
   timeBank: z.number().int().nonnegative().default(30),
   lastAction: z.date().optional(),
+  createdAt: z.string().optional(),
 });
 
 /**

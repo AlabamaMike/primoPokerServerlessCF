@@ -51,10 +51,12 @@ describe('Logger Performance Benchmarks', () => {
 
   beforeAll(() => {
     // Mock console methods to suppress output
-    console.debug = jest.fn();
-    console.info = jest.fn();
-    console.warn = jest.fn();
-    console.error = jest.fn();
+    // Avoid retaining every log entry in mock call history during throughput tests.
+    console.log = () => {};
+    console.debug = () => {};
+    console.info = () => {};
+    console.warn = () => {};
+    console.error = () => {};
   });
 
   afterAll(() => {
@@ -106,6 +108,7 @@ describe('Logger Performance Benchmarks', () => {
       const iterations = 10000;
       const config: LoggerConfig = { minLevel: 'info' };
       
+      for (let i = 0; i < 1000; i++) new Logger(config);
       const start = performance.now();
       for (let i = 0; i < iterations; i++) {
         new Logger(config);
@@ -125,6 +128,7 @@ describe('Logger Performance Benchmarks', () => {
         enablePIIFiltering: true 
       };
       
+      for (let i = 0; i < 1000; i++) new Logger(config);
       const start = performance.now();
       for (let i = 0; i < iterations; i++) {
         new Logger(config);
@@ -148,6 +152,7 @@ describe('Logger Performance Benchmarks', () => {
         maxBufferSize: 5000
       };
       
+      for (let i = 0; i < 1000; i++) new Logger(config);
       const start = performance.now();
       for (let i = 0; i < iterations; i++) {
         new Logger(config);
@@ -379,21 +384,27 @@ describe('Logger Performance Benchmarks', () => {
         }
       };
 
-      // Test with PII filtering
       const loggerWithPII = new Logger({ minLevel: 'info', enablePIIFiltering: true });
-      const start1 = performance.now();
-      for (let i = 0; i < iterations; i++) {
-        loggerWithPII.info(testData.message, testData.context);
-      }
-      const duration1 = performance.now() - start1;
-
-      // Test without PII filtering
       const loggerWithoutPII = new Logger({ minLevel: 'info', enablePIIFiltering: false });
-      const start2 = performance.now();
-      for (let i = 0; i < iterations; i++) {
-        loggerWithoutPII.info(testData.message, testData.context);
+      const measure = (logger: Logger, count: number) => {
+        const start = performance.now();
+        for (let i = 0; i < count; i++) logger.info(testData.message, testData.context);
+        return performance.now() - start;
+      };
+
+      // Warm both paths, then interleave the same number of timed calls. This
+      // keeps scheduler contention from falling entirely on one configuration.
+      measure(loggerWithPII, 1000);
+      measure(loggerWithoutPII, 1000);
+      const samples = 20;
+      const batch = iterations / samples;
+      let duration1 = 0;
+      let duration2 = 0;
+      for (let i = 0; i < samples; i++) {
+        if (i % 2 === 0) duration1 += measure(loggerWithPII, batch);
+        duration2 += measure(loggerWithoutPII, batch);
+        if (i % 2 !== 0) duration1 += measure(loggerWithPII, batch);
       }
-      const duration2 = performance.now() - start2;
 
       const overhead = ((duration1 - duration2) / duration2) * 100;
       const opsWithPII = Math.round(iterations / (duration1 / 1000));

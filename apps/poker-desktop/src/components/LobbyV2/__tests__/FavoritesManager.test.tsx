@@ -197,7 +197,7 @@ describe('FavoritesManager', () => {
 
     it('should show table full state', () => {
       const fullTables = [...mockTables];
-      fullTables[0] = { ...fullTables[0], players: 9 };
+      fullTables[0] = { ...fullTables[0], players: 9, waitlist: 0 };
       
       mockUseLobbyStore.mockReturnValue({
         ...mockUseLobbyStore(),

@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { ErrorBoundary } from '../ErrorBoundary';
 
 // Component that throws an error
@@ -77,17 +77,15 @@ describe('ErrorBoundary', () => {
     
     expect(screen.getByText('Something went wrong')).toBeInTheDocument();
     
-    // Click retry button
-    const retryButton = screen.getByText('Try Again');
-    retryButton.click();
-    
-    // Re-render with no error
     rerender(
       <ErrorBoundary>
         <ThrowError shouldThrow={false} />
       </ErrorBoundary>
     );
-    
+
+    // Click retry button
+    const retryButton = screen.getByText('Try Again');
+    fireEvent.click(retryButton);
     expect(screen.getByText('No error')).toBeInTheDocument();
     expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
   });

@@ -73,7 +73,7 @@ describe('PlayerStatsCard', () => {
     render(<PlayerStatsCard {...defaultProps} />);
 
     expect(screen.getByText('🥇')).toBeInTheDocument(); // Gold medal for rank 1
-    expect(screen.getByText('#1').closest('div')).toBeInTheDocument(); // Overall rank
+    expect(screen.getAllByText('#1')[0].closest('div')).toBeInTheDocument(); // Overall rank
   });
 
   it('shows all three ranking categories', () => {

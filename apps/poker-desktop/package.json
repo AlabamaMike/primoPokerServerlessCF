@@ -10,7 +10,7 @@
     "build:vite": "vite build",
     "tauri": "tauri",
     "test": "vitest",
-    "test:ci": "vitest run --passWithNoTests",
+    "test:ci": "vitest run && jest --ci --runInBand",
     "test:lobby": "jest --config jest.config.lobby.cjs",
     "test:lobby:watch": "jest --config jest.config.lobby.cjs --watch",
     "test:lobby:coverage": "jest --config jest.config.lobby.cjs --coverage",

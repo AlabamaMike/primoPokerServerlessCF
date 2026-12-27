@@ -1,4 +1,4 @@
-import { Context } from '@cloudflare/workers-types';
+type Context = ExecutionContext;
 
 /**
  * Token Bucket Rate Limiter for Cloudflare Workers
@@ -206,7 +206,7 @@ function defaultIdentifierExtractor(request: Request, ctx: Context): string {
   const xForwardedFor = request.headers.get('X-Forwarded-For');
   if (xForwardedFor) {
     const ips = xForwardedFor.split(',');
-    return ips[0].trim();
+    return ips[0]!.trim();
   }
 
   // Last resort: use a generic identifier

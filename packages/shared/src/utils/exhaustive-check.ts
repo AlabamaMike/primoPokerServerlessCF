@@ -1,26 +1,12 @@
-/**
- * Utility for exhaustive type checking of discriminated unions
- * 
- * This function ensures that all cases of a discriminated union are handled.
- * TypeScript will give a compile-time error if any case is missed.
- * 
- * @example
- * ```typescript
- * function handleGamePhase(phase: GamePhase) {
- *   switch (phase) {
- *     case GamePhase.WAITING:
- *       return 'waiting';
- *     case GamePhase.PRE_FLOP:
- *       return 'pre-flop';
- *     // ... handle all other cases
- *     default:
- *       return assertNever(phase); // Compile error if any case is missed
- *   }
- * }
- * ```
- */
+// Import assertNever from types package to avoid duplication
+import { assertNever as assertNeverBase } from '@primo-poker/types';
+
+// Local wrapper that supports custom error messages
 export function assertNever(value: never, message?: string): never {
-  throw new Error(message ?? `Unexpected value: ${value}`);
+  if (message) {
+    throw new Error(message);
+  }
+  return assertNeverBase(value);
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useTableStore, mapApiTableToUiTable } from '../table-store';
-import { LobbyTable } from '../../services/lobby-service';
+import LobbyService, { LobbyTable } from '../../services/lobby-service';
 
 // Mock localStorage
 const localStorageMock = {
@@ -11,7 +11,7 @@ const localStorageMock = {
   length: 0,
   key: vi.fn()
 };
-global.localStorage = localStorageMock;
+vi.stubGlobal('localStorage', localStorageMock);
 
 // Mock LobbyService
 vi.mock('../../services/lobby-service', () => ({
@@ -19,10 +19,10 @@ vi.mock('../../services/lobby-service', () => ({
     async getTables() {
       return mockApiTables;
     }
-    async joinTable(tableId: string, buyIn: number) {
+    async joinTable() {
       return { success: true };
     }
-    async joinWaitlist(tableId: string) {
+    async joinWaitlist() {
       return { success: true, position: 3 };
     }
   }
@@ -164,7 +164,7 @@ describe('TableStore', () => {
 
     it('should handle fetch errors', async () => {
       // Mock error
-      vi.mocked(LobbyService.prototype.getTables).mockRejectedValueOnce(
+      vi.spyOn(LobbyService.prototype,'getTables').mockRejectedValueOnce(
         new Error('Network error')
       );
       
@@ -190,7 +190,7 @@ describe('TableStore', () => {
     });
 
     it('should handle join table errors', async () => {
-      vi.mocked(LobbyService.prototype.joinTable).mockResolvedValueOnce({
+      vi.spyOn(LobbyService.prototype,'joinTable').mockResolvedValueOnce({
         success: false,
         message: 'Insufficient funds'
       });

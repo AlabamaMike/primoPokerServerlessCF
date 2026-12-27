@@ -2,77 +2,94 @@ name: Claude Code Review
 
 on:
   pull_request:
-    types: [opened, synchronize]
-    # Optional: Only run on specific file changes
-    # paths:
-    #   - "src/**/*.ts"
-    #   - "src/**/*.tsx"
-    #   - "src/**/*.js"
-    #   - "src/**/*.jsx"
+    types: [opened, synchronize, reopened]
 
 jobs:
   claude-review:
-    # Optional: Filter by PR author
-    # if: |
-    #   github.event.pull_request.user.login == 'external-contributor' ||
-    #   github.event.pull_request.user.login == 'new-developer' ||
-    #   github.event.pull_request.author_association == 'FIRST_TIME_CONTRIBUTOR'
-    
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: read
       issues: read
-      id-token: write
-    
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
+      # Pin the official Linux build of Bun. The beta action downloaded it from
+      # bun.sh on every run and repeatedly timed out with HTTP 502.
+      - name: Install Bun for review
+        run: |
+          npm install --ignore-scripts --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/review" @oven/bun-linux-x64@1.4.4
+          "$RUNNER_TEMP/review/node_modules/@oven/bun-linux-x64/bin/bun" --version
+
       - name: Run Claude Code Review
         id: claude-review
-        uses: anthropics/claude-code-action@beta
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-
-          # Optional: Specify model (defaults to Claude Sonnet 4, uncomment for Claude Opus 4)
-          # model: "claude-opus-4-20250514"
-          
-          # Direct prompt for automated review (no @claude mention needed)
-          direct_prompt: |
+          # A read-only GITHUB_TOKEN lets a PR that edits this workflow exercise
+          # the review without requesting a separate OIDC app token.
+          github_token: ${{ github.token }}
+          path_to_bun_executable: ${{ runner.temp }}/review/node_modules/@oven/bun-linux-x64/bin/bun
+          # Supply exactly one supported credential. Prefer a repository API key
+          # when configured, otherwise use the Claude Code setup token.
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.ANTHROPIC_API_KEY == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          prompt: |
+            Review the changes for ${{ github.repository }} pull request #${{ github.event.pull_request.number }}.
             Please review this pull request and provide feedback on:
             - Code quality and best practices
             - Potential bugs or issues
             - Performance considerations
             - Security concerns
             - Test coverage
-            
+
             Be constructive and helpful in your feedback.
 
-          # Optional: Use sticky comments to make Claude reuse the same comment on subsequent pushes to the same PR
-          # use_sticky_comment: true
-          
-          # Optional: Customize review based on file types
-          # direct_prompt: |
-          #   Review this PR focusing on:
-          #   - For TypeScript files: Type safety and proper interface usage
-          #   - For API endpoints: Security, input validation, and error handling
-          #   - For React components: Performance, accessibility, and best practices
-          #   - For tests: Coverage, edge cases, and test quality
-          
-          # Optional: Different prompts for different authors
-          # direct_prompt: |
-          #   ${{ github.event.pull_request.author_association == 'FIRST_TIME_CONTRIBUTOR' && 
-          #   'Welcome! Please review this PR from a first-time contributor. Be encouraging and provide detailed explanations for any suggestions.' ||
-          #   'Please provide a thorough code review focusing on our coding standards and best practices.' }}
-          
-          # Optional: Add specific tools for running tests or linting
-          # allowed_tools: "Bash(npm run test),Bash(npm run lint),Bash(npm run typecheck)"
-          
-          # Optional: Skip review for certain conditions
-          # if: |
-          #   !contains(github.event.pull_request.title, '[skip-review]') &&
-          #   !contains(github.event.pull_request.title, '[WIP]')
+      - name: Verify Claude completed the review
+        if: ${{ always() && !cancelled() }}
+        env:
+          AUTH_METHOD: ${{ secrets.ANTHROPIC_API_KEY != '' && 'ANTHROPIC_API_KEY' || 'CLAUDE_CODE_OAUTH_TOKEN' }}
+          REPORT: ${{ steps.claude-review.outputs.execution_file }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, sys
 
+          def fail(reason):
+              sys.exit("::error::" + reason)
+
+          # Never print raw conversations, API responses or credentials.
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"]).resolve()
+          report = pathlib.Path(os.environ.get("REPORT") or temp / "claude-execution-output.json").resolve()
+          if not report.is_relative_to(temp) or not report.is_file():
+              fail("Claude did not produce a review report. Check the setup and authentication steps.")
+          try:
+              records = json.loads(report.read_text())
+          except (ValueError, OSError):
+              fail("Claude produced an unreadable review report.")
+          if not isinstance(records, list):
+              records = [records]
+          result = next((r for r in reversed(records) if isinstance(r, dict) and r.get("type") == "result"), {})
+          if result.get("is_error") is False and result.get("subtype") == "success" and result.get("result"):
+              print("Claude returned a completed review.")
+              sys.exit(0)
+          errors = [r for r in records if isinstance(r, dict) and r.get("error")]
+          detail = json.dumps([result, errors]).lower()
+          credential = os.environ["AUTH_METHOD"]
+          for pattern, message in [
+              (r"expired|revoked", f"Claude credentials have expired or been revoked. Renew {credential}."),
+              (r"unauthorized|authentication_error|invalid (?:oauth|api)|not logged in|401", f"Claude rejected its credentials. Check {credential}."),
+              (r"rate.limit|usage.limit|hit your|429", "Claude usage limit reached. Retry after the limit resets."),
+              (r"billing|credit balance|quota", "Check Claude account billing or quota."),
+              (r"permission_error|forbidden|403", "Claude access was denied. Check account and organization permissions."),
+              (r"not_found_error|model.*not available|404", "Check whether the configured Claude model is available."),
+              (r"overloaded|server_error|529|503", "Claude service unavailable. Retry when service recovers."),
+          ]:
+              if re.search(pattern, detail):
+                  fail(message)
+          fail("Claude returned no successful review. Check account access and the action version.")
+          PY

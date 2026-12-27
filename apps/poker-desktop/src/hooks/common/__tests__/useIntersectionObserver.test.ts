@@ -1,4 +1,4 @@
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { useIntersectionObserver } from '../useIntersectionObserver';
 
 // Mock IntersectionObserver
@@ -23,21 +23,22 @@ describe('useIntersectionObserver', () => {
   it('should return a ref and isIntersecting state', () => {
     const { result } = renderHook(() => useIntersectionObserver());
     
-    expect(result.current).toHaveProperty('ref');
-    expect(result.current).toHaveProperty('isIntersecting');
-    expect(result.current.ref.current).toBeNull();
-    expect(result.current.isIntersecting).toBe(false);
+    expect(result.current).toHaveLength(2);
+    expect(result.current[0].current).toBeNull();
+    expect(result.current[1]).toBe(false);
   });
 
   it('should create IntersectionObserver with default options', () => {
-    renderHook(() => useIntersectionObserver());
+    const { result, rerender } = renderHook(() => useIntersectionObserver());
     
+    result.current[0].current = document.createElement('div');
+    rerender();
     expect(mockIntersectionObserver).toHaveBeenCalledWith(
       expect.any(Function),
       {
         root: null,
         rootMargin: '0px',
-        threshold: 0
+        threshold: 0.01
       }
     );
   });
@@ -49,8 +50,10 @@ describe('useIntersectionObserver', () => {
       threshold: 0.5
     };
     
-    renderHook(() => useIntersectionObserver(customOptions));
+    const { result, rerender } = renderHook(() => useIntersectionObserver(customOptions));
     
+    result.current[0].current = document.createElement('div');
+    rerender();
     expect(mockIntersectionObserver).toHaveBeenCalledWith(
       expect.any(Function),
       customOptions
@@ -58,40 +61,44 @@ describe('useIntersectionObserver', () => {
   });
 
   it('should observe element when ref is set', () => {
-    const { result } = renderHook(() => useIntersectionObserver());
+    const { result, rerender } = renderHook(() => useIntersectionObserver());
     
     const element = document.createElement('div');
-    result.current.ref.current = element;
+    result.current[0].current = element;
     
     // Trigger effect by rerendering
-    renderHook(() => useIntersectionObserver());
+    rerender();
     
     expect(mockObserve).toHaveBeenCalledWith(element);
   });
 
   it('should disconnect observer on unmount', () => {
-    const { unmount } = renderHook(() => useIntersectionObserver());
+    const { result, rerender, unmount } = renderHook(() => useIntersectionObserver());
     
+    result.current[0].current = document.createElement('div');
+    rerender();
     unmount();
     
     expect(mockDisconnect).toHaveBeenCalled();
   });
 
   it('should update isIntersecting when element intersects', () => {
-    const { result } = renderHook(() => useIntersectionObserver());
+    const { result, rerender } = renderHook(() => useIntersectionObserver());
     
+    result.current[0].current = document.createElement('div');
+    rerender();
     // Get the callback passed to IntersectionObserver
     const observerCallback = mockIntersectionObserver.mock.calls[0][0];
     
     // Simulate intersection
-    observerCallback([{ isIntersecting: true }]);
+    act(() => observerCallback([{ isIntersecting: true }]));
     
-    expect(result.current.isIntersecting).toBe(true);
+    expect(result.current[1]).toBe(true);
     
     // Simulate no intersection
-    observerCallback([{ isIntersecting: false }]);
+    act(() => observerCallback([{ isIntersecting: false }]));
     
-    expect(result.current.isIntersecting).toBe(false);
+    expect(result.current[1]).toBe(false);
   });
 
   it('should unobserve previous element when ref changes', () => {
@@ -101,11 +108,11 @@ describe('useIntersectionObserver', () => {
     const element2 = document.createElement('div');
     
     // Set first element
-    result.current.ref.current = element1;
+    result.current[0].current = element1;
     rerender();
     
     // Set second element
-    result.current.ref.current = element2;
+    result.current[0].current = element2;
     rerender();
     
     expect(mockUnobserve).toHaveBeenCalledWith(element1);
@@ -115,7 +122,7 @@ describe('useIntersectionObserver', () => {
   it('should handle null ref', () => {
     const { result, rerender } = renderHook(() => useIntersectionObserver());
     
-    result.current.ref.current = null;
+    result.current[0].current = null;
     rerender();
     
     expect(mockObserve).not.toHaveBeenCalled();

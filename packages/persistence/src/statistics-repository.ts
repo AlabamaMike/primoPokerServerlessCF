@@ -20,24 +20,8 @@ export interface IPlayerStatisticsRepository {
   getLeaderboard(query: StatsQuery): Promise<PlayerStatsView[]>;
 }
 
-export interface ISessionStatisticsRepository {
-  findById(id: string): Promise<SessionStatistics | null>;
-  findByPlayer(playerId: string, limit?: number): Promise<SessionStatistics[]>;
-  findActiveSession(playerId: string, tableId: string): Promise<SessionStatistics | null>;
-  create(session: Omit<SessionStatistics, 'id' | 'createdAt' | 'updatedAt'>): Promise<SessionStatistics>;
-  update(id: string, updates: Partial<SessionStatistics>): Promise<SessionStatistics>;
-  endSession(id: string, cashOutAmount: number): Promise<SessionStatistics>;
-  delete(id: string): Promise<void>;
-}
-
-export interface IHandStatisticsRepository {
-  findById(id: string): Promise<HandStatistics | null>;
-  findByHand(handId: string): Promise<HandStatistics[]>;
-  findByPlayer(playerId: string, limit?: number): Promise<HandStatistics[]>;
-  create(hand: Omit<HandStatistics, 'id' | 'createdAt'>): Promise<HandStatistics>;
-  createBatch(hands: Omit<HandStatistics, 'id' | 'createdAt'>[]): Promise<HandStatistics[]>;
-  delete(id: string): Promise<void>;
-}
+import type { ISessionStatisticsRepository, IHandStatisticsRepository } from '@primo-poker/shared';
+export type { ISessionStatisticsRepository, IHandStatisticsRepository } from '@primo-poker/shared';
 
 // Cloudflare D1 implementations
 export class D1PlayerStatisticsRepository implements IPlayerStatisticsRepository {

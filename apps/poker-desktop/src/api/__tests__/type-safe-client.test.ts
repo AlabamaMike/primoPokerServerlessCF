@@ -109,8 +109,9 @@ describe('TypeSafeApiClient', () => {
         })
       } as Response)
 
-      await expect(client.get('/api/protected')).rejects.toThrow(AuthenticationError)
-      await expect(client.get('/api/protected')).rejects.toMatchObject({
+      const pending = client.get('/api/protected')
+      await expect(pending).rejects.toThrow(AuthenticationError)
+      await expect(pending).rejects.toMatchObject({
         code: ErrorCode.AUTH_INVALID_TOKEN,
         message: 'Invalid token',
         httpStatus: 401
@@ -130,8 +131,9 @@ describe('TypeSafeApiClient', () => {
         })
       } as Response)
 
-      await expect(client.post('/api/users', {})).rejects.toThrow(ValidationError)
-      await expect(client.post('/api/users', {})).rejects.toMatchObject({
+      const pending = client.post('/api/users', {})
+      await expect(pending).rejects.toThrow(ValidationError)
+      await expect(pending).rejects.toMatchObject({
         code: ErrorCode.VALIDATION_FAILED,
         message: 'Invalid input',
         httpStatus: 400,
@@ -142,8 +144,9 @@ describe('TypeSafeApiClient', () => {
     it('should throw ConnectionError for network failures', async () => {
       mockFetch.mockRejectedValueOnce(new Error('Network error'))
 
-      await expect(client.get('/api/test')).rejects.toThrow(ConnectionError)
-      await expect(client.get('/api/test')).rejects.toMatchObject({
+      const pending = client.get('/api/test')
+      await expect(pending).rejects.toThrow(ConnectionError)
+      await expect(pending).rejects.toMatchObject({
         code: ErrorCode.CONNECTION_FAILED,
         message: 'Network error',
         httpStatus: 503
@@ -158,10 +161,13 @@ describe('TypeSafeApiClient', () => {
       })
 
       // Mock fetch that never resolves
-      mockFetch.mockImplementationOnce(() => new Promise(() => {}))
+      mockFetch.mockImplementationOnce((_, init) => new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      }))
 
-      await expect(shortTimeoutClient.get('/api/slow')).rejects.toThrow(ConnectionError)
-      await expect(shortTimeoutClient.get('/api/slow')).rejects.toMatchObject({
+      const pending = shortTimeoutClient.get('/api/slow')
+      await expect(pending).rejects.toThrow(ConnectionError)
+      await expect(pending).rejects.toMatchObject({
         code: ErrorCode.CONNECTION_TIMEOUT,
         message: 'Request timeout'
       })
@@ -179,8 +185,9 @@ describe('TypeSafeApiClient', () => {
         })
       } as Response)
 
-      await expect(client.get('/api/test')).rejects.toThrow(SystemError)
-      await expect(client.get('/api/test')).rejects.toMatchObject({
+      const pending = client.get('/api/test')
+      await expect(pending).rejects.toThrow(SystemError)
+      await expect(pending).rejects.toMatchObject({
         code: ErrorCode.INTERNAL_ERROR,
         message: 'Database connection failed',
         httpStatus: 500
@@ -255,13 +262,9 @@ describe('TypeSafeApiClient', () => {
         })
       } as Response)
 
-      await expect(
-        client.get('/api/user', { schema: ResponseSchema })
-      ).rejects.toThrow(ValidationError)
-
-      await expect(
-        client.get('/api/user', { schema: ResponseSchema })
-      ).rejects.toMatchObject({
+      const pending = client.get('/api/user', { schema: ResponseSchema })
+      await expect(pending).rejects.toThrow(ValidationError)
+      await expect(pending).rejects.toMatchObject({
         code: ErrorCode.VALIDATION_FAILED,
         message: expect.stringContaining('Response validation failed')
       })

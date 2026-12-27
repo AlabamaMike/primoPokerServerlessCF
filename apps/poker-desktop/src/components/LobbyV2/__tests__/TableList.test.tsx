@@ -33,6 +33,8 @@ describe('TableList', () => {
       handsPerHour: 60,
       waitlist: 2,
       gameType: 'holdem',
+      features: [],
+      speed: 'normal',
       isFavorite: false
     },
     {
@@ -45,6 +47,8 @@ describe('TableList', () => {
       handsPerHour: 80,
       waitlist: 0,
       gameType: 'holdem',
+      features: [],
+      speed: 'normal',
       isFavorite: true
     },
     {
@@ -57,6 +61,8 @@ describe('TableList', () => {
       handsPerHour: 50,
       waitlist: 1,
       gameType: 'plo',
+      features: [],
+      speed: 'normal',
       isFavorite: false
     }
   ];
@@ -75,6 +81,7 @@ describe('TableList', () => {
       statsError: null,
       waitlistPositions: [],
       toggleFavorite: jest.fn(),
+      favoriteTables: ['table-2'],
       favoriteTableIds: new Set(['table-2'])
     });
   });
@@ -178,12 +185,8 @@ describe('TableList', () => {
 
       const stakesHeader = screen.getByText(/Stakes/);
       
-      // First click - should maintain asc order
+      expect(screen.getByTestId('sort-indicator-stakes')).not.toHaveClass('rotate-180');
       fireEvent.click(stakesHeader);
-      
-      // Second click - should reverse to desc order
-      fireEvent.click(stakesHeader);
-      
       expect(screen.getByTestId('sort-indicator-stakes')).toHaveClass('rotate-180');
     });
 
@@ -295,12 +298,12 @@ describe('TableList', () => {
         />
       );
 
-      expect(screen.getByText('No tables match your filters')).toBeInTheDocument();
+      expect(screen.getByText('No tables found')).toBeInTheDocument();
     });
   });
 
   describe('Favorites', () => {
-    it('should display favorite indicator for favorite tables', () => {
+    it('should display favorite indicator for favorite tables', async () => {
       render(
         <TableList 
           apiUrl="http://test.com" 
@@ -309,11 +312,12 @@ describe('TableList', () => {
         />
       );
 
+      await screen.findByTestId('favorite-star');
       const favoriteRow = screen.getByTestId('table-row-table-2');
       expect(favoriteRow.querySelector('[data-testid="favorite-star"]')).toBeInTheDocument();
     });
 
-    it('should toggle favorite status when clicking star', () => {
+    it('should toggle favorite status when clicking star', async () => {
       const toggleFavorite = jest.fn();
       mockUseLobbyStore.mockReturnValue({
         ...mockUseLobbyStore(),
@@ -328,7 +332,7 @@ describe('TableList', () => {
         />
       );
 
-      const favoriteButton = screen.getByTestId('favorite-button-table-1');
+      const favoriteButton = await screen.findByTestId('favorite-button-table-1');
       fireEvent.click(favoriteButton);
       
       expect(toggleFavorite).toHaveBeenCalledWith('table-1');
@@ -336,6 +340,7 @@ describe('TableList', () => {
   });
 
   describe('ResizeObserver Behavior', () => {
+    const originalResizeObserver = global.ResizeObserver;
     let mockResizeObserver: jest.Mock;
     let resizeCallback: ResizeObserverCallback;
 
@@ -353,7 +358,7 @@ describe('TableList', () => {
 
     afterEach(() => {
       // @ts-ignore
-      delete global.ResizeObserver;
+      global.ResizeObserver = originalResizeObserver;
     });
 
     it('should update dimensions when container resizes', async () => {
@@ -389,11 +394,7 @@ describe('TableList', () => {
 
     it('should handle zero-height container gracefully', () => {
       // Mock container with zero height
-      const mockElement = document.createElement('div');
-      Object.defineProperty(mockElement, 'clientHeight', { value: 0 });
-      Object.defineProperty(mockElement, 'clientWidth', { value: 800 });
-      
-      jest.spyOn(React, 'useRef').mockReturnValueOnce({ current: mockElement });
+      jest.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(0);
 
       render(
         <TableList 
@@ -403,9 +404,9 @@ describe('TableList', () => {
         />
       );
 
-      // Should not render virtual list with zero height
+      // A collapsed container still has tables.
       expect(screen.queryByTestId('virtual-list')).not.toBeInTheDocument();
-      expect(screen.getByText('No tables match your filters')).toBeInTheDocument();
+      expect(screen.queryByText('No tables found')).not.toBeInTheDocument();
     });
 
     it('should cleanup ResizeObserver on unmount', () => {
@@ -446,7 +447,7 @@ describe('TableList', () => {
 
       // Should show empty state, not virtual list
       expect(screen.queryByTestId('virtual-list')).not.toBeInTheDocument();
-      expect(screen.getByText('No tables match your filters')).toBeInTheDocument();
+      expect(screen.getByText('No tables found')).toBeInTheDocument();
     });
 
     it('should handle very rapid scrolling without performance issues', async () => {
@@ -567,11 +568,7 @@ describe('TableList', () => {
 
     it('should gracefully handle negative or invalid dimensions', () => {
       // Mock container with invalid dimensions
-      const mockElement = document.createElement('div');
-      Object.defineProperty(mockElement, 'clientHeight', { value: -100 });
-      Object.defineProperty(mockElement, 'clientWidth', { value: -100 });
-      
-      jest.spyOn(React, 'useRef').mockReturnValueOnce({ current: mockElement });
+      jest.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(-100);
 
       render(
         <TableList 
@@ -586,3 +583,10 @@ describe('TableList', () => {
     });
   });
 });
+
+beforeEach(() => {
+  global.ResizeObserver = jest.fn(() => ({ observe: jest.fn(), disconnect: jest.fn(), unobserve: jest.fn() }));
+  jest.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(600);
+  jest.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+});
+afterEach(() => jest.restoreAllMocks());

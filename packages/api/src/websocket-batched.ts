@@ -159,7 +159,8 @@ export class BatchingWebSocketManager extends CompressedWebSocketManager {
     const state = this.connectionStates.get(connectionId);
     if (!state || state.queue.length === 0) return;
 
-    const connection = this.getConnectionInfo(this.getConnectionById(connectionId));
+    const ws = this.getConnectionById(connectionId);
+    const connection = ws && this.getConnectionInfo(ws);
     if (!connection || connection.ws.readyState !== 1) { // 1 = OPEN
       state.queue = [];
       return;

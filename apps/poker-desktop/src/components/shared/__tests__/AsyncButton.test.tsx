@@ -29,7 +29,7 @@ describe('AsyncButton', () => {
       </AsyncButton>
     );
     
-    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(screen.getByRole('button')).toHaveTextContent('Loading...');
   });
 
   it('should be disabled when isLoading is true', () => {

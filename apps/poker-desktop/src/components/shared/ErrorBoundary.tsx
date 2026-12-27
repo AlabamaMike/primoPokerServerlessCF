@@ -37,7 +37,7 @@ export class ErrorBoundary extends Component<Props, State> {
         <ErrorMessage
           error={this.state.error || new Error('An unexpected error occurred')}
           title="Something went wrong"
-          retry={() => this.setState({ hasError: false, error: null })}
+          onRetry={() => this.setState({ hasError: false, error: null })}
         />
       );
     }

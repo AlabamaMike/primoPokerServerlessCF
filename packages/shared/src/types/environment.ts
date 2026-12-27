@@ -22,6 +22,7 @@ export interface WorkerEnvironment {
   LOBBY_COORDINATOR: DurableObjectNamespace;
   PROFILE_DO: DurableObjectNamespace;
   CACHE_DO: DurableObjectNamespace;
+  WALLET_DO: DurableObjectNamespace;
   PERFORMANCE_MONITOR: DurableObjectNamespace;
   
   // Queues
@@ -32,6 +33,7 @@ export interface WorkerEnvironment {
   
   // Secrets
   JWT_SECRET: string;
+  WALLET_HMAC_SECRET: string;
   DATABASE_ENCRYPTION_KEY: string;
   ANTHROPIC_API_KEY?: string;
   

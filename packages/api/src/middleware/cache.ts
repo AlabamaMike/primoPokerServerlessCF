@@ -4,7 +4,7 @@
  * Example of how to use the CacheDO for caching API responses
  */
 
-import { Request as IttyRequest } from 'itty-router';
+import { IRequest as IttyRequest } from 'itty-router';
 import { CacheHelper } from '@primo-poker/persistence';
 import { logger } from '@primo-poker/core';
 
@@ -21,7 +21,7 @@ export interface CacheOptions {
  * router.get('/api/expensive-operation', cacheMiddleware({ ttl: 300000 }), handler);
  */
 export function cacheMiddleware(options: CacheOptions = {}) {
-  return async (req: IttyRequest) => {
+  return async (req: IttyRequest): Promise<Response | void> => {
     const env = (req as any).env;
     if (!env?.CACHE_DO) {
       // Skip caching if CacheDO is not available

@@ -20,6 +20,8 @@ const ALLOWED_TABLE_FIELDS = new Set([
   'avgPot',
   'handsPerHour',
   'playerIds',
+  'playerList',
+  'bettingStructure',
   'currency'
 ])
 

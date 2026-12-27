@@ -84,7 +84,7 @@ describe('PokerGame Enhanced Tests', () => {
       players[0]!.chipCount = 100;
       players[1]!.chipCount = 250;
       players[2]!.chipCount = 500;
-      game = new PokerGame(tableConfig, players.slice(0, 3));
+      game = new PokerGame(tableConfig, players.slice(0, 3), 0);
 
       await game.dealCards();
       let gameState = game.getGameState();
@@ -96,19 +96,23 @@ describe('PokerGame Enhanced Tests', () => {
 
       // Player 2 goes all-in
       gameState = game.getGameState();
-      const result2 = await game.processBet(gameState.activePlayerId!, 250);
+      const result2 = await game.processBet(gameState.activePlayerId!, 245);
       expect(result2.success).toBe(true);
       expect(result2.playerChips).toBe(0);
 
       // Player 3 calls
       gameState = game.getGameState();
-      const result3 = await game.processBet(gameState.activePlayerId!, 250);
+      const result3 = await game.processBet(gameState.activePlayerId!, 240);
       expect(result3.success).toBe(true);
 
       // Verify side pots are created
       gameState = game.getGameState();
       expect(gameState.sidePots).toBeDefined();
-      expect(gameState.sidePots.length).toBeGreaterThan(0);
+      expect(gameState.sidePots).toEqual([300]);
+      expect(gameState.phase).toBe(GamePhase.SHOWDOWN);
+      const {winners}=await game.evaluateShowdown();
+      expect(winners.reduce((sum,w)=>sum+w.winAmount,0)).toBe(600);
+      expect(players[0]!.chipCount).toBeLessThanOrEqual(300);
     });
   });
 
@@ -117,23 +121,19 @@ describe('PokerGame Enhanced Tests', () => {
       const dealerPositions: string[] = [];
       
       for (let i = 0; i < players.length * 2; i++) {
-        const gameState = game.getGameState();
-        dealerPositions.push(gameState.dealerId);
-        
-        // Deal and complete a quick hand
+        // The host supplies the next button when it creates a new hand.
+        const seats=players.map(p=>({...p}));
+        game = new PokerGame(tableConfig, seats, i % seats.length);
+        const state = game.getGameState();
+        dealerPositions.push(state.dealerId);
+        expect(state.dealerId).toBe(seats[i%seats.length]!.id);
         await game.dealCards();
-        
-        // Everyone folds to big blind
-        let state = game.getGameState();
-        while (state.phase !== GamePhase.FINISHED && state.activePlayerId) {
-          await game.processBet(state.activePlayerId, 0); // fold
-          state = game.getGameState();
+        for(let j=1;j<seats.length;j++) {
+          expect((await game.processBet(game.getGameState().activePlayerId!,0)).success).toBe(true);
         }
-        
-        // Start new hand
-        game = new PokerGame(tableConfig, players);
+        expect(game.getGameState().phase).toBe(GamePhase.FINISHED);
+        expect(seats.reduce((sum,p)=>sum+p.chipCount,0)).toBe(3000);
       }
-      
       // Verify button rotated through all positions
       const uniquePositions = new Set(dealerPositions);
       expect(uniquePositions.size).toBe(players.length);
@@ -293,7 +293,7 @@ describe('PokerGame Enhanced Tests', () => {
       await game.dealCards();
       
       // Complete pre-flop
-      await completeRound(game, players, GamePhase.PRE_FLOP, true);
+      await completeRound(game, players, GamePhase.PRE_FLOP);
       
       let gameState = game.getGameState();
       expect(gameState.phase).toBe(GamePhase.FLOP);
@@ -322,15 +322,15 @@ async function completeRound(
   players: Player[],
   expectedPhase: GamePhase,
   allCheck = false
-): Promise<any> {
+): Promise<ReturnType<PokerGame['getGameState']>> {
   let gameState = game.getGameState();
-  const activePlayers = players.filter(p => p.status === PlayerStatus.ACTIVE);
-  
-  while (gameState.phase === expectedPhase && gameState.activePlayerId) {
-    const action = allCheck ? 0 : gameState.currentBet;
-    await game.processBet(gameState.activePlayerId, action);
-    gameState = game.getGameState();
+  for (let i=0; i<players.length && gameState.phase===expectedPhase; i++) {
+    const id=gameState.activePlayerId!;
+    const paid = expectedPhase !== GamePhase.PRE_FLOP ? 0 :
+      id === gameState.bigBlindId ? 10 : id === gameState.smallBlindId ? 5 : 0;
+    const result=await game.processBet(id,allCheck ? 0 : gameState.currentBet-paid);
+    expect(result.success).toBe(true);
+    gameState=game.getGameState();
   }
-  
   return gameState;
 }

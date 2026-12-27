@@ -1,3 +1,4 @@
+import {CryptoHelpers} from '../crypto-helpers';
 /**
  * SecureShuffle Unit Tests
  * 
@@ -155,7 +156,9 @@ describe('SecureShuffle', () => {
     it('should demonstrate uniform distribution over many shuffles', async () => {
       const arraySize = 5;
       const array = createTestArray(arraySize);
-      const iterations = 1000;
+      // Each of the 25 counts has mean n/5 and standard deviation sqrt(0.16 * n).
+      // At 5,000 trials the same 20% limit is over 7 standard deviations away.
+      const iterations = 5000;
       const positionCounts: Map<number, Map<number, number>> = new Map();
 
       // Initialize position tracking
@@ -344,18 +347,18 @@ describe('SecureShuffle', () => {
     });
 
     it('should use more entropy for difficult array sizes', async () => {
-      // Array sizes that require more rejection sampling
-      const easySize = 16; // Power of 2
-      const hardSize = 17; // Prime number
-
-      const easyResult = await SecureShuffle.shuffle(createTestArray(easySize));
-      const hardResult = await SecureShuffle.shuffle(createTestArray(hardSize));
-
-      // Hard size should use more entropy on average
-      const easyEntropyPerElement = easyResult.shuffleProof.entropyUsed / easySize;
-      const hardEntropyPerElement = hardResult.shuffleProof.entropyUsed / hardSize;
-
-      expect(hardEntropyPerElement).toBeGreaterThanOrEqual(easyEntropyPerElement);
+      // Give both runs identical accepted draws, plus one rejected first
+      // draw for the 17-element range. Comparing two random runs is flaky.
+      const draws=jest.spyOn(CryptoHelpers,'generateSecureBytes').mockImplementation(n=>new Uint8Array(n));
+      try {
+        const easy = await SecureShuffle.shuffle(createTestArray(16));
+        draws.mockImplementationOnce(n=>new Uint8Array(n).fill(255));
+        const hard = await SecureShuffle.shuffle(createTestArray(17));
+        expect(easy.shuffleProof.entropyUsed).toBe(15);
+        expect(hard.shuffleProof.entropyUsed).toBe(17);
+      } finally {
+        draws.mockRestore();
+      }
     });
   });
 

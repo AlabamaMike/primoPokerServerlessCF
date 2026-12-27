@@ -55,7 +55,7 @@ export class DeckManager implements GameDeck {
     for (let i = this.cards.length - 1; i > 0; i--) {
       // Use crypto.getRandomValues instead of Math.random()
       const randomBytes = crypto.getRandomValues(new Uint32Array(1));
-      const j = Math.floor(((randomBytes[0] ?? 0) / 0xFFFFFFFF) * (i + 1));
+      const j = Math.floor(((randomBytes[0] ?? 0) / 0x100000000) * (i + 1));
       const temp = this.cards[i]!
       this.cards[i] = this.cards[j]!
       this.cards[j] = temp

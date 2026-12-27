@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { useFilterStore } from '../filter-store';
+
 import { Filters } from '../../components/LobbyV2/types';
 
 // Mock localStorage
@@ -11,7 +11,8 @@ const localStorageMock = {
   length: 0,
   key: vi.fn()
 };
-global.localStorage = localStorageMock;
+vi.stubGlobal('localStorage', localStorageMock);
+const { useFilterStore } = await import('../filter-store');
 
 const defaultFilters: Filters = {
   gameTypes: ['nlhe'],
@@ -140,7 +141,7 @@ describe('FilterStore', () => {
         }
       };
       
-      localStorageMock.getItem.mockReturnValue(JSON.stringify(savedFilters));
+      localStorageMock.getItem.mockReturnValue(JSON.stringify({state:savedFilters,version:0}));
       
       // Reinitialize store
       useFilterStore.persist.rehydrate();

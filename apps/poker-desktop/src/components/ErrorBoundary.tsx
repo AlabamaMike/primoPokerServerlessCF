@@ -97,7 +97,7 @@ export class ErrorBoundary extends Component<Props, State> {
     };
 
     // Log to console in development
-    if (import.meta.env.DEV) {
+    if (process.env.NODE_ENV === 'development') {
       console.log('Error Report:', errorReport);
     }
 
@@ -164,7 +164,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 We encountered an unexpected error. Please try refreshing the page.
               </p>
               
-              {import.meta.env.DEV && (
+              {process.env.NODE_ENV === 'development' && (
                 <details className="text-left mb-4">
                   <summary className="cursor-pointer text-sm text-gray-500 hover:text-gray-700">
                     Error details (development only)

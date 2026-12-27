@@ -149,6 +149,8 @@ describe('MessageList', () => {
     
     const container = screen.getByTestId('message-list');
     
+    Object.defineProperty(container, 'scrollHeight', { value: 1000 });
+    Object.defineProperty(container, 'clientHeight', { value: 200 });
     // Simulate scrolling up
     fireEvent.scroll(container, { target: { scrollTop: 0 } });
     

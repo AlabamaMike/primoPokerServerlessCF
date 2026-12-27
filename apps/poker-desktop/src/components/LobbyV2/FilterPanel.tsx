@@ -34,6 +34,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
       </button>
       <div
         id={`section-${title.toLowerCase().replace(/\s/g, '-')}`}
+        hidden={!isOpen}
         className={`space-y-2 transition-all ${isOpen ? 'block' : 'hidden'}`}
         role="region"
         aria-label={ariaLabel}

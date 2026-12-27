@@ -278,9 +278,9 @@ export class WebSocketManager {
   private setupWebSocketHandlers(client: GameClient): void {
     const { connection, playerId } = client
 
-    connection.onmessage = (event) => {
+    connection.addEventListener('message', (event) => {
       try {
-        const message = JSON.parse(event.data)
+        const message = JSON.parse(String(event.data))
         this.handleClientMessage(client, message)
       } catch (error) {
         logger.error('Error parsing WebSocket message', error, {
@@ -288,9 +288,9 @@ export class WebSocketManager {
           rawData: event.data
         })
       }
-    }
+    })
 
-    connection.onclose = () => {
+    connection.addEventListener('close', () => {
       client.isConnected = false
       logger.info('WebSocket connection closed', {
         username: client.username,
@@ -304,22 +304,22 @@ export class WebSocketManager {
           this.removeClient(playerId)
         }
       }, this.connectionTimeout)
-    }
+    })
 
-    connection.onerror = (error) => {
+    connection.addEventListener('error', (error) => {
       logger.error('WebSocket connection error', error, {
         playerId,
         username: client.username,
         tableId: client.tableId
       })
       client.isConnected = false
-    }
+    })
 
-    connection.onopen = () => {
+    connection.addEventListener('open', () => {
       client.isConnected = true
       client.lastPing = Date.now()
       client.lastPong = Date.now()
-    }
+    })
   }
 
   /**
@@ -508,7 +508,7 @@ export class WebSocketManager {
           client.lastPing = now
         }
       }
-    }, this.heartbeatInterval / 2)
+    }, this.heartbeatInterval / 2).unref?.()
   }
 
   /**
@@ -533,6 +533,6 @@ export class WebSocketManager {
           this.messageHistory.delete(tableId)
         }
       }
-    }, 5 * 60 * 1000) // Every 5 minutes
+    }, 5 * 60 * 1000).unref?.() // Every 5 minutes
   }
 }

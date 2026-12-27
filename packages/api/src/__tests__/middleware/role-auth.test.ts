@@ -107,55 +107,16 @@ describe('Role Authorization Middleware', () => {
   })
 
   describe('requireAdmin', () => {
-    it('should allow access for admin role', async () => {
-      const user: AuthUser = {
-        playerId: 'user1',
-        username: 'testuser',
-        email: 'test@example.com',
-        roles: ['admin']
-      }
-      mockContext.get.mockReturnValue(user)
-
-      await requireAdmin(mockContext as Context, mockNext)
-
-      expect(mockNext).toHaveBeenCalled()
-      expect(mockContext.json).not.toHaveBeenCalled()
+    it.each(['admin','superadmin'])('allows %s through the itty-router middleware',role=>{
+      expect(requireAdmin({user:{roles:[role]}} as Parameters<typeof requireAdmin>[0])).toBeUndefined()
     })
-
-    it('should allow access for superadmin role', async () => {
-      const user: AuthUser = {
-        playerId: 'user1',
-        username: 'testuser',
-        email: 'test@example.com',
-        roles: ['superadmin']
-      }
-      mockContext.get.mockReturnValue(user)
-
-      await requireAdmin(mockContext as Context, mockNext)
-
-      expect(mockNext).toHaveBeenCalled()
-      expect(mockContext.json).not.toHaveBeenCalled()
+    it('denies non-admin users', async ()=>{
+      const response=requireAdmin({user:{roles:['moderator']}} as Parameters<typeof requireAdmin>[0])
+      expect(response?.status).toBe(403)
+      expect(await response?.json()).toEqual({error:'Forbidden'})
     })
-
-    it('should deny access for non-admin users', async () => {
-      const user: AuthUser = {
-        playerId: 'user1',
-        username: 'testuser',
-        email: 'test@example.com',
-        roles: ['user', 'moderator']
-      }
-      mockContext.get.mockReturnValue(user)
-
-      await requireAdmin(mockContext as Context, mockNext)
-
-      expect(mockNext).not.toHaveBeenCalled()
-      expect(mockContext.json).toHaveBeenCalledWith(
-        {
-          error: 'Forbidden',
-          message: 'Insufficient permissions to access this resource'
-        },
-        403
-      )
+    it('requires authentication',()=>{
+      expect(requireAdmin({} as Parameters<typeof requireAdmin>[0])?.status).toBe(401)
     })
   })
 })

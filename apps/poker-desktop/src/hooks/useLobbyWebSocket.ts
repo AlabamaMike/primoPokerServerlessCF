@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useLobbyStore } from '../stores/lobby-store';
 import { MessageBatcher, BatchedMessage } from '../utils/message-batcher';
 
@@ -13,6 +13,7 @@ interface LobbyUpdate {
 }
 
 export function useLobbyWebSocket({ url, enabled }: LobbyWebSocketOptions) {
+  const [isConnected, setConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectCount = useRef(0);
@@ -134,6 +135,7 @@ export function useLobbyWebSocket({ url, enabled }: LobbyWebSocketOptions) {
 
       wsRef.current.onopen = () => {
         console.log('Lobby WebSocket connected');
+        setConnected(true);
         reconnectCount.current = 0;
       };
 
@@ -153,6 +155,7 @@ export function useLobbyWebSocket({ url, enabled }: LobbyWebSocketOptions) {
       };
 
       wsRef.current.onclose = () => {
+        setConnected(false);
         console.log('Lobby WebSocket disconnected');
         
         // Flush any pending messages before reconnecting
@@ -199,7 +202,9 @@ export function useLobbyWebSocket({ url, enabled }: LobbyWebSocketOptions) {
     }
     
     if (wsRef.current) {
+      wsRef.current.onclose = null;
       wsRef.current.close();
+      setConnected(false);
       wsRef.current = null;
     }
   };
@@ -217,7 +222,7 @@ export function useLobbyWebSocket({ url, enabled }: LobbyWebSocketOptions) {
   }, [url, enabled, processBatch]);
 
   return {
-    isConnected: wsRef.current?.readyState === WebSocket.OPEN,
+    isConnected,
     getMetrics: () => messageBatcherRef.current?.getMetrics() || null
   };
 }

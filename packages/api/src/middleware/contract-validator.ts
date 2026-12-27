@@ -111,7 +111,7 @@ export class ContractValidator {
 
       try {
         const responseClone = response.clone();
-        const body = await responseClone.json();
+        const body = await responseClone.json<{success:boolean;data?:unknown}>();
 
         // Only validate successful responses with data
         if (body.success && body.data) {
@@ -265,7 +265,7 @@ export function registerStandardContracts(validator: ContractValidator): void {
 
   validator.register('POST', '/api/wallet/transfer', {
     request: z.object({
-      to_table_id: z.string().uuid(),
+      toPlayerId: z.string().uuid(),
       amount: z.number().positive(),
     }),
   });

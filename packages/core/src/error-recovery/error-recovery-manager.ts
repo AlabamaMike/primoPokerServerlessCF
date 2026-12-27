@@ -124,55 +124,27 @@ export class ErrorRecoveryManager {
     this.metrics.totalOperations++;
 
     try {
-      let result: T;
-      
-      // Create a wrapped operation with timeout if specified
-      const operationWithTimeout = context.timeout
-        ? () => this.withTimeout(operation(), context.timeout!)
-        : operation;
-      
-      // Check if we should use circuit breaker
-      if (context.useCircuitBreaker || this.shouldUseCircuitBreaker(context)) {
-        const circuitBreaker = this.getOrCreateCircuitBreaker(context.resourceType);
-        this.logger.debug('Executing operation with circuit breaker', {
-          operation: context.operationName,
-          resource: context.resourceType,
-          resourceId: context.resourceId,
-        });
-        result = await circuitBreaker.execute(operationWithTimeout);
-        this.metrics.successfulOperations++;
-        return result;
-      }
-
-      // Check if error is recoverable
-      if (this.isRecoverableResource(context.resourceType)) {
-        const retryPolicy = this.getRetryPolicy(context.resourceType);
-        const executor = new RetryPolicyExecutor(retryPolicy);
-        
-        try {
-          result = await executor.execute(operationWithTimeout);
-          this.metrics.successfulOperations++;
-          return result;
-        } catch (error) {
-          this.metrics.totalErrors++;
-          
-          // Check if we recovered at some point
-          if (this.wasRecovered(error)) {
-            this.metrics.totalRecoveries++;
-            this.logger.info('Operation recovered after retry', {
-              operation: context.operationName,
-              resource: context.resourceType,
-              resourceId: context.resourceId,
-            });
-          }
-          
-          throw error;
-        }
-      }
-
-      // Direct execution for non-recoverable operations
-      result = await operationWithTimeout();
+      const useBreaker = context.useCircuitBreaker ?? this.shouldUseCircuitBreaker(context);
+      const resourceKey = context.resourceId && this.circuitBreakers.has(context.resourceId)
+        ? context.resourceId : context.resourceType;
+      const breaker = useBreaker ? this.getOrCreateCircuitBreaker(resourceKey) : undefined;
+      // Timed-out work can still be running. Never repeat it implicitly.
+      const retry = !context.timeout && this.isRecoverableResource(context.resourceType) &&
+        (!breaker || this.retryPolicies.has(context.resourceType));
+      let attempts = 0;
+      const run = () => {
+        attempts++;
+        return context.timeout ? this.withTimeout(operation(), context.timeout) : operation();
+      };
+      const execute = retry
+        ? () => new RetryPolicyExecutor(this.getRetryPolicy(context.resourceType)).execute(run)
+        : run;
+      const result = await (breaker ? breaker.execute(execute) : execute());
       this.metrics.successfulOperations++;
+      if (attempts > 1) {
+        this.metrics.totalErrors++;
+        this.metrics.totalRecoveries++;
+      }
       return result;
     } catch (error) {
       this.metrics.totalErrors++;
@@ -511,19 +483,15 @@ export class ErrorRecoveryManager {
     // In a real implementation, this would also send alerts to monitoring service
   }
 
-  private wasRecovered(error: any): boolean {
-    // Simple heuristic - in reality would track retry attempts
-    return false;
-  }
-
   private async withTimeout<T>(promise: Promise<T>, timeout: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<T>((_, reject) => {
-      setTimeout(() => {
+      timer = setTimeout(() => {
         reject(new Error(`Operation timed out after ${timeout}ms`));
       }, timeout);
     });
 
-    return Promise.race([promise, timeoutPromise]);
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
   }
 
   private isCriticalField(field: string): boolean {

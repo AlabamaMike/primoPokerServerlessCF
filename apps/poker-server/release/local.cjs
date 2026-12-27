@@ -65,6 +65,7 @@ async function run() {
     });
     const [code] = await once(proc, 'exit');
     if (code !== 0) throw Error('Local Workers integration tests failed');
+    await require('./monitor.cjs')(await mf.ready, 'test');
   } finally {
     await mf.dispose();
   }

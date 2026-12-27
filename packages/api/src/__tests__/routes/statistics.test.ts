@@ -49,7 +49,7 @@ describe('Statistics HTTP API', () => {
   it('passes inclusive UTC day bounds', async () => {
     const result = await get(player(me) + '?period=daily&gameType=cash&startDate=1970-01-02&endDate=1970-01-03')
     expect(result.data).toMatchObject({period:'daily', gameType:'cash'})
-    expect(JSON.parse(readScores.mock.calls[0][1].body)).toEqual({start:1,end:2,player:me})
+    expect(JSON.parse(readScores.mock.calls[0][1].body)).toEqual({start:1,end:2,player:me,gameType:'cash'})
   })
   it.each([player('invalid'), '/leaderboards?limit=0', '/leaderboards?offset=-1',
     '/leaderboards?period=bad', '/leaderboards?startDate=2025-01-02&endDate=2025-01-01'])('rejects %s', async path => {

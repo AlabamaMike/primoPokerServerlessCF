@@ -207,7 +207,7 @@ function advance(t: Table, seat: number) {
 export function startHand(t: Table) {
   if (running(t)) return false
   delete t.nextHand
-  const players = ordered(t).filter(p => !p.disconnectAt && !p.leaving && p.chips > 0)
+  const players = ordered(t).filter(p => (!!t.tournament || !p.disconnectAt) && !p.leaving && p.chips > 0)
   if (players.length < 2 || players.some(p => !p.holdId)) return false
   const dealer = after(players, t.buttonPosition)
   t.buttonPosition = dealer.position!.seat
@@ -240,6 +240,8 @@ export function startHand(t: Table) {
     pot: 0,
     timestamp: new Date(),
   }
+  t.actions = []
+  delete t.actionsTruncated
   t.game = game
   commit(game, sb, Math.min(sb.chips, t.config.smallBlind))
   commit(game, bb, Math.min(bb.chips, t.config.bigBlind))
@@ -254,16 +256,25 @@ export function foldOnExit(t: Table, p: Seat) {
     return
   }
   const actor = t.players.get(t.game!.activePlayerId!)
+  recordAction(t, p.id, 'fold', 0, true)
   p.isFolded = true
   // Keep the same turn and deadline if another player leaves out of turn.
   advance(t, actor && actor !== p ? actor.position!.seat - 1 : p.position!.seat)
 }
 
-export function act(t: Table, id: string, action: string, amount?: number): string | undefined {
+function recordAction(t: Table, playerId: string, action: string, chips: number, automatic: boolean, raised = false) {
+  const actions = t.actions ??= []
+  if (actions.length < 128) actions.push({ playerId, action, chips, raised, phase: t.game!.phase, automatic })
+  else t.actionsTruncated = true
+}
+
+export function act(t: Table, id: string, action: string, amount?: number, automatic = false): string | undefined {
   const g = t.game
   const p = t.players.get(id)
   if (!g || !running(t) || !p || !playing(p) || g.activePlayerId !== id || !p.chips)
     return 'Not your turn'
+  const previousBet = g.currentBet
+  const stack = p.chips
   const due = g.currentBet - p.currentBet
   if (action === 'fold') p.isFolded = true
   else if (action === 'check') {
@@ -287,6 +298,7 @@ export function act(t: Table, id: string, action: string, amount?: number): stri
     }
     commit(g, p, add)
   } else return 'Unknown action'
+  recordAction(t, id, action, stack - p.chips, automatic, g.currentBet > previousBet)
   p.hasActed = true
   delete g.deadline
   advance(t, p.position!.seat)

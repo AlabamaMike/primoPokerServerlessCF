@@ -363,4 +363,98 @@ module.exports = function register(test, engine) {
     assert.equal(received.at(-1).payload.isSpectator, true);
     assert.equal(received.at(-1).payload.isPlayer, false);
   });
+
+  test('registration expiry and interrupted tournament payouts recover through durable alarms', async () => {
+    const { GameTableDurableObject, WalletManagerDurableObject } = engine.exports;
+    const wallets = memoryObject(), seats = memoryObject();
+    const env = { WALLET_HMAC_SECRET: crypto.randomUUID() };
+    const wallet = () => new WalletManagerDurableObject(wallets, env);
+    let drop = false;
+    env.WALLET_DO = {idFromName:n=>n,get:()=>({fetch:async req=>{
+      const result = await wallet().fetch(req);
+      if (drop) { drop = false; throw Error('payout response lost'); }
+      return result;
+    }})};
+    const table = () => new GameTableDurableObject(seats, env);
+    const player = crypto.randomUUID(), id=crypto.randomUUID();
+    const call = (path,data={}) => table().fetch(new Request('https://internal/'+path,{
+      method:'POST',headers:{'X-Player-ID':player,'X-Creator-ID':player,'X-Username':'player'},
+      body:JSON.stringify(data)
+    }));
+    const config = {id,name:'test',gameType:'texas_holdem',gameFormat:'tournament',
+      bettingStructure:'no_limit',minBuyIn:50,maxBuyIn:50,smallBlind:1,bigBlind:2,ante:0,maxPlayers:2};
+    assert.equal((await call('create-tournament',{config,handsPerLevel:2})).status,200);
+    assert.equal((await call('tournament/register')).status,200);
+    const snapshot = await seats.storage.get('tableState');
+    snapshot.tournament.expiresAt = Date.now()-10;
+    await seats.storage.put('tableState',snapshot);
+    drop = true;
+    await table().alarm();
+    await table().alarm();
+    assert.equal((await (await call('tournament')).json()).status,'cancelled');
+    const funds = (await (await wallet().fetch(new Request('http://wallet/wallet?playerId='+player))).json()).data;
+    assert.equal(funds.availableBalance,10000);
+    assert.equal(funds.frozenAmount,0);
+    assert.equal((await call('tournament/register')).status,409);
+  });
+
+  test('a new level, a disconnected entrant and a lost prize receipt survive separate restarts', async () => {
+    const { GameTableDurableObject, WalletManagerDurableObject } = engine.exports;
+    const seats = memoryObject(), wallets = memoryObject();
+    const env = { WALLET_HMAC_SECRET: crypto.randomUUID() };
+    const wallet = () => new WalletManagerDurableObject(wallets,env);
+    let losePrizeReceipt = true;
+    env.WALLET_DO = {idFromName:n=>n,get:()=>({fetch:async req=>{
+      const operation = await req.clone().json();
+      const response = await wallet().fetch(req);
+      assert(response.ok);
+      if (operation.kind === 'settle' && operation.amount === 200 && losePrizeReceipt) {
+        losePrizeReceipt = false;
+        throw Error('lost prize receipt');
+      }
+      return response;
+    }})};
+    const [a,b,id] = Array.from({length:3},()=>crypto.randomUUID());
+    const restart = () => new GameTableDurableObject(seats,env);
+    const call = (player,path,data={}) => restart().fetch(new Request('https://internal/'+path,{
+      method:'POST',headers:{'X-Player-ID':player,'X-Creator-ID':player,'X-Username':'tester'},
+      body:JSON.stringify(data)
+    }));
+    const config = {id,name:'SNG',gameType:'texas_holdem',gameFormat:'tournament',
+      bettingStructure:'no_limit',minBuyIn:100,maxBuyIn:100,smallBlind:1,bigBlind:2,ante:0,maxPlayers:2};
+    assert((await call(a,'create-tournament',{config,handsPerLevel:1})).ok);
+    for (const player of [a,b]) assert((await call(player,'tournament/register')).ok);
+    assert((await call(a,'action',{action:'fold'})).ok);
+    let state = await seats.storage.get('tableState');
+    assert.equal(state.config.bigBlind,2);
+    new Map(state.players).get(a).disconnectAt = Date.now()+30000;
+    state.nextHand = Date.now()-1;
+    await seats.storage.put('tableState',state);
+    await restart().alarm();
+    state = await seats.storage.get('tableState');
+    assert.equal(state.handNumber,2);
+    assert.equal(state.config.bigBlind,4);
+    const players = new Map(state.players);
+    assert.equal(players.get(a).holeCards.length,2);
+    players.get(b).holeCards = cards('As Ah');
+    players.get(a).holeCards = cards('Ks Kh');
+    state.deck = cards('2h 3d 6s 4d 7h 9c Js 5h').reverse();
+    await seats.storage.put('tableState',state);
+    assert((await call(b,'action',{action:'all_in'})).ok);
+    await assert.rejects(call(a,'action',{action:'call'}),/lost prize receipt/);
+    assert.equal((await seats.storage.get('tableState')).tournament.status,'settling');
+    await restart().alarm();
+    await restart().alarm();
+    const result = await (await call(a,'tournament')).json();
+    assert.equal(result.status,'completed');
+    assert.equal(result.winnerId,b);
+    // Fetch responses and Jest use different Array prototypes.
+    assert(Array.isArray(result.eliminated));
+    assert.deepEqual(Array.from(result.eliminated),[a]);
+    for (const player of [a,b]) {
+      const funds = (await (await wallet().fetch(new Request('https://wallet/wallet?playerId='+player))).json()).data;
+      assert.equal(funds.availableBalance,player === a ? 9900 : 10100);
+      assert.equal(funds.frozenAmount,0);
+    }
+  });
 };

@@ -718,9 +718,84 @@ async function browserWallet() {
   );
 }
 
+async function phaseTwo() {
+  const [a,b,viewer] = await Promise.all([extraUser(),extraUser(),extraUser()]);
+  const settings = { name: 'SNG ' + crypto.randomUUID().slice(0,8), buyIn: 100, maxPlayers: 2, handsPerLevel: 1 };
+  const wallet = u => api('wallet/balance',u.token);
+  await api('tournaments', a.token, {...settings, buyIn: 1.5}, 400);
+  await api('tournaments', null, settings, 401);
+  const first = await api('tournaments', a.token, {...settings,maxPlayers:3});
+  const cancel = 'tournaments/' + first.id;
+  await api(cancel + '/register', b.token, {});
+  await api(cancel + '/register', viewer.token, {});
+  assert.equal((await api('tables/' + first.id)).isActive, false);
+  assert.equal((await api(cancel)).registered, 2);
+  await api(cancel + '/cancel', b.token, {}, 403);
+  assert.equal((await api(cancel + '/cancel', a.token, {})).status, 'cancelled');
+  assert.equal((await wallet(b)).balance, 10000);
+  assert.equal((await wallet(viewer)).balance, 10000);
+  await api(cancel + '/register', b.token, {}, 409);
+  console.log('PASS tournament validation, host-only cancellation and entry refund');
+
+  const event = await api('tournaments', a.token, settings);
+  const route = 'tournaments/' + event.id, table = 'tables/' + event.tableId;
+  assert.equal(event.status, 'registering');
+  assert((await api('tournaments?status=registering')).tournaments.some(t => t.id === event.id));
+  assert(!(await api('tables')).some(t => t.id === event.id));
+  await api(table + '/join', b.token, {buyIn:100}, 409);
+  await api(route + '/register', a.token, {});
+  await api(route + '/register', a.token, {}, 409);
+  assert.equal((await wallet(a)).pending,100);
+  await api(route + '/unregister', a.token, {});
+  assert.equal((await wallet(a)).pending,0);
+  await api(route + '/register', a.token, {});
+  assert.equal((await api(route + '/register', b.token, {})).status, 'running');
+  await api(route + '/register', viewer.token, {}, 409);
+  await api(table + '/leave', a.token, {}, 409);
+  await api(route + '/cancel', a.token, {}, 409);
+  console.log('PASS sit-and-go entry holds, withdrawals, duplicate protection and automatic start');
+
+  const players = [a,b];
+  let finished;
+  for (let i=0; i<35; i++) {
+    const state = await api(table);
+    if (state.tournament.status === 'completed') { finished = state.tournament; break; }
+    if (!state.activePlayerId) { await pause(600); continue; }
+    const actor = players.find(u => u.id === state.activePlayerId);
+    await api(table + '/action',actor.token,{action:'all_in'});
+  }
+  assert(finished && finished.prizePool === 200 && finished.eliminated.length === 1);
+  assert.equal((await api(route)).winnerId, finished.winnerId);
+  for (const u of players) {
+    const w = await wallet(u);
+    assert.equal(w.pending,0);
+    assert.equal(w.balance,u.id === finished.winnerId ? 10100 : 9900);
+    const score = (await api('players/me/statistics?gameType=tournament',u.token)).statistics[0];
+    assert.equal(score.tournamentsPlayed,1);
+    assert.equal(score.tournamentsWon,Number(finished.winnerId === u.id));
+    assert.equal(score.winnings,w.balance - 10000);
+    assert.equal((await api('players/me/statistics?gameType=cash',u.token)).statistics[0].handsPlayed,0);
+  }
+  console.log('PASS full payout, elimination and tournament statistics isolated from cash results');
+  const hands = await api('players/me/hands?limit=1',a.token);
+  const hand = hands.history[0];
+  assert.equal(hand.tableId,event.id);
+  assert.equal(hand.showdown.length,2);
+  assert.equal(hand.format,'tournament');
+  assert(!('deck' in hand));
+  const path = 'games/' + hand.gameId + '/history';
+  assert.deepEqual((await api(path,b.token)).history[0],hand);
+  await api(path,viewer.token,null,404);
+  await api(path,null,null,401);
+  await api('players/me/hands?limit=0',a.token,null,400);
+  const health = await api('monitoring/summary');
+  assert(health.handsLastHour > 0 && health.checkedAt > 0);
+  console.log('PASS participant history, outsider isolation and aggregate monitoring');
+}
+
 async function main() {
   const spec = await api('openapi.json');
-  for (const name of ['wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
+  for (const name of ['tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);
   await browserWallet();
   await api('players/me', null, null, 401);
@@ -772,6 +847,16 @@ async function main() {
     .tables[0].statistics;
   assert.deepEqual(stats, { avgPot: 3.5, handsPerHour: 2, playersPerFlop: 1 });
   console.log('PASS live presence, statistics, public-only rankings and live table metrics');
+  const page = await api('players/me/hands?limit=1',a.token);
+  assert.equal(page.pagination.hasMore,true);
+  assert.deepEqual(page.history[0].showdown,[]);
+  const earlier = (await api('players/me/hands?limit=1&offset=1',a.token)).history[0];
+  assert.equal(earlier.actions.length,8);
+  assert.equal(earlier.showdown.length,2);
+  assert.equal(earlier.pot,4);
+  assert.equal(own.trackedHands,2);
+  assert.equal(own.showdowns,1);
+  console.log('PASS paginated cash history, folded-card privacy and tracked statistics');
   const empty = (await api('tables')).find(t => t.id === id);
   assert.equal(empty.playerCount, 0);
   assert.equal(empty.isActive, false);
@@ -785,6 +870,7 @@ async function main() {
   }
   console.log('PASS logout invalidates session and refresh');
   await phaseOne(table.config);
+  await phaseTwo();
 }
 // Start this probe against the old staging build just before uploading a new bundle.
 // Only synthetic accounts and an isolated private table are used.

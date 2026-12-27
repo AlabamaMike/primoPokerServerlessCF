@@ -86,12 +86,12 @@ async function read(req: IRequest, env: Env = req.env) {
     }
     const lobby = env.LOBBY_COORDINATOR!;
     let rows: Score[] = [];
-    if (gameType === 'all' || gameType === 'cash') {
+    {
       const response = await lobby
         .get(lobby.idFromName('main-lobby'))
         .fetch('http://internal/scores', {
           method: 'POST',
-          body: JSON.stringify({ start, end, player: leaderboard ? null : id }),
+          body: JSON.stringify({ start, end, gameType, player: leaderboard ? null : id }),
         });
       if (!response.ok) throw Error('Statistics unavailable');
       rows = await response.json<Score[]>();
@@ -101,6 +101,8 @@ async function read(req: IRequest, env: Env = req.env) {
         playerId: id,
         handsPlayed: 0,
         handsWon: 0,
+        trackedHands: 0, vpip: 0, pfr: 0, showdowns: 0, showdownWins: 0,
+        tournamentsPlayed: 0, tournamentsWon: 0, tournamentPrizes: 0,
         winnings: 0,
         winRate: 0,
         roi: 0,

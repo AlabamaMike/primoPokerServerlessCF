@@ -1,0 +1,122 @@
+import type { Result } from './lobby-directory'
+import type { tournamentView } from './sit-and-go'
+
+type EventInfo = ReturnType<typeof tournamentView>
+const day = 86400000
+const retention = 90 * day
+
+// These tables share the lobby's transaction with its per-room hand watermark.
+// They do not contain a deck, private socket state or mucked cards.
+export function initializeActivity(sql: SqlStorage) {
+  sql.exec('CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, status TEXT, created INTEGER, updated INTEGER, revision INTEGER, data TEXT)')
+  sql.exec('CREATE INDEX IF NOT EXISTS events_created ON events(created DESC)')
+  sql.exec('CREATE TABLE IF NOT EXISTS hands (game TEXT PRIMARY KEY, played INTEGER, data TEXT)')
+  sql.exec('CREATE INDEX IF NOT EXISTS hands_played ON hands(played)')
+  sql.exec('CREATE TABLE IF NOT EXISTS dealt (player TEXT, game TEXT, played INTEGER, PRIMARY KEY(player,game))')
+  sql.exec('CREATE INDEX IF NOT EXISTS recent_deals ON dealt(player,played DESC,game DESC)')
+  sql.exec('CREATE INDEX IF NOT EXISTS expired_deals ON dealt(played)')
+  sql.exec(`CREATE TABLE IF NOT EXISTS breakdown (
+    player TEXT, day INTEGER, format TEXT, hands INTEGER, wins INTEGER, paid INTEGER, net INTEGER,
+    bb REAL, played INTEGER, voluntary INTEGER, raises INTEGER, showdowns INTEGER, showdownWins INTEGER,
+    PRIMARY KEY(player,day,format))`)
+  sql.exec(`CREATE TABLE IF NOT EXISTS finishes (
+    event TEXT, player TEXT, day INTEGER, prize INTEGER, PRIMARY KEY(event,player))`)
+}
+
+export function publishEvent(sql: SqlStorage, event: EventInfo) {
+  const changed = sql.exec(`INSERT INTO events VALUES (?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated=excluded.updated,
+    revision=excluded.revision,data=excluded.data WHERE excluded.revision>events.revision
+    RETURNING id`, event.id, event.status, event.createdAt, event.updatedAt, event.revision, JSON.stringify(event)).toArray()
+  if (!changed.length || event.status !== 'completed' || !event.finishedAt) return
+  for (const id of event.entrants) {
+    sql.exec('INSERT OR IGNORE INTO finishes VALUES (?,?,?,?)',
+      event.id, id, Math.floor(event.finishedAt / day), id === event.winnerId ? event.prizePool : 0)
+  }
+}
+
+export function recordDetail(sql: SqlStorage, room: string, r: Result) {
+  const d = r.detail
+  if (!d) return
+  const data = { ...d, tableId: room, handNumber: r.hand, completedAt: r.time,
+    bigBlind: r.blind, players: r.players, pot: r.players.reduce((n, p) => n + p.award, 0) }
+  sql.exec('INSERT INTO hands VALUES (?,?,?)', d.gameId, r.time, JSON.stringify(data))
+  for (const {id, paid, award} of r.players) {
+    sql.exec('INSERT INTO dealt VALUES (?,?,?)', id, d.gameId, r.time)
+    const pre = d.actions.filter(a => a.playerId === id && a.phase === 'pre_flop')
+    const shown = d.showdown.some(p => p.playerId === id)
+    sql.exec(`INSERT INTO breakdown VALUES (?,?,?,1,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(player,day,format) DO UPDATE SET hands=hands+1,wins=wins+excluded.wins,
+      paid=paid+excluded.paid,net=net+excluded.net,bb=bb+excluded.bb,played=max(played,excluded.played),
+      voluntary=voluntary+excluded.voluntary,raises=raises+excluded.raises,
+      showdowns=showdowns+excluded.showdowns,showdownWins=showdownWins+excluded.showdownWins`,
+      id, Math.floor(r.time / day), d.format, Number(award > 0), paid, award-paid,
+      (award-paid)/r.blind, r.time, Number(pre.some(a => a.chips > 0)),
+      Number(pre.some(a => a.raised)), Number(shown), Number(shown && award > 0))
+  }
+  const cutoff = Date.now() - retention
+  sql.exec('DELETE FROM dealt WHERE played < ?', cutoff)
+  sql.exec('DELETE FROM hands WHERE played < ?', cutoff)
+}
+
+export function readScores(sql: SqlStorage, start: number, end: number, player: string | null, filter: string) {
+  const format = filter === 'sit_n_go' ? 'tournament' : filter
+  return sql.exec(`WITH base AS (
+      SELECT * FROM scores WHERE ? != 'tournament'
+      UNION ALL SELECT player, day, hands, wins, paid, net, bb, played
+        FROM breakdown WHERE format='tournament' AND ? != 'cash'
+    ), totals AS (
+      SELECT player, sum(hands) handsPlayed, sum(wins) handsWon, sum(net) winnings,
+        round(100.0*sum(bb)/sum(hands),2) winRate,
+        coalesce(round(100.0*sum(net)/nullif(sum(paid),0),2),0) roi,max(played) lastActiveAt
+      FROM base WHERE day BETWEEN ? AND ? AND (? IS NULL OR player=?) GROUP BY player
+    ), detail AS (
+      SELECT player,sum(hands) trackedHands,round(100.0*sum(voluntary)/sum(hands),2) vpip,
+        round(100.0*sum(raises)/sum(hands),2) pfr,sum(showdowns) showdowns,sum(showdownWins) showdownWins
+      FROM breakdown WHERE day BETWEEN ? AND ? AND (?='all' OR format=?) GROUP BY player
+    ), tournaments AS (
+      SELECT player,count(*) tournamentsPlayed,sum(prize>0) tournamentsWon,sum(prize) tournamentPrizes
+      FROM finishes WHERE day BETWEEN ? AND ? AND ? != 'cash' GROUP BY player
+    )
+    SELECT player playerId,handsPlayed,handsWon,winnings,winRate,roi,lastActiveAt,
+      coalesce(trackedHands,0) trackedHands,coalesce(vpip,0) vpip,coalesce(pfr,0) pfr,
+      coalesce(showdowns,0) showdowns,coalesce(showdownWins,0) showdownWins,
+      coalesce(tournamentsPlayed,0) tournamentsPlayed,coalesce(tournamentsWon,0) tournamentsWon,
+      coalesce(tournamentPrizes,0) tournamentPrizes
+    FROM totals LEFT JOIN detail USING(player) LEFT JOIN tournaments USING(player)`,
+    format,format,start,end,player,player,start,end,format,format,start,end,format).toArray()
+}
+
+export async function activityQuery(sql: SqlStorage, path: string, req: Request) {
+  const now = Date.now()
+  if (path === '/monitor') {
+    const counts = sql.exec(`SELECT
+      (SELECT count(*) FROM listings WHERE activity>=?) publicTables,
+      (SELECT count(DISTINCT player) FROM online) onlinePlayers,
+      (SELECT count(*) FROM events WHERE status='running') runningTournaments,
+      (SELECT count(*) FROM events WHERE status='registering') registeringTournaments,
+      (SELECT count(*) FROM events WHERE (status='registering' AND created<?)
+        OR (status IN ('running','settling') AND updated<?)) staleTournaments,
+      (SELECT count(*) FROM hands WHERE played>=?) handsLastHour,
+      (SELECT max(played) FROM hands) lastHandAt`,
+      now-day,now-35*60000,now-10*60000,now-3600000).toArray()[0]!
+    return Response.json({ ...counts, checkedAt: now, status: counts.staleTournaments ? 'degraded' : 'healthy' })
+  }
+  const { player, game, limit, offset, status } = await req.json<{
+    player: string; game?: string; limit: number; offset: number; status?: string
+  }>()
+  const rows = path === '/events'
+    ? sql.exec<{data: string}>(`SELECT data FROM events WHERE (? IS NULL OR status=?)
+        ORDER BY created DESC, id LIMIT ? OFFSET ?`,status ?? null,status ?? null,limit+1,offset).toArray()
+    : sql.exec<{data: string}>(`SELECT h.data FROM dealt d JOIN hands h ON h.game=d.game
+        WHERE d.player=? AND d.played>=? AND (? IS NULL OR d.game=?)
+        ORDER BY d.played DESC,d.game DESC LIMIT ? OFFSET ?`,
+        player,now-retention,game ?? null,game ?? null,limit+1,offset).toArray()
+  const values = rows.slice(0,limit).map(r => JSON.parse(r.data))
+  const hasMore = rows.length > limit
+  return Response.json({
+    [path === '/events' ? 'tournaments' : 'history']: values,
+    ...(game ? { gameId: game } : {}),
+    pagination: { limit, offset, hasMore, nextOffset: hasMore ? offset + limit : null }
+  })
+}

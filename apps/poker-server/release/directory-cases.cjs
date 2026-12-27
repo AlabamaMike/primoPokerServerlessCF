@@ -76,4 +76,42 @@ module.exports = function register(test, LobbyDirectory) {
     assert.equal(row.handsPlayed, 1);
     assert.equal(row.winnings, 5);
   });
+
+  test('history is participant-only and daily tournament scores survive duplicate publication', async t => {
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    const sql = {exec(query,...params) {
+      const rows = db.prepare(query).all(...params);
+      rows.toArray = () => [...rows];
+      return rows;
+    }};
+    const lobby = new LobbyDirectory({ storage: { sql, transactionSync: fn => fn() } });
+    const send = (path,data={}) => lobby.fetch(new Request('http://internal/'+path,{
+      method:'PUT',body:JSON.stringify(data)
+    }));
+    const time = Date.now();
+    const event = {id:'t',status:'completed',entrants:['p','q'],winnerId:'p',prizePool:200,
+      createdAt:time,updatedAt:time,finishedAt:time,revision:9};
+    const detail = { gameId:'g',format:'tournament',showdown:[{playerId:'p'},{playerId:'q'}],
+      actions:[{phase:'pre_flop',playerId:'p',chips:99,raised:true}] };
+    const hand = {time,hand:1,blind:2,detail,players:[{id:'p',paid:100,award:200},{id:'q',paid:100,award:0}]};
+    const update = {room:'t',event,online:[],results:[hand]};
+    await send('activity',update);
+    await send('activity',update);
+    await send('activity',{...update,event:{...event,status:'running',revision:8}});
+    const get = async (path,query) => (await send(path,{offset:0,limit:10,...query})).json();
+    assert.equal((await get('events',{})).tournaments[0].status,'completed');
+    assert.equal((await get('history',{game:'g',player:'z'})).history.length,0);
+    assert.equal((await get('history',{player:'p'})).history[0].pot,200);
+    const filter = {start:0,end:Math.floor(time/86400000),player:'p'};
+    assert.equal((await get('scores',{...filter,gameType:'cash'})).length,0);
+    const [row] = await get('scores',filter);
+    assert.equal(row.handsPlayed,1);
+    assert.equal(row.tournamentsWon,1);
+    assert.equal(row.tournamentPrizes,200);
+    assert.equal(row.pfr,100);
+    assert.equal(row.vpip,100);
+    assert.equal(row.showdownWins,1);
+    assert.equal((await get('monitor',{})).handsLastHour,1);
+  });
 };

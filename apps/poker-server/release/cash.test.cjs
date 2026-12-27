@@ -287,3 +287,76 @@ test('Omaha high must use two hole cards and three board cards, pot limit caps a
   settle(t);
   assert.deepEqual(t.game.winners, [{ playerId: '1', amount: 12 }]);
 });
+
+test('live pots require an all-in cap and matched side action', () => {
+  const t = table(50, 600, 600);
+  Object.assign(t.config, {smallBlind: 5, bigBlind: 10});
+  startHand(t);
+  assert.deepEqual(t.game.sidePots, []);
+  assert.equal(act(t, '0', 'all_in'), undefined);
+  assert.equal(act(t, '1', 'raise', 315), undefined);
+  assert.deepEqual(t.game.sidePots, []);
+  assert.equal(act(t, '2', 'call'), undefined);
+  assert.deepEqual(t.game.sidePots, [540]);
+  assert.equal(t.game.pot, 690);
+});
+
+test('an unfunded legacy hand retires without minting wallet chips on restart', async () => {
+  const state = memoryObject();
+  const t = table(100,100);
+  Object.assign(t.config, {id:t.tableId});
+  startHand(t);
+  for (const p of t.players.values()) delete p.holdId;
+  Object.assign(t, {spectators:[], seatReservations:[], createdAt:Date.now(), lobbyRevision:1});
+  await state.storage.put('tableState', t);
+  const reboot = () => new engine.exports.GameTableDurableObject(state,{});
+  const result = await reboot().fetch(new Request('http://internal/action',{
+    method:'POST',headers:{'X-Player-ID': t.game.activePlayerId},body:JSON.stringify({action:'fold'})
+  }));
+  assert.equal(result.status,200);
+  const view = await (await reboot().fetch(new Request('http://internal/state'))).json();
+  assert.equal(view.playerCount,0);
+});
+
+test('a busted socket receives the final state and can sync after reloading the object', async () => {
+  const state = memoryObject();
+  const t = table(20,20);
+  Object.assign(t.config,{id:t.tableId,gameType:'texas_holdem',maxPlayers:2});
+  startHand(t);
+  Object.assign(t.players.get('0'),{holeCards:cards('As Ah')});
+  Object.assign(t.players.get('1'),{holeCards:cards('Ks Kh'),socketId:'one',username:'short'});
+  t.deck = cards('2h 3d 6s 4d 7h 9c Js 5h').reverse();
+  assert.equal(act(t,'0','all_in'),undefined);
+  const received = [];
+  const ws = {
+    readyState:1,
+    deserializeAttachment: () => ({playerId:'1',socketId:'one',username:'short'}),
+    send: message => received.push(JSON.parse(message)),
+  };
+  state.getWebSockets = () => [ws];
+  Object.assign(t,{spectators:[],seatReservations:[],createdAt:Date.now(),lobbyRevision:1});
+  await state.storage.put('tableState',t);
+  const settlements = [];
+  const env = {
+    WALLET_HMAC_SECRET:crypto.randomUUID(),
+    WALLET_DO:{idFromName:String, get:()=>({fetch:async req => {
+      settlements.push(await req.json());
+      return Response.json({success:true});
+    }})}
+  };
+  const restart = () => new engine.exports.GameTableDurableObject(state,env);
+  const response = await restart().fetch(new Request('http://internal/action',{
+    headers:{'X-Player-ID':'1'},method:'POST',body:JSON.stringify({action:'call'})
+  }));
+  assert.equal(response.status,200);
+  assert.equal(settlements.length,1);
+  assert.equal(settlements[0].amount,0);
+  const types = received.map(m=>m.type);
+  assert(types.includes('hand_complete'));
+  assert(types.indexOf('player_stood_up') > types.indexOf('hand_complete'));
+  assert(types.indexOf('table_state_update') > types.indexOf('player_stood_up'));
+  await restart().webSocketMessage(ws,JSON.stringify({type:'request_state_sync'}));
+  assert.equal(received.at(-1).type,'state_sync_response');
+  assert.equal(received.at(-1).payload.isSpectator,true);
+  assert.equal(received.at(-1).payload.isPlayer,false);
+});

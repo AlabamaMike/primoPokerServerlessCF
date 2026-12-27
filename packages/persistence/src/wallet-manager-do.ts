@@ -169,6 +169,7 @@ export class WalletManagerDurableObject {
       rateLimitConfig: env.RATE_LIMIT_CONFIG || {
         windowMs: 60000,
         maxRequests: 10,
+        maxWalletReads: 60,
         maxDepositsPerWindow: 3,
         maxWithdrawalsPerWindow: 2,
         maxTransfersPerWindow: 5
@@ -315,6 +316,7 @@ export class WalletManagerDurableObject {
           return this.createSuccessResponse({cashedOut:amount})
         }
         case '/wallet/table-funds':
+          if (request.method !== 'POST') return this.createErrorResponse('Method not allowed', 405)
           response = await this.tableFunds(request)
           break
         case '/wallet/process-winnings':

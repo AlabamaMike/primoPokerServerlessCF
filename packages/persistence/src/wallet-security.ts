@@ -22,6 +22,7 @@ export interface SecurityConfig {
 export interface RateLimitConfig {
   windowMs: number
   maxRequests: number
+  maxWalletReads?: number
   maxDepositsPerWindow: number
   maxWithdrawalsPerWindow: number
   maxTransfersPerWindow: number
@@ -199,6 +200,7 @@ export class WalletSecurityManager {
     
     // Check endpoint-specific limits
     const endpointLimits: Record<string, number> = {
+      '/wallet': this.config.rateLimitConfig.maxWalletReads ?? this.config.rateLimitConfig.maxRequests,
       '/wallet/deposit': this.config.rateLimitConfig.maxDepositsPerWindow,
       '/wallet/withdraw': this.config.rateLimitConfig.maxWithdrawalsPerWindow,
       '/wallet/transfer': this.config.rateLimitConfig.maxTransfersPerWindow

@@ -90,9 +90,10 @@ export class FriendRepository implements IFriendRepository {
 
   async removeFriend(userId: string, friendId: string): Promise<void> {
     const result = await this.db.prepare(`
-      DELETE FROM friend_relationships WHERE status='accepted'
-        AND (sender_id=?1 OR receiver_id=?1)
-        AND (CAST(id AS TEXT)=?2 OR (sender_id=?1 AND receiver_id=?2) OR (receiver_id=?1 AND sender_id=?2))
+      DELETE FROM friend_relationships WHERE
+        (status='pending' AND sender_id=?1 AND CAST(id AS TEXT)=?2)
+        OR (status='accepted' AND (sender_id=?1 OR receiver_id=?1)
+            AND (CAST(id AS TEXT)=?2 OR (sender_id=?1 AND receiver_id=?2) OR (receiver_id=?1 AND sender_id=?2)))
     `).bind(userId,friendId).run();
     if (!result.meta.changes) throw new FriendRequestNotFoundError();
   }

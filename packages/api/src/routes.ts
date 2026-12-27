@@ -3,14 +3,13 @@ import { IRequest, Router } from 'itty-router';
 import { 
   ApiResponse, 
   TableConfigSchema,
-  ValidationUtils,
   RandomUtils,
   PlayerStatus,
   PlayerWallet,
   WorkerEnvironment
 } from '@primo-poker/shared';
 import { TableManager, logger, LogLevel } from '@primo-poker/core';
-import { AuthenticationManager, TokenPayload, PasswordManager } from '@primo-poker/security';
+import { AuthenticationManager, TokenPayload, PasswordManager, UsernameSchema, EmailSchema } from '@primo-poker/security';
 import { D1PlayerRepository, D1GameRepository, WalletManager } from '@primo-poker/persistence';
 import { HealthChecker } from './routes/health';
 import { LobbyTablesRoute } from './routes/lobby/tables';
@@ -174,53 +173,21 @@ export class PokerAPIRoutes {
     logger.info('Register request received', { method: request.method, url: request.url });
     try {
       const body = await request.json() as { username: string; email: string; password: string };
-      logger.debug('Register request body', { username: body.username, email: body.email });
-      
-      if (!body.username || !body.email || !body.password) {
-        return this.errorResponse('Username, email, and password are required', 400);
-      }
-
-      // Validate email format
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(body.email)) {
-        return this.errorResponse('Invalid email format', 400);
-      }
+      const name = UsernameSchema.safeParse(body?.username);
+      const email = EmailSchema.safeParse(body?.email);
+      if (!name.success) return this.errorResponse(name.error.issues[0]!.message, 400);
+      if (!email.success) return this.errorResponse('Invalid email format', 400);
+      body.email = email.data;
 
       // Validate password strength
-      if (body.password.length < 6) {
+      if (typeof body.password !== 'string' || body.password.length < 6) {
         return this.errorResponse('Password must be at least 6 characters long', 400);
       }
 
       // Check if user already exists
       if (request.env?.DB) {
-        const playerRepo = new D1PlayerRepository(request.env.DB);
-        
-        // Check username
-        const existingByUsername = await playerRepo.findByUsername(body.username);
-        if (existingByUsername) {
-          logger.warn('Registration failed - username already exists', { username: body.username });
-          return this.errorResponse('Username already exists', 409);
-        }
-
-        // Check email
-        const existingByEmail = await playerRepo.findByEmail(body.email);
-        if (existingByEmail) {
-          logger.warn('Registration failed - email already exists', { email: body.email });
-          return this.errorResponse('Email already exists', 409);
-        }
-
         // Hash the password
         const { hash: passwordHash, salt: passwordSalt } = await PasswordManager.hashPassword(body.password);
-
-        // Create new player with password hash
-        const playerData = {
-          username: body.username,
-          email: body.email,
-          chipCount: 10000, // Starting chips
-          status: PlayerStatus.ACTIVE,
-          isDealer: false,
-          timeBank: 30000, // 30 seconds
-        };
 
         // Create player using a direct database insert to include password fields
         const playerId = RandomUtils.generateUUID();
@@ -228,22 +195,28 @@ export class PokerAPIRoutes {
         
         const stmt = request.env.DB.prepare(`
           INSERT INTO players (id, username, email, password_hash, password_salt, chip_count, status, is_dealer, time_bank, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM players WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+          )
         `);
         
-        await stmt.bind(
+        const inserted = await stmt.bind(
           playerId,
           body.username,
           body.email,
           passwordHash,
           passwordSalt,
-          1000,
+          10000,
           PlayerStatus.ACTIVE,
           false,
           30000,
           now,
-          now
+          now,
+          body.username,
+          body.email
         ).run();
+        if (!inserted.meta.changes) return this.errorResponse('Username or email already exists', 409);
 
         // Initialize auth manager and generate tokens for the new user
         if (request.env?.JWT_SECRET) {
@@ -270,6 +243,7 @@ export class PokerAPIRoutes {
             username: body.username,
             email: body.email,
             chipCount: 10000,
+            createdAt: now,
           },
           tokens: tokens,
           message: 'Registration successful'
@@ -280,7 +254,8 @@ export class PokerAPIRoutes {
       return this.errorResponse('Database not available', 500);
     } catch (error) {
       logger.error('Registration error', error, { correlationId });
-      return this.errorResponse(`Registration failed: ${error instanceof Error ? error.message : 'Unknown error'}`, 400);
+      if (error instanceof SyntaxError) return this.errorResponse('Invalid request body', 400);
+      return this.errorResponse('Registration failed', 500);
     } finally {
       logger.clearContext();
     }
@@ -312,7 +287,7 @@ export class PokerAPIRoutes {
 
       if (!result.success) {
         logger.warn('Login failed - invalid credentials', { username: body.username });
-        return this.errorResponse(result.error || 'Authentication failed', 401);
+        return this.errorResponse('Invalid username or password', 401);
       }
 
       logger.info('Login successful', { 
@@ -393,20 +368,30 @@ export class PokerAPIRoutes {
     }
 
     try {
-      const body = await request.json() as Partial<{ username: string; email: string }>;
-      const playerRepo = new D1PlayerRepository(request.env.DB);
-      
-      const updates: any = {};
-      if (body.username) {
-        updates.username = ValidationUtils.sanitizeUsername(body.username);
-      }
-      if (body.email) {
-        updates.email = body.email;
-      }
+      const body = await request.json() as Record<string, unknown>;
+      if (!body || typeof body !== 'object' || Array.isArray(body) ||
+          !Object.keys(body).length || Object.keys(body).some(k => k !== 'username' && k !== 'email'))
+        return this.errorResponse('Expected username or email', 400);
+      const name = UsernameSchema.optional().safeParse(body.username);
+      const email = EmailSchema.optional().safeParse(body.email);
+      if (!name.success) return this.errorResponse(name.error.issues[0]!.message, 400);
+      if (!email.success) return this.errorResponse('Invalid email format', 400);
 
-      const updatedPlayer = await playerRepo.update(request.user.userId, updates);
-      return this.successResponse(updatedPlayer);
+      // The comparison and write must share one D1 statement to avoid races.
+      const id = request.user.userId;
+      const db = request.env.DB;
+      const changed = await db.prepare(
+        'UPDATE players SET username=COALESCE(?,username), email=COALESCE(?,email), updated_at=? ' +
+        'WHERE id=? AND NOT EXISTS (SELECT 1 FROM players WHERE id<>? AND ' +
+        '(username=? COLLATE NOCASE OR email=? COLLATE NOCASE))'
+      ).bind(name.data ?? null, email.data ?? null, new Date().toISOString(), id, id,
+        name.data ?? null, email.data ?? null).run();
+      const player = await new D1PlayerRepository(db).findById(id);
+      if (!player) return this.errorResponse('Player not found', 404);
+      if (!changed.meta.changes) return this.errorResponse('Username or email already exists', 409);
+      return this.successResponse({...player, chipCount: await walletRoutes.spendable(request.env, id)});
     } catch (error) {
+      if (error instanceof SyntaxError) return this.errorResponse('Invalid request body', 400);
       return this.errorResponse('Failed to update profile', 500);
     }
   }

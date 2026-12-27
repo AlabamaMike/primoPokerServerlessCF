@@ -1,110 +1,63 @@
 import { Router, IRequest } from 'itty-router';
+import { CreatePlayerNoteSchema, PlayerBlockedError, WorkerEnvironment } from '@primo-poker/shared';
+import { PlayerNotesRepository, FriendRepository } from '@primo-poker/persistence';
 import {
-  CreatePlayerNoteSchema,
-  PlayerNoteError,
-  SOCIAL_CONSTANTS
-} from '@primo-poker/shared';
-import { PlayerNotesRepository } from '@primo-poker/persistence';
-import { authenticateUser } from '../middleware/auth';
-import { withErrorHandling } from '../middleware/error-handler';
-import { validateRequest } from '../middleware/validation';
-import { socialRateLimiter } from '../middleware/rate-limiter';
-import { createSuccessResponse, createErrorResponse } from '../utils/response-helpers';
+  createSuccessResponse as ok,
+  createErrorResponse as error,
+} from '../utils/response-helpers';
 
-const router = Router({ base: '/api/notes' });
+export const playerNotesRoutes = Router({ base: '/api/notes' });
 
-// Create or update a note
-router.post(
-  '/',
-  authenticateUser,
-  socialRateLimiter.middleware(),
-  validateRequest(CreatePlayerNoteSchema),
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-    const noteData = request.validatedData!;
-
-    const repository = new PlayerNotesRepository(env.DB);
-    const note = await repository.createOrUpdateNote(userId, noteData);
-
-    return createSuccessResponse(note, 201);
-  })
-);
-
-// Search notes - must come before /:subjectId to avoid route conflicts
-router.get(
-  '/search',
-  authenticateUser,
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-    const url = new URL(request.url);
-    const query = url.searchParams.get('q');
-    const limit = Math.min(parseInt(url.searchParams.get('limit') || String(SOCIAL_CONSTANTS.DEFAULT_PAGINATION_LIMIT)), SOCIAL_CONSTANTS.MAX_PAGINATION_LIMIT);
-
-    if (!query || query.length < SOCIAL_CONSTANTS.MIN_SEARCH_QUERY_LENGTH) {
-      return createErrorResponse(
-        `Search query must be at least ${SOCIAL_CONSTANTS.MIN_SEARCH_QUERY_LENGTH} characters`,
-        400,
-        'INVALID_SEARCH_QUERY'
-      );
+async function notes(req: IRequest, env: WorkerEnvironment) {
+  const uid = req.user?.userId;
+  if (!uid) return error('Authentication required', 401);
+  const subjectId = req.params?.subjectId;
+  const repo = new PlayerNotesRepository(env.DB);
+  const params = new URL(req.url).searchParams;
+  const limit = Number(params.get('limit') ?? 50);
+  const offset = Number(params.get('offset') ?? 0);
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 100 ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0
+  )
+    return error('Invalid pagination');
+  try {
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const body = await req.json<Record<string, unknown>>().catch(() => null);
+      const data = CreatePlayerNoteSchema.safeParse({
+        ...body,
+        subjectId: subjectId ?? body?.subjectId ?? body?.playerId,
+      });
+      if (!data.success || !data.data.note.trim() || data.data.subjectId === uid)
+        return error('Invalid note or subject');
+      if (!(await new FriendRepository(env.DB).playerExists(data.data.subjectId)))
+        return error('Player not found', 404);
+      return ok(await repo.createOrUpdateNote(uid, data.data), req.method === 'POST' ? 201 : 200);
     }
-
-    const repository = new PlayerNotesRepository(env.DB);
-    const notes = await repository.searchNotes(userId, query, limit);
-
-    return createSuccessResponse({ notes, query });
-  })
-);
-
-// Get a specific note about a player
-router.get(
-  '/:subjectId',
-  authenticateUser,
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-    const subjectId = request.params.subjectId;
-
-    const repository = new PlayerNotesRepository(env.DB);
-    const note = await repository.getNote(userId, subjectId);
-
-    if (!note) {
-      return createErrorResponse('Note not found', 404, 'NOTE_NOT_FOUND');
+    if (subjectId) {
+      const note = await repo.getNote(uid, subjectId);
+      if (!note) return error('Note not found', 404);
+      if (req.method !== 'DELETE') return ok(note);
+      await repo.deleteNote(uid, subjectId);
+      return ok({ message: 'Note deleted' });
     }
-
-    return createSuccessResponse(note);
-  })
-);
-
-// Get all notes by the current user
-router.get(
-  '/',
-  authenticateUser,
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-    const url = new URL(request.url);
-    const limit = Math.min(parseInt(url.searchParams.get('limit') || String(SOCIAL_CONSTANTS.DEFAULT_NOTE_PAGINATION_LIMIT)), SOCIAL_CONSTANTS.MAX_PAGINATION_LIMIT);
-    const offset = parseInt(url.searchParams.get('offset') || '0');
-
-    const repository = new PlayerNotesRepository(env.DB);
-    const notes = await repository.getNotesByAuthor(userId, limit, offset);
-
-    return createSuccessResponse({ notes });
-  })
-);
-
-// Delete a note
-router.delete(
-  '/:subjectId',
-  authenticateUser,
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-    const subjectId = request.params.subjectId;
-
-    const repository = new PlayerNotesRepository(env.DB);
-    await repository.deleteNote(userId, subjectId);
-
-    return createSuccessResponse({ message: 'Note deleted' });
-  })
-);
-
-
-export { router as playerNotesRoutes };
+    if (new URL(req.url).pathname.endsWith('/search')) {
+      const q = (params.get('q') ?? params.get('query') ?? '').trim();
+      if (!q) return error('Search term required');
+      return ok({ notes: await repo.searchNotes(uid, q, limit), query: q });
+    }
+    return ok({ notes: await repo.getNotesByAuthor(uid, limit, offset) });
+  } catch (e) {
+    if (e instanceof PlayerBlockedError) return error(e.message, 403);
+    return error('Note operation failed', 500);
+  }
+}
+playerNotesRoutes.get('/', notes);
+playerNotesRoutes.post('/', notes);
+playerNotesRoutes.get('/search', notes);
+playerNotesRoutes.get('/:subjectId', notes);
+playerNotesRoutes.put('/:subjectId', notes);
+playerNotesRoutes.delete('/:subjectId', notes);

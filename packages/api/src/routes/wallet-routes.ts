@@ -29,7 +29,6 @@ import {
   TransferRequestSchema,
   TransactionQuerySchema,
   AuditLogQuerySchema,
-  validateRequestBody,
   validateQueryParams
 } from '../validation/wallet-schemas';
 import { 
@@ -165,10 +164,7 @@ export class WalletRoutes {
       );
       const response = await sendWallet(walletDO, doRequest, request.env!);
 
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || 'Failed to fetch wallet');
-      }
+      if (!response.ok) return response;
 
       const doResponse = await response.json() as any;
       const wallet: PlayerWallet = doResponse.data?.wallet || doResponse;
@@ -225,10 +221,7 @@ export class WalletRoutes {
       );
       const response = await sendWallet(walletDO, doRequest, request.env!);
 
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || 'Failed to fetch wallet');
-      }
+      if (!response.ok) return response;
 
       const doResponse = await response.json() as any;
       const wallet: PlayerWallet = doResponse.data?.wallet || doResponse;
@@ -248,160 +241,28 @@ export class WalletRoutes {
     }
   }
 
-  /**
-   * Handle deposit with optimistic updates and idempotency
-   */
+  async spendable(env: WorkerEnvironment, playerId: string): Promise<number> {
+    const response = await sendWallet(this.getWalletDO(env),
+      new Request('https://wallet/wallet/spendable?playerId=' + encodeURIComponent(playerId)), env);
+    if (!response.ok) throw new Error('Wallet unavailable');
+    return (await response.json<{balance: number}>()).balance;
+  }
+
   private async handleDeposit(request: AuthenticatedRequest): Promise<Response> {
-    let depositKey: string | undefined;
-    try {
-      if (!request.user?.userId) {
-        return this.errorResponse('User not authenticated', 401);
-      }
-
-      const body = await safeJsonParse(request);
-      const validation = createSanitizedValidator(DepositRequestSchema)(body);
-      
-      if (!validation.success) {
-        return this.errorResponse(validation.error, 400);
-      }
-
-      this.initializeServices(request.env!);
-
-      depositKey = validation.data.idempotencyKey;
-      // Check idempotency if key provided
-      if (validation.data.idempotencyKey && this.idempotencyService) {
-        const idempotencyCheck = await this.idempotencyService.checkIdempotency(
-          validation.data.idempotencyKey,
-          request.user.userId,
-          'deposit',
-          validation.data
-        );
-
-        if (idempotencyCheck.exists && idempotencyCheck.record) {
-          logger.info('Idempotent request detected for deposit', {
-            userId: request.user.userId,
-            key: validation.data.idempotencyKey,
-            status: idempotencyCheck.record.status
-          });
-
-          // Return cached response
-          if (idempotencyCheck.record.status === 'completed') {
-            return this.successResponse(idempotencyCheck.record.response, request.rateLimitInfo);
-          } else if (idempotencyCheck.record.status === 'failed') {
-            return this.errorResponse(
-              idempotencyCheck.record.response?.error || 'Deposit failed',
-              400
-            );
-          }
-          // If pending, allow retry (could be a previous timeout)
-        }
-
-        // Store pending request
-        await this.idempotencyService.storePendingRequest(
-          validation.data.idempotencyKey,
-          request.user.userId,
-          'deposit',
-          validation.data
-        );
-      }
-
-      // Record audit log
-      await this.recordAuditLog(request, 'deposit', validation.data.amount, 'pending');
-
-      // Make deposit via DO
-      const walletDO = this.getWalletDO(request.env!);
-      const doRequest = new Request(
-        'http://wallet/wallet/deposit',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            playerId: request.user.userId,
-            amount: validation.data.amount,
-            method: validation.data.method,
-            idempotencyKey: validation.data.idempotencyKey
-          })
-        }
-      );
-
-      const response = await sendWallet(walletDO, doRequest, request.env!);
-      const doResponse = await response.json() as any;
-
-      if (!response.ok || !doResponse.success) {
-        throw new Error(doResponse.error || 'Deposit failed');
-      }
-
-      const result = {
-        success: true,
-        newBalance: doResponse.data?.newBalance || doResponse.newBalance,
-        transactionId: doResponse.data?.transactionId || doResponse.transactionId || RandomUtils.generateUUID()
-      };
-
-      // Update cache after successful deposit
-      if (this.cacheService) {
-        const walletRequest = new Request(
-          `http://wallet/wallet?playerId=${encodeURIComponent(request.user.userId)}`,
-          { method: 'GET' }
-        );
-        const walletResponse = await walletDO.fetch(walletRequest);
-        if (walletResponse.ok) {
-          const walletData = await walletResponse.json() as any;
-          const wallet = walletData.data?.wallet || walletData;
-          await this.cacheService.setCachedWallet(wallet);
-          await this.broadcastWalletUpdate(request.user.userId, wallet);
-        }
-      }
-
-      if (!result.success) {
-        await this.recordAuditLog(request, 'deposit', validation.data.amount, 'failed');
-        
-        // Store failed response for idempotency
-        if (validation.data.idempotencyKey && this.idempotencyService) {
-          await this.idempotencyService.storeCompletedResponse(
-            validation.data.idempotencyKey,
-            request.user.userId,
-            { error: result.error || 'Deposit failed' },
-            'failed'
-          );
-        }
-        
-        return this.errorResponse(result.error || 'Deposit failed', 400);
-      }
-
-      await this.recordAuditLog(request, 'deposit', validation.data.amount, 'success');
-
-      const responseData = {
-        success: true,
-        newBalance: result.newBalance,
-        transactionId: result.transactionId
-      };
-
-      // Store successful response for idempotency
-      if (validation.data.idempotencyKey && this.idempotencyService) {
-        await this.idempotencyService.storeCompletedResponse(
-          validation.data.idempotencyKey,
-          request.user.userId,
-          responseData,
-          'completed'
-        );
-      }
-
-      return this.successResponse(responseData, request.rateLimitInfo);
-    } catch (error) {
-      logger.error('Deposit error', error as Error);
-      
-      // Store error response for idempotency
-      if (depositKey && this.idempotencyService) {
-        await this.idempotencyService.storeCompletedResponse(
-          depositKey,
-          request.user!.userId,
-          { error: 'Failed to process deposit' },
-          'failed'
-        );
-      }
-      
-      return this.errorResponse('Failed to process deposit', 500);
+    if (!request.user?.userId) return this.errorResponse('User not authenticated', 401);
+    const body = await safeJsonParse(request).catch(() => null);
+    const parsed = DepositRequestSchema.safeParse(body);
+    if (!parsed.success) return this.errorResponse('Invalid deposit', 400);
+    const header = request.headers.get('Idempotency-Key') ?? request.headers.get('X-Idempotency-Key');
+    if (header !== null && (!header || header.length > 128 ||
+        (parsed.data.idempotencyKey && header !== parsed.data.idempotencyKey))) {
+      return this.errorResponse('Invalid idempotency key', 400);
     }
+    return sendWallet(this.getWalletDO(request.env!), new Request('https://wallet/wallet/deposit', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...parsed.data, playerId: request.user.userId,
+        idempotencyKey: header ?? parsed.data.idempotencyKey })
+    }), request.env!);
   }
 
   /**

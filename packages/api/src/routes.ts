@@ -1,3 +1,4 @@
+import { directory } from './routes/player-directory';
 import { IRequest, Router } from 'itty-router';
 import { 
   ApiResponse, 
@@ -58,6 +59,7 @@ export class PokerAPIRoutes {
   }
 
   private setupRoutes(): void {
+    this.router.options('/api/*', this.handleOptionsRequest.bind(this));
     // Authentication routes
     this.router.post('/api/auth/register', this.handleRegister.bind(this));
     this.router.post('/api/auth/login', this.handleLogin.bind(this));
@@ -96,14 +98,22 @@ export class PokerAPIRoutes {
     // Health check
     this.router.get('/api/health', this.handleHealthCheck.bind(this));
 
-    // CORS preflight handler - more specific patterns first
-    this.router.options('/api/*', this.handleOptionsRequest.bind(this));
+    const auth = this.authenticateRequest.bind(this);
+    for (const path of ['/api/players/search', '/api/friends/search', '/api/blocks', '/api/friends/blocked']) {
+      this.router.get(path, auth, directory);
+    }
+    for (const path of ['/api/players/:playerId/block', '/api/blocks/:playerId', '/api/friends/block/:playerId']) {
+      this.router.post(path, auth, directory);
+      this.router.delete(path, auth, directory);
+    }
+    this.router.post('/api/blocks', auth, directory);
+    this.router.post('/api/friends/block', auth, directory);
 
     // Friend routes - mount the sub-router
     this.router.all('/api/friends/*', this.authenticateRequest.bind(this), friendRoutes.handle);
 
     // Player notes routes - mount the sub-router
-    this.router.all('/api/notes/*', playerNotesRoutes.handle);
+    this.router.all('/api/notes/*', auth, playerNotesRoutes.handle);
 
     // Profile routes - mount the sub-router
     this.router.all('/api/profiles/*', profileRoutes.handle);
@@ -206,7 +216,7 @@ export class PokerAPIRoutes {
         const playerData = {
           username: body.username,
           email: body.email,
-          chipCount: 1000, // Starting chips
+          chipCount: 10000, // Starting chips
           status: PlayerStatus.ACTIVE,
           isDealer: false,
           timeBank: 30000, // 30 seconds
@@ -259,7 +269,7 @@ export class PokerAPIRoutes {
             id: playerId,
             username: body.username,
             email: body.email,
-            chipCount: 1000,
+            chipCount: 10000,
           },
           tokens: tokens,
           message: 'Registration successful'
@@ -370,7 +380,8 @@ export class PokerAPIRoutes {
         return this.errorResponse('Player not found', 404);
       }
 
-      return this.successResponse(player);
+      const wallet = await walletRoutes.spendable(request.env, request.user.userId);
+      return this.successResponse({ ...player, chipCount: wallet });
     } catch (error) {
       return this.errorResponse('Failed to fetch profile', 500);
     }
@@ -517,7 +528,7 @@ export class PokerAPIRoutes {
       logger.debug('Durable Object response received', { status: createResponse.status });
 
       if (!createResponse.ok) {
-        const error = await createResponse.text();
+        const error = (await createResponse.json<{error?: string}>().catch(() => null))?.error;
         logger.error('Durable Object returned error', { status: createResponse.status, error });
         return this.errorResponse(error || 'Failed to create table', createResponse.status);
       }
@@ -620,7 +631,7 @@ export class PokerAPIRoutes {
       });
 
       if (!joinResponse.ok) {
-        const error = await joinResponse.text();
+        const error = (await joinResponse.json<{error?: string}>().catch(() => null))?.error;
         logger.warn('Join table failed', { tableId, error, status: joinResponse.status });
         return this.errorResponse(error || 'Failed to join table', joinResponse.status);
       }
@@ -821,7 +832,7 @@ export class PokerAPIRoutes {
     return {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Idempotency-Key, X-Correlation-ID',
       'Access-Control-Max-Age': '86400',
     };
   }

@@ -67,8 +67,7 @@ function fields({ playerId, displayName, bio, avatarUrl, countryCode, isPublic, 
 }
 
 function profileRead(data: Partial<PlayerProfile>) {
-  // Direct reads used to return raw fields. Keep those for existing clients.
-  return Response.json({ ...data, success: true, data });
+  return successResponse(data);
 }
 
 profileRoutes.get('/api/profiles/me', authenticateRequest, async (request: AuthenticatedRequest) => {
@@ -84,7 +83,10 @@ profileRoutes.get('/api/profiles/me', authenticateRequest, async (request: Authe
 profileRoutes.put('/api/profiles/me', authenticateRequest, async (request: AuthenticatedRequest) => {
   const { userId, username } = request.user!;
   const parsed = UpdateProfileDataSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success || !Object.keys(parsed.data).length) return errorResponse('Invalid profile data');
+  if (!parsed.success || !Object.keys(parsed.data).length) return Response.json({
+    success: false, error: { code: 'INVALID_PROFILE', message: 'Invalid profile data',
+      fields: parsed.success ? { profile: ['Provide at least one field'] } : parsed.error.flatten().fieldErrors }
+  }, { status: 400 });
   const store = profileStore(request);
   const url = 'http://internal/profile/' + userId;
   const current = await store.fetch(url);

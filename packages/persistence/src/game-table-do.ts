@@ -6,8 +6,16 @@ import {
   type Card,
   type TableConfig,
 } from '@primo-poker/shared'
-import { act, foldOnExit, running, startHand, ordered, type CashGame } from './cash-engine'
-import type { TableSummary } from './lobby-directory'
+import {
+  showdownCards,
+  act,
+  foldOnExit,
+  running,
+  startHand,
+  ordered,
+  type CashGame,
+} from './cash-engine'
+import type { TableSummary, Result } from './lobby-directory'
 import { sendWallet } from './signed-wallet'
 import type { TableFunds } from './wallet-manager-do'
 
@@ -61,6 +69,9 @@ export interface GameTableState {
   buttonPosition: number
   buttonPlayerId: string | null
   handNumber: number
+  totals?: TableSummary['totals']
+  results?: Result[]
+  retryActivity?: number
   nextHand?: number
   pending?: TableFunds & { seat?: GameTablePlayer }
 }
@@ -86,6 +97,33 @@ export class GameTableDurableObject {
     }
   ) {}
 
+  private lastOnline?: string
+
+  private async publishActivity() {
+    const ns = this.env.LOBBY_COORDINATOR
+    const t = this.state
+    if (!ns) return
+    const online = this.sockets()
+      .map(s => s.info.playerId)
+      .sort()
+    const key = online.join(',')
+    if (!t.results?.length && key === this.lastOnline && !t.retryActivity) return
+    try {
+      const response = await ns.get(ns.idFromName('main-lobby')).fetch('http://internal/activity', {
+        method: 'PUT',
+        body: JSON.stringify({ room: t.tableId, online, results: t.results ?? [] }),
+      })
+      if (!response.ok) throw Error('Activity unavailable')
+      this.lastOnline = key
+      if (!t.results?.length && !t.retryActivity) return
+      delete t.results
+      delete t.retryActivity
+    } catch {
+      t.retryActivity = Date.now() + 15000
+    }
+    await this.save()
+  }
+
   private lastListing = ''
   private listedAt = 0
 
@@ -94,7 +132,7 @@ export class GameTableDurableObject {
     const { config, tableId, players, createdAt, lastActivity, lobbyRevision } = this.state
     if (!directory || config.id !== tableId || config.isPrivate || config.password) return
     const isActive = running(this.state)
-    const key = players.size + ':' + isActive
+    const key = players.size + ':' + isActive + ':' + this.state.totals?.hands
     if (this.lastListing === key && Date.now() - this.listedAt < 60_000) return
     const { id, name, gameType, smallBlind, bigBlind, minBuyIn, maxBuyIn, maxPlayers } = config
     const summary: TableSummary = {
@@ -106,6 +144,7 @@ export class GameTableDurableObject {
       minBuyIn,
       maxBuyIn,
       maxPlayers,
+      ...(this.state.totals && { totals: this.state.totals }),
       playerCount: players.size,
       isActive,
       createdAt,
@@ -167,8 +206,6 @@ export class GameTableDurableObject {
       if (p.socketId && !p.leaving && !sockets.some(x => x.info.socketId === p.socketId)) {
         delete p.socketId
         p.disconnectAt = Date.now() + grace
-        if (t.game?.activePlayerId === p.id)
-          t.game.deadline = Math.max(t.game.deadline ?? 0, p.disconnectAt)
         await this.save()
       }
     }
@@ -181,6 +218,7 @@ export class GameTableDurableObject {
     t.lobbyRevision++
     const deadlines = [
       t.nextHand,
+      t.retryActivity,
       t.game?.deadline,
       ...ordered(t).flatMap(p => [p.disconnectAt, p.idleUntil]),
       ...Array.from(t.seatReservations.values(), r => r.expiresAt),
@@ -281,8 +319,8 @@ export class GameTableDurableObject {
     if (c.password && password !== c.password) return failure('Invalid table password', 403)
     if (t.players.has(id)) return failure('Already seated', 409)
     if (
-      c.gameType !== 'texas_holdem' ||
-      c.bettingStructure !== 'no_limit' ||
+      !['texas_holdem', 'omaha'].includes(c.gameType) ||
+      !['no_limit', 'pot_limit'].includes(c.bettingStructure) ||
       c.ante ||
       ![c.smallBlind, c.bigBlind].every(Number.isSafeInteger) ||
       !['cash', 'heads_up'].includes(c.gameFormat)
@@ -384,6 +422,16 @@ export class GameTableDurableObject {
     automatic = false
   ) {
     const t = this.state
+    // Some older clients send a stack-sized raise when short of the call.
+    // Treat it as a call only if it really commits the entire remaining stack.
+    const seat = t.players.get(id)
+    if (
+      action === 'raise' &&
+      seat &&
+      amount === seat.chips &&
+      amount + seat.currentBet <= (t.game?.currentBet ?? 0)
+    )
+      action = 'call'
     const error = act(t, id, action, amount)
     if (error) return failure(error)
     const p = t.players.get(id)!
@@ -393,6 +441,7 @@ export class GameTableDurableObject {
     this.broadcast('player_action', {
       playerId: id,
       username: p.username,
+      automatic,
       action,
       amount,
       timestamp: Date.now(),
@@ -413,9 +462,29 @@ export class GameTableDurableObject {
     const g = t.game
     if (g?.phase === GamePhase.FINISHED && g.winners && !g.announced) {
       g.announced = true
+      const time = Date.now()
+      const totals = (t.totals ??= { hands: 0, chips: 0, flopPlayers: 0, recent: [] })
+      totals.hands++
+      totals.chips += g.winners.reduce((n, w) => n + w.amount, 0)
+      totals.flopPlayers += g.flopPlayers ?? 0
+      totals.recent = [...totals.recent.filter(at => time - at < 3600000), time]
+      const results = (t.results ??= [])
+      results.push({
+        hand: t.handNumber,
+        time,
+        blind: t.config.bigBlind,
+        players: Object.entries(g.contributions).map(([id, paid]) => ({
+          id,
+          paid,
+          award: g.winners!.find(w => w.playerId === id)?.amount ?? 0,
+        })),
+      })
+      t.retryActivity = time + 15000
       this.broadcast('hand_complete', {
         gameId: g.gameId,
         winners: g.winners,
+        refunds: g.refunds ?? [],
+        showdown: showdownCards(t),
         pots: g.pots,
         communityCards: g.communityCards,
       })
@@ -426,6 +495,7 @@ export class GameTableDurableObject {
       for (const p of ordered(t)) if (!p.chips && p.holdId) await this.release(p)
     }
     await this.save()
+    await this.publishActivity()
     await this.publishListing()
     this.broadcast('table_state_update', this.view())
   }
@@ -491,12 +561,15 @@ export class GameTableDurableObject {
           ].every(Number.isSafeInteger) ||
           config.smallBlind > config.bigBlind ||
           config.maxBuyIn < config.minBuyIn ||
-          config.gameType !== 'texas_holdem' ||
-          config.bettingStructure !== 'no_limit' ||
+          !['texas_holdem', 'omaha'].includes(config.gameType) ||
+          !['no_limit', 'pot_limit'].includes(config.bettingStructure) ||
           !['cash', 'heads_up'].includes(config.gameFormat) ||
           config.ante
         )
-          return failure('Use whole-chip no-limit Hold’em cash games without antes')
+          return failure(
+            'Use whole-chip no-limit or pot-limit Hold’em or Omaha High cash games without antes'
+          )
+        config.timeBank = Math.min(120, config.timeBank || 30)
         this.state = {
           config,
           tableId: config.id,
@@ -680,8 +753,6 @@ export class GameTableDurableObject {
       if (p && !p.leaving) {
         delete p.socketId
         p.disconnectAt = Date.now() + grace
-        if (t.game?.activePlayerId === p.id)
-          t.game.deadline = Math.max(t.game.deadline ?? 0, p.disconnectAt)
         this.broadcast('player_state_transition', {
           playerId: p.id,
           from: 'player',

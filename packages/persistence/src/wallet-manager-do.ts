@@ -286,6 +286,12 @@ export class WalletManagerDurableObject {
 
       let response: Response
       switch (path) {
+        case '/wallet/spendable': {
+          const id = url.searchParams.get('playerId')
+          if (!id) return this.createErrorResponse('Player ID required')
+          const wallet = await this.getOrCreateWallet(id)
+          return Response.json({balance: wallet.balance - this.calculateFrozenAmount(id)})
+        }
         case '/wallet':
           response = await this.handleGetWallet(request)
           break
@@ -822,7 +828,17 @@ export class WalletManagerDurableObject {
     }
 
     try {
-      const { playerId, amount, description = 'Deposit' } = await validateRequestBody(request, walletDepositSchema)
+      const { playerId, amount, method, idempotencyKey, description = 'Deposit' } =
+        await validateRequestBody(request, walletDepositSchema)
+      // The key and the ledger entry commit together in the serialized wallet object.
+      const key = idempotencyKey && 'deposit:' + JSON.stringify([playerId, idempotencyKey])
+      const fingerprint = JSON.stringify([amount, method, description])
+      if (key) {
+        const receipt = await this.durableObjectState.storage.get<{fingerprint:string, data:unknown}>(key)
+        if (receipt) return receipt.fingerprint === fingerprint
+          ? Response.json({success:true, data:receipt.data})
+          : Response.json({success:false, error:'Idempotency key already used'}, {status:409})
+      }
 
       // Check rate limit
       const rateLimitResult = this.securityManager.checkRateLimit(playerId, '/wallet/deposit')
@@ -855,8 +871,9 @@ export class WalletManagerDurableObject {
       wallet.balance += amount
       wallet.lastUpdated = new Date()
 
+      const transactionId = crypto.randomUUID()
       await this.recordTransaction({
-        id: crypto.randomUUID(),
+        id: transactionId,
         playerId,
         type: 'deposit',
         amount,
@@ -866,7 +883,8 @@ export class WalletManagerDurableObject {
       })
 
       await this.updateDailyLimit(playerId, 'deposits', amount)
-      await this.saveState()
+      const data = {success:true, newBalance:wallet.balance, depositAmount:amount, transactionId}
+      await this.saveState(key ? { [key]: {fingerprint, data} } : {})
 
       // Record successful transaction
       this.securityManager.recordTransaction(playerId, amount, 'deposit')
@@ -879,15 +897,7 @@ export class WalletManagerDurableObject {
         ...(request.headers.get('User-Agent') && { userAgent: request.headers.get('User-Agent')! })
       })
 
-      return new Response(JSON.stringify({
-        success: true,
-        data: {
-          newBalance: wallet.balance,
-          depositAmount: amount
-        }
-      }), {
-        headers: { 'Content-Type': 'application/json' }
-      })
+      return Response.json({success:true, data})
     } catch (error) {
       return new Response(JSON.stringify({
         success: false,

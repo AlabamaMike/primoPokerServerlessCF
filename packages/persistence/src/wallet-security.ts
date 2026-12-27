@@ -179,6 +179,7 @@ export class WalletSecurityManager {
       '/wallet/buy-in',
       '/wallet/cash-out',
       '/wallet/legacy-release',
+      '/wallet/staff',
       '/wallet/table-funds'
     ]
 

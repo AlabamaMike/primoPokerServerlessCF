@@ -1,0 +1,246 @@
+const assert = require('node:assert/strict');
+const WebSocket = require('ws');
+
+// This harness runs outside the Worker. The only way to provision staff is
+// through trusted D1 access to local or isolated staging storage.
+module.exports = async function adminCases(base, query) {
+  const origin = new URL(base);
+  assert(
+    ['127.0.0.1', 'localhost', 'primo-poker-server-staging.alabamamike.workers.dev'].includes(
+      origin.hostname
+    )
+  );
+  const shell = await fetch(new URL('/admin', origin));
+  assert.equal(shell.status, 200);
+  assert.match(shell.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
+  const html = await shell.text();
+  assert.match(html, /Staff sign in/);
+  assert(!html.includes('localStorage'));
+  const request = async (path, user, data, status = 200, method = data ? 'POST' : 'GET') => {
+    const response = await fetch(new URL('/api/' + path, origin), {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(user ? { Authorization: 'Bearer ' + user.token } : {}),
+      },
+      body: data ? JSON.stringify(data) : undefined,
+      signal: AbortSignal.timeout(15000),
+    });
+    assert.equal(
+      response.status,
+      status,
+      method + ' ' + path + ' returned ' + response.status + ' expected ' + status
+    );
+    if (path.startsWith('admin/')) {
+      assert.match(response.headers.get('Cache-Control'), /no-store/);
+      assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
+    }
+    if (status === 204) return;
+    const body = await response.json();
+    assert.equal(body.success, status < 300, path);
+    return body.data;
+  };
+  const register = async () => {
+    const username = 'ops' + crypto.randomUUID().slice(0, 8),
+      password = crypto.randomUUID() + '!Ab2';
+    const result = await request('auth/register', null, {
+      username,
+      password,
+      email: username + '@example.invalid',
+    });
+    return {
+      username,
+      password,
+      id: result.user.id,
+      token: result.tokens.accessToken,
+      refresh: result.tokens.refreshToken,
+    };
+  };
+  const [admin, moderator, finance, auditor, a, b] = await Promise.all(
+    Array.from({ length: 6 }, register)
+  );
+  const roles = { admin, moderator, finance, auditor };
+  const staff = (path, ...args) => request('admin/' + path, ...args);
+  const player = 'players/' + a.id;
+  const reason = 'Synthetic support test';
+  let socket;
+  try {
+    for (const [role, user] of Object.entries(roles)) {
+      await query('INSERT INTO staff_roles(player_id,role,expires_at) VALUES(?,?,?)', [
+        user.id,
+        role,
+        Date.now() + 600000,
+      ]);
+      assert.equal((await staff('me', user)).role, role);
+    }
+    await staff('me', null, null, 401);
+    await staff('me', null, null, 204, 'OPTIONS');
+    await staff('me', a, null, 403);
+    await staff('players?limit=0', admin, null, 400);
+    await staff('players/' + admin.id + '/ban', admin, { reason }, 403);
+    await staff('players/' + moderator.id + '/ban', admin, { reason }, 403);
+    await staff(player + '/ban', moderator, { reason }, 403);
+    await staff(player + '/mute', finance, { reason, durationSeconds: 60 }, 403);
+    await staff(player + '/adjust', auditor, { reason }, 403);
+    await staff(player + '/wallet', moderator, null, 403);
+    await staff('audit', finance, null, 403);
+    assert.equal((await staff('players?q=' + a.username, moderator))[0].id, a.id);
+    assert(!JSON.stringify(await staff(player, admin)).includes('password'));
+    console.log('PASS staff permissions, session identity, protected targets and player search');
+
+    assert.equal((await request('wallet/balance', a)).balance, 10000);
+    await request('wallet/withdraw', a, { method: 'bank', amount: 40 });
+    const original = await staff(player + '/wallet', finance);
+    const tx = original.transactions.find(t => t.type === 'withdrawal');
+    assert.equal(original.balance, 9960);
+    const refund = { reason, transactionId: tx.id, idempotencyKey: crypto.randomUUID() };
+    const refundCall = () => staff(player + '/refund', finance, refund);
+    const refunds = await Promise.all([refundCall(), refundCall()]);
+    assert.deepEqual(refunds[0], refunds[1]);
+    assert.equal(refunds[0].balance, 10000);
+    await staff(player + '/refund', finance, { ...refund, idempotencyKey: crypto.randomUUID() }, 409);
+    const adjust = { reason, amount: 75, idempotencyKey: crypto.randomUUID() };
+    for (const amount of [0, 1.5, 50001])
+      await staff(player + '/adjust', admin, { ...adjust, amount }, 400);
+    const credit = await staff(player + '/adjust', admin, adjust);
+    assert.equal(credit.balance, 10075);
+    assert.deepEqual(await staff(player + '/adjust', admin, adjust), credit);
+    await staff(player + '/adjust', admin, { ...adjust, amount: 50 }, 409);
+    assert.equal(
+      (
+        await staff(player + '/adjust', finance, {
+          ...adjust,
+          amount: -75,
+          idempotencyKey: crypto.randomUUID(),
+        })
+      ).balance,
+      10000
+    );
+    console.log(
+      'PASS concurrent withdrawal refund replay, duplicate rejection and signed wallet corrections'
+    );
+
+    const config = {
+      name: 'Support ' + crypto.randomUUID().slice(0, 6),
+      gameType: 'texas_holdem',
+      bettingStructure: 'no_limit',
+      gameFormat: 'cash',
+      maxPlayers: 2,
+      minBuyIn: 20,
+      maxBuyIn: 200,
+      smallBlind: 1,
+      bigBlind: 2,
+      timeBank: 60,
+      isPrivate: true,
+      password: 'test1234',
+    };
+    const { tableId } = await request('tables', a, config),
+      table = 'tables/' + tableId;
+    for (const u of [a, b]) await request(table + '/join', u, { buyIn: 100, password: config.password });
+    await staff(
+      player + '/adjust',
+      admin,
+      { ...adjust, amount: -9950, idempotencyKey: crypto.randomUUID() },
+      409
+    );
+    assert.equal((await staff(player + '/wallet', auditor)).frozen, 100);
+    const state = await staff(table, moderator);
+    assert.equal(state.tables[0].players.length, 2);
+    assert(!/holeCards|deck|password|holdId|socketId/.test(JSON.stringify(state)));
+    assert((await staff('tables?limit=100', moderator)).some(t => t.id === tableId && t.private));
+    const actor = [a, b].find(u => u.id === state.tables[0].activePlayerId);
+    await request(table + '/action', actor, { action: 'fold' });
+    const history = await staff('hands?id=' + state.tables[0].gameId, auditor);
+    assert.equal(history[0].tableId, tableId);
+    assert.equal(history[0].showdown.length, 0);
+    assert(!/holeCards|deck/.test(JSON.stringify(history)));
+    for (const u of [a, b]) await request(table + '/leave', u, {});
+    const event = await request('tournaments', b, { name: 'Review', buyIn: 100, maxPlayers: 3 });
+    await request('tournaments/' + event.id + '/register', a, {});
+    assert.equal((await staff('tables/' + event.id, admin)).tournament.registered, 1);
+    assert(
+      (await staff('tables?limit=100', auditor)).some(
+        t => t.id === event.id && t.status === 'registering'
+      )
+    );
+    await request('tournaments/' + event.id + '/cancel', b, {});
+    console.log(
+      'PASS private live table and tournament monitoring, protected holds and redacted hand review'
+    );
+
+    const room = await request('tables', b, { ...config, isPrivate: false, password: undefined });
+    socket = new WebSocket(
+      origin.origin.replace(/^http/, 'ws') + '/?tableId=' + room.tableId + '&token=' + a.token
+    );
+    const wait = type =>
+      new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(Error('Missing socket message ' + type)), 10000);
+        const listener = raw => {
+          const msg = JSON.parse(raw);
+          if (msg.type !== type) return;
+          clearTimeout(timeout);
+          socket.off('message', listener);
+          resolve(msg.payload);
+        };
+        socket.on('message', listener);
+      });
+    socket.on('error', () => {});
+    await wait('connection_established');
+    await staff(player + '/mute', moderator, { reason, durationSeconds: 120 });
+    const send = () =>
+      socket.send(JSON.stringify({ type: 'chat_message', payload: { message: 'test' } }));
+    const muted = wait('error');
+    send();
+    assert.equal((await muted).error, 'Chat muted');
+    await staff(player + '/unmute', moderator, { reason });
+    const chat = wait('chat_message');
+    send();
+    assert.equal((await chat).message, 'test');
+    const closed = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Suspended socket stayed open')), 10000);
+      socket.once('close', code => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    await staff(player + '/suspend', moderator, { reason, durationSeconds: 120 });
+    assert.equal(await closed, 4003);
+    await request('players/me', a, null, 401);
+    await request('auth/refresh', null, { refreshToken: a.refresh }, 401);
+    const login = (status = 200) =>
+      request('auth/login', null, { username: a.username, password: a.password }, status);
+    await login(401);
+    await staff(player + '/unsuspend', moderator, { reason });
+    await login();
+    await staff(player + '/ban', admin, { reason });
+    await staff(player + '/unsuspend', moderator, { reason });
+    await login(401);
+    await staff(player + '/unban', admin, { reason });
+    await login();
+    await staff(player + '/suspend', moderator, { reason, durationSeconds: 1 });
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    await login();
+    console.log(
+      'PASS mute and unmute, live socket eviction, session revocation, suspension expiry and permanent ban'
+    );
+    const logs = await staff('audit?id=' + a.id + '&limit=100', auditor);
+    assert.equal(logs.filter(l => l.action === 'refund' && l.outcome === 'applied').length, 1);
+    assert(logs.some(l => l.action === 'adjust' && l.outcome === 'rejected'));
+    assert(logs.some(l => l.action === 'ban' && l.outcome === 'denied'));
+    assert(
+      logs.some(
+        l => l.action === 'ban' && l.outcome === 'applied' && l.reason === reason && l.actor === admin.id
+      )
+    );
+    assert(!logs.some(l => l.outcome === 'pending'));
+    console.log(
+      'PASS durable staff audit for sensitive reads, changes, denials and rejected wallet operations'
+    );
+  } finally {
+    socket?.terminate();
+    for (const user of Object.values(roles))
+      await query('DELETE FROM staff_roles WHERE player_id=?', [user.id]);
+    await staff('me', admin, null, 403);
+    console.log('PASS removal of all temporary staff grants and immediate privilege revocation');
+  }
+};

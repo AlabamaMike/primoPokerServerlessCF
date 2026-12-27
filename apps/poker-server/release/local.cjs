@@ -58,6 +58,8 @@ async function run() {
   try {
     const db = await mf.getD1Database('DB');
     await db.batch(statements.map(s => db.prepare(s)));
+    await require('./admin-cases.cjs')(await mf.ready, (sql,params)=>db.prepare(sql).bind(...params).run());
+    if (process.argv.includes('--admin-only')) return;
     const proc = spawn(process.execPath, ['staging.cjs', 'local', (await mf.ready).port], {
       cwd: __dirname,
       stdio: 'inherit',

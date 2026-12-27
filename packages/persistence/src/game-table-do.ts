@@ -96,6 +96,7 @@ export class GameTableDurableObject {
   constructor(
     private durableObjectState: DurableObjectState,
     private env: {
+      DB?: D1Database
       WALLET_DO: DurableObjectNamespace
       WALLET_HMAC_SECRET: string
       LOBBY_COORDINATOR: DurableObjectNamespace
@@ -110,12 +111,19 @@ export class GameTableDurableObject {
     if (!ns) return
     const online = [...new Set(this.sockets().map(s => s.info.playerId))].sort()
     const event = t.tournament ? tournamentView(t) : undefined
-    const key = online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated, event.paused, event.waitlisted, event.tables, t.game?.deadline, t.tournament?.boards?.map(b => b.game?.deadline)]) : '')
+    const summary = {
+      id: t.tableId, name: t.config.name, private: !!(t.config.password || t.config.isPrivate),
+      format: t.config.gameFormat, players: t.players.size, online: online.length,
+      status: event?.status ?? (running(t) ? 'running' : 'waiting'),
+      handNumber: t.handNumber, tableCount: event?.tables.length ?? 1,
+      startsAt: event?.startsAt,
+    }
+    const key = JSON.stringify(summary) + online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated, event.paused, event.waitlisted, event.tables, t.game?.deadline, t.tournament?.boards?.map(b => b.game?.deadline)]) : '')
     if (!t.results?.length && key === this.lastOnline && !t.retryActivity) return
     try {
       const response = await ns.get(ns.idFromName('main-lobby')).fetch('http://internal/activity', {
         method: 'PUT',
-        body: JSON.stringify({ room: t.tableId, online, event, results: t.results ?? [] }),
+        body: JSON.stringify({ room: t.tableId, online, event, summary, results: t.results ?? [] }),
       })
       if (!response.ok) throw Error('Activity unavailable')
       this.lastOnline = key
@@ -757,6 +765,29 @@ export class GameTableDurableObject {
     return this.durableObjectState.blockConcurrencyWhile(async () => {
       const path = new URL(request.url).pathname
       if (path === '/health') return this.health()
+      // A support read must never replay a journal, advance a timer or
+      // disclose private cards, passwords, connection tokens or the deck.
+      if (path === '/staff/state' && request.method === 'GET' && !request.headers.has('Upgrade')) {
+        const saved = await this.storage().get<GameTableState>('tableState')
+        if (!saved) return failure('Table not found',404)
+        const t = { ...saved, players: new Map(saved.players) }
+        const boards = t.tournament?.boards
+        const tables = (boards ?? [undefined]).map(b => {
+          const board = boardState(t,b), g = board.game
+          return { tableNumber: b?.number ?? 1, players: this.players(board), gameId: g?.gameId,
+            pot: g?.pot ?? 0, activePlayerId: g?.activePlayerId, phase: g?.phase,
+            deadline: g?.deadline, communityCards: g?.communityCards ?? [] }
+        })
+        return Response.json({ id: t.tableId, name: t.config.name, updated: t.lastActivity,
+          handNumber: t.handNumber, tables, tournament: t.tournament && tournamentView(t) })
+      }
+      if (path === '/staff/disconnect' && request.method === 'POST') {
+        const {playerId} = await request.json<{playerId:string}>()
+        for (const ws of this.durableObjectState.getWebSockets()) {
+          if (ws.deserializeAttachment()?.playerId === playerId) ws.close(4003, 'Account restricted')
+        }
+        return Response.json({success:true})
+      }
       const exists = await this.load()
       if (path === '/create' || path === '/create-tournament') {
         if (exists) return failure('Table already created', 409)
@@ -1084,6 +1115,16 @@ export class GameTableDurableObject {
         event = JSON.parse(message)
       } catch {
         return this.send(ws, 'error', { error: 'Invalid JSON' })
+      }
+      // Recheck existing connections even when the presence index missed
+      // a tab. Reject restricted inputs before any player action or chat.
+      if (this.env.DB) {
+        const restriction = await this.env.DB.prepare(`SELECT type FROM moderation_actions
+          WHERE player_id=? AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>?)
+          AND (type='BAN' OR (type='MUTE' AND ?=1)) ORDER BY type LIMIT 1`)
+          .bind(id, Date.now(), Number(event?.type === 'chat_message')).first<{type:string}>()
+        if (restriction?.type === 'BAN') return ws.close(4003, 'Account restricted')
+        if (restriction?.type === 'MUTE') return this.send(ws,'error',{error:'Chat muted'})
       }
       const data = event?.payload ?? {}
       // Never select a seat, sender or private cards from a client-supplied user ID.

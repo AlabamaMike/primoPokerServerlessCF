@@ -1,0 +1,48 @@
+// Use the verified binding for each target. Only the deployment process has
+// D1 management access. A rejected query halts the release.
+const { readFileSync } = require('node:fs');
+module.exports = async function operationsDB(request, base, stage, expectedVersion) {
+  const script = staging => base + '/workers/scripts/primo-poker-server' + (staging ? '-staging' : '');
+  const get = async path => (await request({ method: 'GET', path })).result;
+  const settings = await get(script(stage) + '/settings');
+  const peer = await get(script(!stage) + '/settings');
+  const db = target => target.bindings.find(b => b.name === 'DB' && b.type === 'd1')?.id;
+  const versions = (await get(script(stage) + '/deployments')).deployments[0].versions;
+  if (
+    !db(settings) ||
+    !db(peer) ||
+    db(settings) === db(peer) ||
+    settings.bindings.find(b => b.name === 'ENVIRONMENT')?.text !== (stage ? 'staging' : 'production') ||
+    versions.length !== 1 ||
+    versions[0].version_id !== expectedVersion ||
+    versions[0].percentage !== 100
+  )
+    throw Error('Unexpected database binding or Worker version');
+  const query = async (sql, params = []) => {
+    const response = await request({
+      method: 'POST',
+      path: base + '/d1/database/' + db(settings) + '/query',
+      body: JSON.stringify({ sql, params }),
+    });
+    if (!response.success || !response.result?.length || response.result.some(r => !r.success))
+      throw Error('D1 operation failed');
+    return response.result.at(-1).results;
+  };
+  const migration = '0011_operations.sql';
+  const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
+  if (rows[0]?.name === '0010_game_players_fk.sql') {
+    // All statements are additive and retryable. Record the migration last.
+    const sql = readFileSync(__dirname + '/../migrations/' + migration, 'utf8');
+    for (const stmt of sql
+      .split(';')
+      .map(s => s.trim())
+      .filter(Boolean))
+      await query(stmt);
+    await query('INSERT INTO d1_migrations(name) VALUES(?)', [migration]);
+  } else if (rows[0]?.name !== migration) throw Error('Review D1 migration order');
+  await query('SELECT player_id,role,expires_at FROM staff_roles LIMIT 0');
+  await query('SELECT id,outcome,result FROM staff_audit LIMIT 0');
+  if ((await query('PRAGMA foreign_key_check')).length) throw Error('D1 integrity check failed');
+  console.log('PASS', stage ? 'staging' : 'production', 'D1 operations schema and foreign keys');
+  if (stage) return query;
+};

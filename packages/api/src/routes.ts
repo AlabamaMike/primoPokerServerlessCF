@@ -20,7 +20,7 @@ import { playerNotesRoutes } from './routes/player-notes';
 import { profileRoutes } from './routes/profiles';
 import { createStatisticsAdminRoutes } from './routes/admin/statistics';
 import { statisticsRoutes } from './routes/statistics';
-import { createMetricsRoutes } from './routes/metrics';
+import { metricsRoutes } from './routes/metrics';
 import { walletRoutes } from './routes/wallet-routes';
 import { 
   DepositRequestSchema, 
@@ -71,6 +71,7 @@ export class PokerAPIRoutes {
     this.router.put('/api/players/me', this.authenticateRequest.bind(this), this.handleUpdateProfile.bind(this));
 
     // Enhanced Wallet routes - mount the sub-router with authentication
+    this.router.all('/api/wallet', this.authenticateRequest.bind(this), walletRoutes.getRouter().handle);
     this.router.all('/api/wallet/*', this.authenticateRequest.bind(this), walletRoutes.getRouter().handle);
 
     // Table routes
@@ -97,8 +98,11 @@ export class PokerAPIRoutes {
     // Health check
     this.router.get('/api/health', this.handleHealthCheck.bind(this));
 
+    // CORS preflight handler - more specific patterns first
+    this.router.options('/api/*', this.handleOptionsRequest.bind(this));
+
     // Friend routes - mount the sub-router
-    this.router.all('/api/friends/*', friendRoutes.handle);
+    this.router.all('/api/friends/*', this.authenticateRequest.bind(this), friendRoutes.handle);
 
     // Player notes routes - mount the sub-router
     this.router.all('/api/notes/*', playerNotesRoutes.handle);
@@ -108,23 +112,19 @@ export class PokerAPIRoutes {
 
     // Admin statistics routes - mount the sub-router
     const statisticsAdminRoutes = createStatisticsAdminRoutes();
-    this.router.all('/api/admin/statistics/*', statisticsAdminRoutes.handle);
+    this.router.all('/api/admin/statistics/*', this.authenticateRequest.bind(this), statisticsAdminRoutes.handle);
 
     // Public statistics routes - mount the sub-router
     this.router.all('/api/players/:playerId/statistics', this.authenticateRequest.bind(this), statisticsRoutes.handle);
     this.router.all('/api/leaderboards', statisticsRoutes.handle);
 
     // Performance metrics routes
-    const metricsRoutes = createMetricsRoutes();
     this.router.all('/api/metrics/*', metricsRoutes.handle);
 
     // OpenAPI documentation routes
     this.router.get('/api/openapi.json', openAPIRoute.handleGetOpenAPIJson.bind(openAPIRoute));
     this.router.get('/api/docs', openAPIRoute.handleGetSwaggerUI.bind(openAPIRoute));
     this.router.get('/api/redoc', openAPIRoute.handleGetReDoc.bind(openAPIRoute));
-
-    // CORS preflight handler - more specific patterns first
-    this.router.options('/api/*', this.handleOptionsRequest.bind(this));
 
     // Catch all
     this.router.all('*', this.handleNotFound.bind(this));
@@ -145,7 +145,7 @@ export class PokerAPIRoutes {
     
     // Initialize auth manager with secret from env
     if (request.env?.JWT_SECRET) {
-      this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+      this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
     }
 
     const result = await this.authManager.verifyAccessToken(token);
@@ -239,7 +239,7 @@ export class PokerAPIRoutes {
 
         // Initialize auth manager and generate tokens for the new user
         if (request.env?.JWT_SECRET) {
-          this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+          this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
         }
 
         // Generate tokens for the new user
@@ -294,7 +294,7 @@ export class PokerAPIRoutes {
 
       // Initialize auth manager
       if (request.env?.JWT_SECRET) {
-        this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
       }
 
       const result = await this.authManager.authenticate({
@@ -334,7 +334,7 @@ export class PokerAPIRoutes {
       }
 
       if (request.env?.JWT_SECRET) {
-        this.authManager = new AuthenticationManager(request.env.JWT_SECRET);
+        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
       }
 
       const result = await this.authManager.refreshTokens(body.refreshToken);
@@ -405,14 +405,17 @@ export class PokerAPIRoutes {
   // Table handlers
   private async handleGetTables(request: AuthenticatedRequest): Promise<Response> {
     try {
-      // For now, return an empty array since we don't have a table registry yet
-      // In production, this would query a table registry or database
-      const tables: any[] = [];
-      
-      // If we have specific table IDs in KV storage or database, we could query them
-      // For demo purposes, let's check if there's a known table in the request
       const knownTableId = request.query?.tableId;
-      
+      if (!knownTableId) {
+        const response = await this.handleGetLobbyTables(request);
+        if (!response.ok) return response;
+        const { data } = await response.json<{ data: import('./routes/lobby/tables').LobbyTablesResponse }>();
+        return this.successResponse(data.tables.map(({ seats, stakes, ...table }) => ({
+          ...table, stakes: { smallBlind: stakes.smallBlind, bigBlind: stakes.bigBlind },
+          playerCount: seats.occupied, maxPlayers: seats.total
+        })));
+      }
+      const tables = [];
       if (knownTableId && request.env?.GAME_TABLES) {
         try {
           const durableObjectId = request.env.GAME_TABLES.idFromName(knownTableId as string);
@@ -473,7 +476,7 @@ export class PokerAPIRoutes {
     try {
       logger.debug('Parsing request body');
       const body = await request.json() as Record<string, any>;
-      logger.debug('Body parsed successfully', { body });
+
       
       // Validate table configuration
       config = {
@@ -482,12 +485,12 @@ export class PokerAPIRoutes {
       };
       
       logger.info('Creating table', { tableId: config.id });
-      logger.debug('Table config', { config });
+
 
       const configResult = TableConfigSchema.safeParse(config);
 
       if (!configResult.success) {
-        logger.error('Table config validation failed', configResult.error.format(), { config });
+        logger.error('Table config validation failed', configResult.error.format());
         return this.errorResponse('Invalid table configuration', 400);
       }
       logger.debug('Config validation passed');
@@ -501,7 +504,7 @@ export class PokerAPIRoutes {
       
       // Send create request to Durable Object
       const requestPayload = { config: configResult.data };
-      logger.debug('Sending create request to Durable Object', { tableId, payload: requestPayload });
+      logger.debug('Sending create request to Durable Object', { tableId });
       
       const createResponse = await gameTable.fetch(`http://internal/create`, {
         method: 'POST',
@@ -956,7 +959,7 @@ export class PokerAPIRoutes {
 
       const result = await this.walletManager.transfer(
         request.user.userId,
-        validation.data.to_table_id,
+        validation.data.toPlayerId,
         validation.data.amount
       );
 

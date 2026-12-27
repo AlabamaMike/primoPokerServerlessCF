@@ -148,7 +148,10 @@ export function sanitizeObject(obj: any, maxDepth: number = 10): any {
     for (const key of keys) {
       const sanitizedKey = sanitizeString(key);
       if (sanitizedKey) {
-        sanitized[sanitizedKey] = sanitizeObject(obj[key], maxDepth - 1);
+        const value = obj[key];
+        sanitized[sanitizedKey] = typeof value === 'string' && /(?:Id|_id|Key)$/.test(sanitizedKey)
+          ? sanitizeString(value)
+          : sanitizeObject(value, maxDepth - 1);
       }
     }
 

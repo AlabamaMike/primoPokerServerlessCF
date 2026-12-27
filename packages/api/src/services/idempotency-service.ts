@@ -7,7 +7,7 @@
 
 import { logger } from '@primo-poker/core';
 import { IdempotencyRecord, IdempotencyOptions } from '@primo-poker/shared';
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 
 export class IdempotencyService {
   private readonly DEFAULT_TTL_SECONDS = 86400; // 24 hours

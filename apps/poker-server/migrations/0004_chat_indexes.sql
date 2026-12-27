@@ -1,15 +1,19 @@
 -- Migration 0004: Chat Performance Indexes and Schema Updates
 
 -- Add missing columns from repository implementation
-ALTER TABLE chat_messages 
-ADD COLUMN IF NOT EXISTS message_type TEXT NOT NULL DEFAULT 'chat' 
+ALTER TABLE chat_messages
+ADD COLUMN message_type TEXT NOT NULL DEFAULT 'chat'
 CHECK (message_type IN ('chat', 'system', 'command'));
 
-ALTER TABLE chat_messages 
-ADD COLUMN IF NOT EXISTS username TEXT;
+ALTER TABLE chat_messages
+ADD COLUMN username TEXT;
 
-ALTER TABLE chat_messages 
-ADD COLUMN IF NOT EXISTS updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP;
+ALTER TABLE chat_messages
+ADD COLUMN updated_at DATETIME;
+
+-- SQLite cannot add a nonconstant default to populated tables.
+-- The chat repository supplies updated_at on new messages.
+UPDATE chat_messages SET updated_at = created_at WHERE updated_at IS NULL;
 
 -- Add composite index for chat message history queries
 -- This optimizes queries filtering by table_id and ordering by created_at
@@ -33,7 +37,3 @@ WHERE is_moderated = TRUE;
 CREATE INDEX IF NOT EXISTS idx_chat_messages_active 
 ON chat_messages (table_id, created_at DESC) 
 WHERE is_deleted = FALSE;
-
--- Add index for message type if column exists (for future use)
--- Note: message_type column is defined in the repository but not in the current schema
--- This can be added when the column is migrated

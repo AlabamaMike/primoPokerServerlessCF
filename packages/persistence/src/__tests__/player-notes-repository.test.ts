@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import { PlayerNotesRepository } from '../player-notes-repository';
 import { 
   CannotNoteYourselfError,
-  PlayerNoteError
+  PlayerNoteError,
+  PlayerBlockedError
 } from '@primo-poker/shared';
 
 // Mock D1Database
@@ -39,6 +40,7 @@ describe('PlayerNotesRepository', () => {
       };
 
       mockDb.first
+        .mockResolvedValueOnce({ count: 0 }) // No block in either direction
         .mockResolvedValueOnce(null) // No existing note
         .mockResolvedValueOnce(mockResult); // Create result
 
@@ -52,7 +54,7 @@ describe('PlayerNotesRepository', () => {
         createdAt: '2025-01-01T00:00:00',
         updatedAt: '2025-01-01T00:00:00'
       });
-      expect(mockDb.prepare).toHaveBeenCalledTimes(2);
+      expect(mockDb.prepare).toHaveBeenCalledTimes(3);
     });
 
     it('should update an existing note', async () => {
@@ -76,6 +78,7 @@ describe('PlayerNotesRepository', () => {
       };
 
       mockDb.first
+        .mockResolvedValueOnce({ count: 0 }) // No block in either direction
         .mockResolvedValueOnce(existingNote) // Existing note found
         .mockResolvedValueOnce(updatedNote); // Update result
 
@@ -83,6 +86,13 @@ describe('PlayerNotesRepository', () => {
 
       expect(result.note).toBe(note.note);
       expect(result.updatedAt).toBe('2025-01-02T00:00:00');
+    });
+
+    it('stops before reading or writing notes for a blocked player', async () => {
+      mockDb.first.mockResolvedValueOnce({ count: 1 });
+      await expect(repository.createOrUpdateNote('user1', { subjectId: 'user2', note: 'test' }))
+        .rejects.toThrow(PlayerBlockedError);
+      expect(mockDb.prepare).toHaveBeenCalledTimes(1);
     });
 
     it('should throw error when creating note about self', async () => {
@@ -106,6 +116,7 @@ describe('PlayerNotesRepository', () => {
       };
 
       mockDb.first
+        .mockResolvedValueOnce({ count: 0 }) // No block in either direction
         .mockResolvedValueOnce(null) // No existing note
         .mockResolvedValueOnce(null); // Create fails
 
@@ -241,7 +252,6 @@ describe('PlayerNotesRepository', () => {
         authorId,
         '%aggressive%',
         '%aggressive%',
-        '%aggressive%',
         20
       );
     });
@@ -255,7 +265,6 @@ describe('PlayerNotesRepository', () => {
 
       expect(mockDb.bind).toHaveBeenCalledWith(
         authorId,
-        '%test%',
         '%test%',
         '%test%',
         5

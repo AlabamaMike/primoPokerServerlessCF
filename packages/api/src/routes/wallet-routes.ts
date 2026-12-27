@@ -64,7 +64,7 @@ export class WalletRoutes {
   private readonly MAX_BATCH_SIZE = 100;
 
   constructor() {
-    this.router = Router();
+    this.router = Router({ base: '/api/wallet' });
     this.setupRoutes();
   }
 
@@ -75,6 +75,22 @@ export class WalletRoutes {
     // Use singleton pattern like cache/rate-limit DOs
     const walletId = env.WALLET_DO.idFromName('global-wallet');
     return env.WALLET_DO.get(walletId);
+  }
+
+  // Only sign internally constructed, authenticated requests to the wallet DO.
+  private async sendWallet(stub: DurableObjectStub, request: Request, env: WorkerEnvironment) {
+    if (request.method === 'POST') {
+      const secret = env.WALLET_HMAC_SECRET;
+      if (!secret) throw new Error('Wallet signing key missing');
+      const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret),
+        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const signature = await crypto.subtle.sign('HMAC', key, await request.clone().arrayBuffer());
+      request.headers.set('X-Wallet-Signature', Array.from(new Uint8Array(signature),
+        byte => byte.toString(16).padStart(2, '0')).join(''));
+      request.headers.set('X-Wallet-Timestamp', String(Date.now()));
+      request.headers.set('X-Wallet-Nonce', crypto.randomUUID());
+    }
+    return stub.fetch(request);
   }
 
   private setupRoutes(): void {
@@ -172,7 +188,7 @@ export class WalletRoutes {
         `http://wallet/wallet?playerId=${encodeURIComponent(request.user.userId)}`,
         { method: 'GET' }
       );
-      const response = await walletDO.fetch(doRequest);
+      const response = await this.sendWallet(walletDO, doRequest, request.env!);
 
       if (!response.ok) {
         const error = await response.text();
@@ -232,7 +248,7 @@ export class WalletRoutes {
         `http://wallet/wallet?playerId=${encodeURIComponent(request.user.userId)}`,
         { method: 'GET' }
       );
-      const response = await walletDO.fetch(doRequest);
+      const response = await this.sendWallet(walletDO, doRequest, request.env!);
 
       if (!response.ok) {
         const error = await response.text();
@@ -261,6 +277,7 @@ export class WalletRoutes {
    * Handle deposit with optimistic updates and idempotency
    */
   private async handleDeposit(request: AuthenticatedRequest): Promise<Response> {
+    let depositKey: string | undefined;
     try {
       if (!request.user?.userId) {
         return this.errorResponse('User not authenticated', 401);
@@ -275,6 +292,7 @@ export class WalletRoutes {
 
       this.initializeServices(request.env!);
 
+      depositKey = validation.data.idempotencyKey;
       // Check idempotency if key provided
       if (validation.data.idempotencyKey && this.idempotencyService) {
         const idempotencyCheck = await this.idempotencyService.checkIdempotency(
@@ -331,7 +349,7 @@ export class WalletRoutes {
         }
       );
 
-      const response = await walletDO.fetch(doRequest);
+      const response = await this.sendWallet(walletDO, doRequest, request.env!);
       const doResponse = await response.json() as any;
 
       if (!response.ok || !doResponse.success) {
@@ -398,9 +416,9 @@ export class WalletRoutes {
       logger.error('Deposit error', error as Error);
       
       // Store error response for idempotency
-      if (validation.data?.idempotencyKey && this.idempotencyService) {
+      if (depositKey && this.idempotencyService) {
         await this.idempotencyService.storeCompletedResponse(
-          validation.data.idempotencyKey,
+          depositKey,
           request.user!.userId,
           { error: 'Failed to process deposit' },
           'failed'
@@ -454,7 +472,7 @@ export class WalletRoutes {
             }
           );
 
-          const response = await walletDO.fetch(doRequest);
+          const response = await this.sendWallet(walletDO, doRequest, request.env!);
           const result = await response.json() as any;
 
           if (!response.ok || !result.success) {
@@ -515,6 +533,9 @@ export class WalletRoutes {
 
       this.initializeServices(request.env!);
 
+      const recipient = await request.env!.DB.prepare('SELECT id FROM players WHERE id=?')
+        .bind(validation.data.toPlayerId).first();
+      if (!recipient) return this.errorResponse('Player not found', 404);
       await this.recordAuditLog(request, 'transfer', validation.data.amount, 'pending');
 
       return await this.executeWithIdempotency(
@@ -531,15 +552,16 @@ export class WalletRoutes {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                playerId: request.user.userId,
-                toTableId: validation.data.to_table_id,
+                fromPlayerId: request.user.userId,
+                toPlayerId: validation.data.toPlayerId,
+                description: 'Player chip transfer',
                 amount: validation.data.amount,
                 idempotencyKey: validation.data.idempotencyKey
               })
             }
           );
 
-          const response = await walletDO.fetch(doRequest);
+          const response = await this.sendWallet(walletDO, doRequest, request.env!);
           const result = await response.json() as any;
 
           if (!response.ok || !result.success) {
@@ -558,9 +580,9 @@ export class WalletRoutes {
             success: true,
             data: {
               success: true,
-              newBalance: result.data?.newBalance || result.newBalance,
+              newBalance: result.data.fromBalance,
               transferredAmount: result.data?.transferredAmount || validation.data.amount,
-              transactionId: result.data?.transactionId || result.transactionId
+              transactionId: result.data.transferId
             }
           };
         }
@@ -617,7 +639,7 @@ export class WalletRoutes {
             }
           );
 
-          const response = await walletDO.fetch(doRequest);
+          const response = await this.sendWallet(walletDO, doRequest, request.env!);
           const result = await response.json() as any;
 
           if (!response.ok || !result.success) {
@@ -683,7 +705,7 @@ export class WalletRoutes {
             }
           );
 
-          const response = await walletDO.fetch(doRequest);
+          const response = await this.sendWallet(walletDO, doRequest, request.env!);
           const result = await response.json() as any;
 
           if (!response.ok || !result.success) {
@@ -773,7 +795,7 @@ export class WalletRoutes {
         `http://wallet/wallet/transactions?playerId=${encodeURIComponent(request.user.userId)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
         { method: 'GET' }
       );
-      const response = await walletDO.fetch(doRequest);
+      const response = await this.sendWallet(walletDO, doRequest, request.env!);
 
       if (!response.ok) {
         const error = await response.text();
@@ -858,7 +880,7 @@ export class WalletRoutes {
             `http://wallet/wallet?playerId=${encodeURIComponent(playerId)}`,
             { method: 'GET' }
           );
-          const response = await walletDO.fetch(doRequest);
+          const response = await this.sendWallet(walletDO, doRequest, request.env!);
 
           if (response.ok) {
             const doResponse = await response.json() as any;
@@ -921,7 +943,7 @@ export class WalletRoutes {
         if (data.type === 'authenticate' && data.token) {
           // Verify authentication token
           if (request.env?.JWT_SECRET) {
-            const authManager = new AuthenticationManager(request.env.JWT_SECRET);
+            const authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
             const result = await authManager.verifyAccessToken(data.token);
             
             if (!result.valid || !result.payload) {
@@ -1045,7 +1067,7 @@ export class WalletRoutes {
         'http://wallet/wallet/stats',
         { method: 'GET' }
       );
-      const response = await walletDO.fetch(doRequest);
+      const response = await this.sendWallet(walletDO, doRequest, request.env!);
 
       if (!response.ok) {
         const error = await response.text();
@@ -1100,7 +1122,7 @@ export class WalletRoutes {
             `http://wallet/wallet?playerId=${encodeURIComponent(playerId)}`,
             { method: 'GET' }
           );
-          const response = await walletDO.fetch(doRequest);
+          const response = await this.sendWallet(walletDO, doRequest, request.env!);
           if (response.ok) {
             const doResponse = await response.json() as any;
             return doResponse.data?.wallet || doResponse;

@@ -24,7 +24,7 @@ export const WithdrawRequestSchema = z.object({
 
 // Transfer request schema
 export const TransferRequestSchema = z.object({
-  to_table_id: z.string().min(1, 'Table ID is required'),
+  toPlayerId: z.string().uuid(),
   amount: z.number().positive('Amount must be positive'),
   idempotencyKey: z.string().min(1).max(128).optional()
 });

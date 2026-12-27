@@ -7,7 +7,7 @@ interface MetricsRequest extends IRequest {
   env?: WorkerEnvironment;
 }
 
-export const metricsRoutes = Router();
+export const metricsRoutes = Router({ base: '/api/metrics' });
 
 // Get current performance metrics overview
 metricsRoutes.get('/overview', async (request: MetricsRequest) => {
@@ -304,4 +304,4 @@ metricsRoutes.get('/ws', async (request: MetricsRequest) => {
   }
 });
 
-export { metricsRoutes as createMetricsRoutes };
+export const createMetricsRoutes = () => metricsRoutes;

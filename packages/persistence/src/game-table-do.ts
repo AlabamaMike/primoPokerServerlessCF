@@ -1,3 +1,4 @@
+import type { TableSummary } from './lobby-directory'
 /**
  * GameTable Durable Object - Server-Authoritative Multiplayer Poker Table
  * 
@@ -20,6 +21,7 @@ import {
   GameRuleError
 } from '@primo-poker/shared'
 import { 
+  Hand,
   PokerGame, 
   BettingEngine, 
   DeckManager, 
@@ -70,6 +72,7 @@ export interface GameTableState {
   seatReservations: Map<number, SeatReservation>
   createdAt: number
   lastActivity: number
+  lobbyRevision?: number
   handNumber: number
   buttonPosition: number  // Track button position for proper rotation
   buttonPlayerId: string | null  // Track button by player ID for better rotation handling
@@ -147,12 +150,47 @@ export class GameTableDurableObject {
   /**
    * Save state to storage with proper serialization
    */
+  private lastListing = ''
+  private listedAt = 0
+
+  private async publishListing(): Promise<void> {
+    const directory = this.env.LOBBY_COORDINATOR as DurableObjectNamespace | undefined
+    const { config, tableId, players, createdAt, lastActivity, lobbyRevision } = this.state
+    if (!directory || config.id !== tableId || config.isPrivate || config.password) return
+    const isActive = this.state.game !== null && players.size >= 2
+    const key = players.size + ':' + isActive
+    if (this.lastListing === key && Date.now() - this.listedAt < 60_000) return
+    const { id, name, gameType, smallBlind, bigBlind, minBuyIn, maxBuyIn, maxPlayers } = config
+    const summary: TableSummary = {
+      id, name, gameType, smallBlind, bigBlind, minBuyIn, maxBuyIn, maxPlayers,
+      playerCount: players.size, isActive, createdAt, lastActivity, revision: lobbyRevision ?? 0
+    }
+    try {
+      const lobby = directory.get(directory.idFromName('main-lobby'))
+      const result = await lobby.fetch('http://internal/tables', {
+        method: 'PUT', body: JSON.stringify(summary)
+      })
+      if (!result.ok) throw new Error('Directory unavailable')
+      if (lobbyRevision === this.state.lobbyRevision) {
+        this.lastListing = key
+        this.listedAt = Date.now()
+      }
+    } catch {
+      // Never turn a committed buy-in or hand into an apparent failure. Retry on next activity.
+      this.lastListing = ''
+      console.warn('Could not refresh table listing', tableId)
+    }
+  }
+
   private async saveState(): Promise<void> {
     console.log('💾 saveState() - Starting state serialization...')
     
     try {
+      this.state.lastActivity = Date.now()
+      this.state.lobbyRevision = (this.state.lobbyRevision ?? 0) + 1
       const stateToSave = {
         ...this.state,
+        deck: this.deck,
         players: Array.from(this.state.players.entries()),
         connections: [], // Don't persist connections
         spectators: Array.from(this.state.spectators.entries()),
@@ -168,6 +206,7 @@ export class GameTableDurableObject {
       
       console.log('🔐 Calling durableObjectState.storage.put...')
       await this.durableObjectState.storage.put('tableState', stateToSave)
+      await this.publishListing()
       console.log('✅ storage.put completed successfully')
       
     } catch (error: any) {
@@ -191,6 +230,7 @@ export class GameTableDurableObject {
     try {
       const savedState = await this.durableObjectState.storage.get('tableState') as GameTableState | undefined
       if (savedState) {
+        this.deck = (savedState as GameTableState & { deck?: Card[] }).deck ?? []
         // Restore saved state
         this.state = {
           ...savedState,
@@ -199,7 +239,7 @@ export class GameTableDurableObject {
           spectators: new Map(savedState.spectators || []),
           seatReservations: new Map(savedState.seatReservations || [])
         }
-        console.log('Loaded saved table state:', this.state.tableId, 'Config:', this.state.config)
+        console.log('Loaded saved table state:', this.state.tableId)
       }
     } catch (error) {
       console.error('Failed to load saved state:', error)
@@ -220,6 +260,11 @@ export class GameTableDurableObject {
 
     // Debug logging
     console.log('GameTableDO fetch - URL:', request.url, 'Path:', path, 'Method:', request.method)
+
+    // Uncreated objects have placeholder IDs and must never become real tables.
+    if (path !== '/create' && path !== '/health' && this.state.config.id !== this.state.tableId) {
+      return Response.json({ error: 'Table not found' }, { status: 404 })
+    }
 
     // Handle WebSocket upgrade
     if (request.headers.get('Upgrade') === 'websocket') {
@@ -253,6 +298,9 @@ export class GameTableDurableObject {
             lastHeartbeat: Date.now()
           }
           this.state.connections.set(playerId, connection)
+          server.serializeAttachment({ playerId, username })
+          const seated = this.state.players.get(playerId)
+          if (seated) seated.status = PlayerStatus.ACTIVE
           
           // Send initial connection success message
           server.send(JSON.stringify(this.buildMessage('connection_established', {
@@ -261,6 +309,9 @@ export class GameTableDurableObject {
             message: 'Connected to game table'
           })))
           
+          if (seated?.holeCards.length && this.state.game) {
+            this.sendMessage(server, this.buildMessage('hole_cards', { cards: seated.holeCards }))
+          }
           // Send current table state
           const tableState = await this.getTableStateForClient()
           this.sendMessage(server, this.buildMessage('table_state_update', {
@@ -329,7 +380,7 @@ export class GameTableDurableObject {
       const creatorId = request.headers.get('X-Creator-ID')
       const creatorUsername = request.headers.get('X-Creator-Username')
       
-      console.log('✅ Successfully parsed body:', JSON.stringify(body, null, 2))
+
       console.log('👤 Creator ID:', creatorId)
       console.log('👤 Creator Username:', creatorUsername)
       console.log('🔧 Current state before update:', JSON.stringify({
@@ -348,7 +399,7 @@ export class GameTableDurableObject {
       
       console.log('💾 State updated, preparing to save...')
       console.log('🆔 Table ID:', this.state.tableId)
-      console.log('⚙️ Config:', JSON.stringify(this.state.config, null, 2))
+
 
       // Save state using helper method
       console.log('🔐 Calling saveState()...')
@@ -359,7 +410,7 @@ export class GameTableDurableObject {
       const successResponse = {
         success: true,
         tableId: this.state.tableId,
-        config: this.state.config,
+        config: { ...this.state.config, password: undefined },
         createdBy: creatorUsername,
         createdAt: this.state.createdAt
       }
@@ -409,6 +460,9 @@ export class GameTableDurableObject {
       const playerId = request.headers.get('X-Player-ID') || body.playerId
       const username = request.headers.get('X-Username') || `Player_${playerId.substring(0, 8)}`
 
+      if (this.state.config.password && this.state.config.password !== body.password) {
+        return Response.json({ error: 'Invalid table password' }, { status: 403 })
+      }
       // Validate join conditions
       if (this.state.players.size >= this.state.config.maxPlayers) {
         return new Response(JSON.stringify({
@@ -431,7 +485,7 @@ export class GameTableDurableObject {
       }
 
       // Validate buy-in
-      if (body.buyIn < this.state.config.minBuyIn || body.buyIn > this.state.config.maxBuyIn) {
+      if (!Number.isSafeInteger(body.buyIn) || body.buyIn < this.state.config.minBuyIn || body.buyIn > this.state.config.maxBuyIn) {
         return new Response(JSON.stringify({
           success: false,
           error: { message: `Buy-in must be between ${this.state.config.minBuyIn} and ${this.state.config.maxBuyIn}` }
@@ -477,7 +531,7 @@ export class GameTableDurableObject {
         console.log('Starting new game - players:', this.state.players.size, 'game:', this.state.game)
         // In Durable Objects, we should await the game start directly
         await this.startNewGame()
-        console.log('Game started - game state:', this.state.game)
+        await this.saveState()
         
         // Broadcast the game start immediately
         await this.broadcastTableState()
@@ -488,7 +542,7 @@ export class GameTableDurableObject {
           tableId: this.state.tableId,
           position: player.position,
           chipCount: player.chips,
-          gameStarted: true,
+          gameStarted: !!this.state.game,
           gameState: this.state.game
         }), {
           headers: { 'Content-Type': 'application/json' }
@@ -554,9 +608,11 @@ export class GameTableDurableObject {
    * Handle get table state
    */
   private async handleGetTableState(request: Request): Promise<Response> {
+    // Register previously created tables on first read without extending their idle lifetime.
+    await this.publishListing()
     return new Response(JSON.stringify({
       tableId: this.state.tableId,
-      config: this.state.config,
+      config: { ...this.state.config, password: undefined },
       players: this.getPlayersDTO(),
       gameState: this.state.gameState,
       playerCount: this.state.players.size,
@@ -578,9 +634,9 @@ export class GameTableDurableObject {
       const body = await request.json() as { playerId: string; action: string; amount?: number }
       const playerId = request.headers.get('X-Player-ID') || body.playerId
 
-      // Process action (simplified for now)
-      // In a real implementation, this would use the PokerGame class
-      await this.handlePlayerAction(null as any, body)
+      const result = await this.processPlayerAction(playerId, body.action, body.amount)
+      if (!result.success) return Response.json(result, { status: 400 })
+      await this.finishAction(playerId, body.action, body.amount)
 
       return new Response(JSON.stringify({
         success: true,
@@ -606,7 +662,14 @@ export class GameTableDurableObject {
   async webSocketMessage(websocket: WebSocket, message: string): Promise<void> {
     try {
       const data = JSON.parse(message)
-      const { type, payload } = data
+      await this.initializeState()
+      const identity = websocket.deserializeAttachment()
+      if (!identity?.playerId) return websocket.close(1008, 'Authentication required')
+      const { type } = data
+      const payload = { ...data.payload, playerId: identity.playerId, username: identity.username }
+      if (!this.state.connections.has(identity.playerId)) {
+        this.state.connections.set(identity.playerId, { ...identity, websocket, isConnected: true, lastHeartbeat: Date.now() })
+      }
 
       console.log(`[DO WS] GameTable received message: ${type}`, payload)
       
@@ -876,7 +939,7 @@ export class GameTableDurableObject {
     if (this.state.players.size >= 2 && !this.state.game) {
       await this.startNewGame()
     }
-
+    await this.saveState()
     await this.broadcastTableState()
   }
 
@@ -943,18 +1006,7 @@ export class GameTableDurableObject {
           newChipCount: this.state.players.get(playerId)?.chips
         }))
 
-      // Broadcast action to all players
-      await this.broadcastPlayerAction(playerId, action, amount)
-
-      // Check if hand is complete
-      if (this.state.game.phase === GamePhase.SHOWDOWN) {
-        await this.handleShowdown()
-      } else if (this.state.game.phase === GamePhase.FINISHED) {
-        await this.startNewGame()
-      }
-
-      await this.broadcastTableState()
-      
+      await this.finishAction(playerId, action, amount)
     } catch (error) {
       console.error('Error processing player action:', error)
       this.sendError(websocket, 'Failed to process action')
@@ -1187,6 +1239,7 @@ export class GameTableDurableObject {
       joinedAt: Date.now()
     })
     
+    await this.saveState()
     // Send confirmation with chip count
     this.sendMessage(websocket, this.buildMessage('stand_up_success', {
         chipCount,
@@ -1345,10 +1398,14 @@ export class GameTableDurableObject {
     }
 
     // Validate it's the player's turn
+    if (this.state.game.phase === GamePhase.FINISHED || this.state.game.phase === GamePhase.SHOWDOWN) {
+      return { success: false, error: 'Hand has ended' }
+    }
     if (this.state.game.activePlayerId !== playerId) {
       return { success: false, error: 'Not your turn' }
     }
 
+    const before = player.chips
     // Process action based on type
     switch (action) {
       case 'fold':
@@ -1375,7 +1432,7 @@ export class GameTableDurableObject {
         
       case 'bet':
       case 'raise':
-        if (!amount || amount <= 0) {
+        if (!amount || !Number.isSafeInteger(amount) || amount <= 0) {
           return { success: false, error: 'Invalid bet amount' }
         }
         
@@ -1405,14 +1462,9 @@ export class GameTableDurableObject {
         return { success: false, error: 'Unknown action' }
     }
 
-    // Update pot in both game and gameState
-    const newPot = this.calculatePot()
-    if (this.state.game) {
-      this.state.game.pot = newPot
-    }
-    if (this.state.gameState) {
-      this.state.gameState.pot = newPot
-    }
+    // Street bets reset at the flop, turn and river. The hand pot does not.
+    this.state.game.pot += before - player.chips
+    this.state.gameState = this.state.game
 
     // Advance to next player
     this.advanceToNextPlayer()
@@ -1428,6 +1480,12 @@ export class GameTableDurableObject {
     // Check if this player has the button
     const hadButton = this.state.buttonPlayerId === playerId
     
+    const departing = this.state.players.get(playerId)
+    if (departing && !departing.isFolded && this.state.game && this.state.game.phase !== GamePhase.FINISHED) {
+      departing.isFolded = true
+      if ([...this.state.players.values()].filter(p => !p.isFolded).length === 1) this.settleHand()
+      else if (this.state.game.activePlayerId === playerId) this.advanceToNextPlayer()
+    }
     this.state.players.delete(playerId)
     this.state.connections.delete(playerId)
     this.state.spectators.delete(playerId)
@@ -1439,14 +1497,12 @@ export class GameTableDurableObject {
       console.log(`Removed player ${playerId} had the button, will reassign on next hand`)
     }
     
-    // If game in progress and player was active, handle fold
-    if (this.state.game && this.state.game.phase !== GamePhase.FINISHED) {
-      const player = this.state.players.get(playerId)
-      if (player && !player.isFolded) {
-        player.isFolded = true
-        this.advanceToNextPlayer()
-      }
+    if (this.state.players.size < 2) {
+      this.state.game = null
+      this.state.gameState = null
     }
+    await this.saveState()
+    await this.broadcastTableState()
 
     console.log(`Player ${playerId} removed from table. Players: ${this.state.players.size}`)
   }
@@ -1534,7 +1590,7 @@ export class GameTableDurableObject {
       communityCards: [],
       currentBet: this.state.config.bigBlind,
       minRaise: this.state.config.bigBlind,
-      activePlayerId: playerArray.length === 2 ? smallBlind.id : bigBlind.id, // In heads-up, dealer/SB acts first pre-flop
+      activePlayerId: playerArray.length === 2 ? smallBlind.id : playerArray[(bigBlindIndex + 1) % playerArray.length]!.id, // In heads-up, dealer/SB acts first pre-flop
       dealerId: dealer.id,
       smallBlindId: smallBlind.id,
       bigBlindId: bigBlind.id,
@@ -1612,13 +1668,6 @@ export class GameTableDurableObject {
     if (activePlayers.length <= 1) {
       // Only one player left, end hand
       this.state.game.phase = GamePhase.FINISHED
-      // Trigger new game start after a short delay
-      setTimeout(async () => {
-        if (this.state.game?.phase === GamePhase.FINISHED) {
-          await this.startNewGame()
-          await this.broadcastTableState()
-        }
-      }, 2000)
       return
     }
 
@@ -1713,28 +1762,47 @@ export class GameTableDurableObject {
   /**
    * Handle showdown phase
    */
-  private async handleShowdown(): Promise<void> {
-    if (!this.state.game) return
+  private async finishAction(playerId: string, action: string, amount?: number): Promise<void> {
+    const game = this.state.game!
+    const finished = game.phase === GamePhase.SHOWDOWN || game.phase === GamePhase.FINISHED
+    const winners = finished ? this.settleHand() : []
+    await this.saveState()
+    await this.broadcastPlayerAction(playerId, action, amount)
+    if (finished) {
+      await this.broadcastMessage(this.buildMessage('hand_complete', { gameId: game.gameId, winners }))
+      await this.durableObjectState.storage.setAlarm(Date.now() + 3500)
+    }
+    await this.broadcastTableState()
+  }
 
-    const activePlayers = Array.from(this.state.players.values()).filter(p => !p.isFolded)
-    
-    // Use existing hand evaluator to determine winners
-    // This would integrate with our hand evaluation system
-    
-    console.log(`Showdown with ${activePlayers.length} players`)
-    
-    // For now, simulate winner determination
-    // TODO: Integrate with actual hand evaluator
-    
-    this.state.game.phase = GamePhase.FINISHED
-    
-    // Trigger new game start after a short delay
-    setTimeout(async () => {
-      if (this.state.game?.phase === GamePhase.FINISHED) {
-        await this.startNewGame()
-        await this.broadcastTableState()
-      }
-    }, 2000)
+  private settleHand() {
+    const game = this.state.game!
+    const active = [...this.state.players.values()].filter(p => !p.isFolded)
+    let winners = active
+    if (active.length > 1) {
+      const results = active.map(player => ({
+        player, hand: Hand.evaluate([...player.holeCards, ...game.communityCards])
+      })).sort((a, b) => Hand.compareHands(a.hand, b.hand))
+      winners = results.filter(r => Hand.compareHands(r.hand, results[0]!.hand) === 0).map(r => r.player)
+    }
+    const pot = game.pot
+    game.phase = GamePhase.FINISHED
+    game.pot = 0
+    for (const p of this.state.players.values()) p.currentBet = 0
+    return winners.map((player, index) => {
+      const amount = Math.floor(pot / winners.length) + (index < pot % winners.length ? 1 : 0)
+      player.chips += amount
+      return { playerId: player.id, amount }
+    })
+  }
+
+  async alarm(): Promise<void> {
+    await this.initializeState()
+    if (this.state.game?.phase !== GamePhase.FINISHED || this.state.players.size < 2) return
+    if ([...this.state.players.values()].some(p => p.chips < this.state.config.bigBlind)) return
+    await this.startNewGame()
+    await this.saveState()
+    await this.broadcastTableState()
   }
 
   /**
@@ -1781,13 +1849,13 @@ export class GameTableDurableObject {
       phase: this.state.game.phase,
       currentPlayer: this.state.game.activePlayerId,
       currentBet: this.state.game.currentBet,
-      pot: this.calculatePot(),
+      pot: this.state.game.pot,
       communityCards: this.state.game.communityCards || []
     } : null
 
     return {
       tableId: this.state.tableId,
-      config: this.state.config,
+      config: { ...this.state.config, password: undefined },
       players: this.getPlayersDTO(),
       spectatorCount: this.state.spectators.size,
       spectators: Array.from(this.state.spectators.values()),
@@ -1804,7 +1872,7 @@ export class GameTableDurableObject {
       phase: this.state.game.phase,
       currentPlayer: this.state.game.activePlayerId,
       currentBet: this.state.game.currentBet,
-      pot: this.calculatePot(),
+      pot: this.state.game.pot,
       communityCards: this.state.game.communityCards || [],
       buttonPosition: this.state.buttonPosition >= 0 ? this.state.buttonPosition : 0,
       dealerId: this.state.game.dealerId,
@@ -1940,7 +2008,7 @@ export class GameTableDurableObject {
         // Give players 30 seconds to reconnect before skipping them
         return disconnectTime < 30000
       }
-      return connection ? connection.isConnected : false
+      return connection ? connection.isConnected : true
     }
     
     return false

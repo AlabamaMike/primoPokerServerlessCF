@@ -94,7 +94,7 @@ export class HealthChecker {
         database: 'D1',
         session: 'KV',
         tables: 'Durable Objects',
-        files: 'R2',
+        files: this.env.HAND_HISTORY_BUCKET ? 'R2' : 'Unconfigured',
         websocket: 'Available',
       },
       health: {
@@ -226,7 +226,7 @@ export class HealthChecker {
       }
 
       // Perform a test write and read
-      const testKey = 'health-check-test';
+      const testKey = 'health-check:' + crypto.randomUUID();
       const testValue = Date.now().toString();
       
       await this.env.SESSION_STORE.put(testKey, testValue, {

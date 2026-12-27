@@ -6,6 +6,7 @@ import {
   SecureRNGDurableObject,
   RateLimitDurableObject,
   CacheDO,
+  LobbyDirectory,
   WalletManagerDurableObject
 } from '@primo-poker/persistence';
 import { ProfileDurableObject, StatisticsAggregator } from '@primo-poker/profiles';
@@ -20,6 +21,7 @@ export {
   RateLimitDurableObject,
   ProfileDurableObject,
   CacheDO,
+  LobbyDirectory,
   WalletManagerDurableObject
 };
 
@@ -32,6 +34,7 @@ interface Env {
   AUDIT_BUCKET: R2Bucket; // For RNG audit logs
   AVATAR_BUCKET: R2Bucket; // For player avatars
   TABLE_OBJECTS: DurableObjectNamespace;
+  LOBBY_COORDINATOR: DurableObjectNamespace;
   GAME_TABLES: DurableObjectNamespace; // Our new GameTable Durable Objects
   SECURE_RNG_DO: DurableObjectNamespace; // SecureRNG Durable Objects
   RATE_LIMIT_DO: DurableObjectNamespace; // Rate Limiting Durable Objects
@@ -44,6 +47,7 @@ interface Env {
   
   // Secrets
   JWT_SECRET: string;
+  WALLET_HMAC_SECRET: string;
   DATABASE_ENCRYPTION_KEY: string;
   ANTHROPIC_API_KEY?: string;
   
@@ -142,10 +146,19 @@ export default {
         
         // Attach environment to the request object
         (extendedRequest as any).env = env;
+        (extendedRequest as any).ctx = ctx;
         
         // Get response from API routes
-        const response = await apiRoutes.getRouter().handle(extendedRequest);
+        const response = await apiRoutes.getRouter().handle(extendedRequest, env, ctx);
         
+        // Keep live occupancy, friendships and changes to profile visibility out of caches.
+        if (/^\/api\/(tables|lobby|profiles|friends)(\/|$)/.test(url.pathname)) {
+          const live = new Response(response.body, response);
+          live.headers.set('Cache-Control', 'private, no-store');
+          live.headers.set('Access-Control-Allow-Origin', '*');
+          return live;
+        }
+
         // Apply cache headers based on route and authentication
         const cachedResponse = await CacheHeadersMiddleware.middleware()(extendedRequest as CacheableRequest, response);
         
@@ -258,7 +271,7 @@ async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Respo
   const tableId = url.searchParams.get('tableId') || undefined;
 
   logger.info('[WS] Upgrade request received', {
-    url: url.toString(),
+    path: url.pathname,
     hasToken: !!token,
     tokenLength: token?.length || 0,
     tableId: tableId || '',
@@ -290,7 +303,7 @@ async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Respo
     logger.info('[WS] Validating token for table', { tableId });
     
     // Initialize authentication manager
-    const authManager = new (await import('@primo-poker/security')).AuthenticationManager(env.JWT_SECRET);
+    const authManager = new (await import('@primo-poker/security')).AuthenticationManager(env.JWT_SECRET, env.DB);
     
     // Verify the JWT token
     const verifyResult = await authManager.verifyAccessToken(token);
@@ -323,7 +336,8 @@ async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Respo
     headers.set('Access-Control-Allow-Origin', env.ALLOWED_ORIGINS || '*')
     headers.set('Access-Control-Allow-Credentials', 'true')
     
-    const websocketRequest = new Request(request.url, {
+    url.searchParams.delete("token");
+    const websocketRequest = new Request(url, {
       method: 'GET',
       headers
     });

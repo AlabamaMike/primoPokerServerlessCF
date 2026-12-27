@@ -551,7 +551,7 @@ export class WalletManagerDurableObject {
     })
 
     return this.createSuccessResponse({
-      wallet,
+      wallet: { ...wallet, frozen: frozenAmount },
       availableBalance,
       frozenAmount
     })
@@ -1500,7 +1500,7 @@ export class WalletManagerDurableObject {
     const wallet: PlayerWallet = {
       playerId,
       balance: initialBalance,
-      currency: 'USD',
+      currency: 'CHIPS',
       frozen: 0, // Calculated dynamically
       lastUpdated: new Date()
     }

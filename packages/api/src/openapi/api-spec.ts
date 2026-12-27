@@ -4,7 +4,7 @@ import {
   PlayerSchema, 
   TableConfigSchema,
   GameStateSchema,
-  PlayerActionSchema,
+  PlayerAction,
   GamePhase,
   PlayerStatus,
   TournamentStatus,
@@ -52,7 +52,7 @@ export function generateOpenAPISpec(): string {
   generator.registerSchema('Player', PlayerSchema);
   generator.registerSchema('TableConfig', TableConfigSchema);
   generator.registerSchema('GameState', GameStateSchema);
-  generator.registerSchema('PlayerAction', PlayerActionSchema);
+  generator.registerSchema('PlayerAction', z.nativeEnum(PlayerAction));
   
   // Authentication endpoints
   generator.addEndpoint('/api/auth/register', 'post', {

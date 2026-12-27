@@ -1,113 +1,59 @@
 import { Router, IRequest } from 'itty-router';
-import { z } from 'zod';
 import {
-  SendFriendRequestSchema
+  SendFriendRequestSchema, FriendshipError, CannotBeFriendsWithSelfError,
+  FriendRequestNotFoundError, PlayerBlockedError, WorkerEnvironment
 } from '@primo-poker/shared';
 import { FriendRepository } from '@primo-poker/persistence';
-import { authenticateUser } from '../middleware/auth';
-import { withErrorHandling } from '../middleware/error-handler';
-import { validateRequest } from '../middleware/validation';
 import { socialRateLimiter } from '../middleware/rate-limiter';
-import { createSuccessResponse } from '../utils/response-helpers';
+import { createSuccessResponse, createErrorResponse } from '../utils/response-helpers';
 
 const router = Router({ base: '/api/friends' });
 
-// Send friend request
-router.post(
-  '/request',
-  authenticateUser,
-  socialRateLimiter.middleware(),
-  validateRequest(SendFriendRequestSchema),
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-    const { receiverId } = request.validatedData!;
-
-    const repository = new FriendRepository(env.DB);
-    const friendRequest = await repository.sendFriendRequest(userId, receiverId);
-
-    return createSuccessResponse(friendRequest, 201);
-  })
-);
-
-// Accept friend request
-router.post(
-  '/:requestId/accept',
-  authenticateUser,
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-    const requestId = parseInt(request.params.requestId);
-
-    if (isNaN(requestId)) {
-      throw new Error('Invalid request ID');
+// The parent router verifies the access token and its database session.
+function authenticated(handler: (repo: FriendRepository, userId: string, request: IRequest) => Promise<Response>) {
+  return async (request: IRequest, env: WorkerEnvironment) => {
+    const userId = request.user?.userId;
+    if (!userId) return createErrorResponse('Authentication required', 401);
+    try {
+      return await handler(new FriendRepository(env.DB), userId, request);
+    } catch (error) {
+      if (error instanceof CannotBeFriendsWithSelfError) return createErrorResponse(error.message, 400);
+      if (error instanceof FriendRequestNotFoundError) return createErrorResponse(error.message, 404);
+      if (error instanceof FriendshipError) return createErrorResponse(error.message, 409);
+      if (error instanceof PlayerBlockedError) return createErrorResponse(error.message, 403);
+      console.error('Friend operation failed', error);
+      return createErrorResponse('Friend operation failed', 500);
     }
+  };
+}
 
-    const repository = new FriendRepository(env.DB);
-    await repository.acceptFriendRequest(requestId, userId);
+router.post('/request', socialRateLimiter.middleware(), authenticated(async (repo, userId, request) => {
+  const parsed = SendFriendRequestSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success || !parsed.data.receiverId.trim()) return createErrorResponse('Invalid receiverId');
+  const { receiverId } = parsed.data;
+  if (!await repo.playerExists(receiverId)) return createErrorResponse('Player not found', 404);
+  return createSuccessResponse(await repo.sendFriendRequest(userId, receiverId), 201);
+}));
 
-    return createSuccessResponse({ message: 'Friend request accepted' });
-  })
-);
+for (const action of ['accept', 'reject']) {
+  router.post('/:requestId/' + action, authenticated(async (repo, userId, request) => {
+    const id = Number(request.params.requestId);
+    if (!Number.isSafeInteger(id) || id <= 0) return createErrorResponse('Invalid request ID');
+    if (action === 'accept') await repo.acceptFriendRequest(id, userId);
+    else await repo.rejectFriendRequest(id, userId);
+    return createSuccessResponse({ message: 'Friend request ' + action + 'ed' });
+  }));
+}
 
-// Reject friend request
-router.post(
-  '/:requestId/reject',
-  authenticateUser,
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-    const requestId = parseInt(request.params.requestId);
+router.get('/', authenticated(async (repo, userId) =>
+  createSuccessResponse({ friends: await repo.getFriends(userId) })));
 
-    if (isNaN(requestId)) {
-      throw new Error('Invalid request ID');
-    }
+router.get('/requests', authenticated(async (repo, userId) =>
+  createSuccessResponse({ requests: await repo.getPendingRequests(userId) })));
 
-    const repository = new FriendRepository(env.DB);
-    await repository.rejectFriendRequest(requestId, userId);
-
-    return createSuccessResponse({ message: 'Friend request rejected' });
-  })
-);
-
-// Get friends list
-router.get(
-  '/',
-  authenticateUser,
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-
-    const repository = new FriendRepository(env.DB);
-    const friends = await repository.getFriends(userId);
-
-    return createSuccessResponse({ friends });
-  })
-);
-
-// Get pending friend requests
-router.get(
-  '/requests',
-  authenticateUser,
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-
-    const repository = new FriendRepository(env.DB);
-    const requests = await repository.getPendingRequests(userId);
-
-    return createSuccessResponse({ requests });
-  })
-);
-
-// Remove friend
-router.delete(
-  '/:friendId',
-  authenticateUser,
-  withErrorHandling(async (request: IRequest, env: Env) => {
-    const userId = request.user!.id;
-    const friendId = request.params.friendId;
-
-    const repository = new FriendRepository(env.DB);
-    await repository.removeFriend(userId, friendId);
-
-    return createSuccessResponse({ message: 'Friend removed' });
-  })
-);
+router.delete('/:friendId', authenticated(async (repo, userId, request) => {
+  await repo.removeFriend(userId, request.params.friendId);
+  return createSuccessResponse({ message: 'Friend removed' });
+}));
 
 export { router as friendRoutes };

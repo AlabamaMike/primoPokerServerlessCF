@@ -265,7 +265,7 @@ export function registerStandardContracts(validator: ContractValidator): void {
 
   validator.register('POST', '/api/wallet/transfer', {
     request: z.object({
-      to_table_id: z.string().uuid(),
+      toPlayerId: z.string().uuid(),
       amount: z.number().positive(),
     }),
   });

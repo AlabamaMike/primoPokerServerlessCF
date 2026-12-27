@@ -161,7 +161,7 @@ export class StatisticsManager {
     const sessions = this.sessionStats.get(playerId) || [];
     
     // Get or create player statistics
-    let playerStatsList = this.playerStats.get(playerId) || [];
+    const playerStatsList = this.playerStats.get(playerId) || [];
     let allTimeStats = playerStatsList.find(
       s => s.period === StatsPeriod.ALL_TIME && s.gameType === StatsGameType.ALL
     );

@@ -131,3 +131,4 @@ export { LobbyBroadcastManager } from './lobby-broadcast-manager';
 export type { BroadcastConfig, LobbyUpdateMessage } from './lobby-broadcast-manager';
 
 export * from './lobby-directory';
+export { sendWallet } from './signed-wallet';

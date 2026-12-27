@@ -17,6 +17,7 @@ export interface WebSocketConnection {
   tableId: string;
   username: string;
   isAuthenticated: boolean;
+  roles?: string[];
   lastActivity: Date;
 }
 
@@ -53,6 +54,7 @@ export class WebSocketManager {
       tableId,
       username: authResult.payload.username,
       isAuthenticated: true,
+      roles: authResult.payload.roles ?? [],
       lastActivity: new Date(),
     };
 
@@ -154,7 +156,7 @@ export class WebSocketManager {
     }
   }
 
-  private async handleChatMessage(
+  protected async handleChatMessage(
     connectionId: string,
     message: ChatMessage
   ): Promise<void> {

@@ -179,13 +179,13 @@ export class ChatModeratorDurableObject {
    * Get rate limit configuration from environment
    */
   private getRateLimitConfig(): { maxMessages: number; windowMs: number } {
+    const positive = (value: unknown, fallback: number) => {
+      const parsed = Number(value)
+      return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
+    }
     return {
-      maxMessages: this.env.CHAT_RATE_LIMIT_MESSAGES
-        ? parseInt(this.env.CHAT_RATE_LIMIT_MESSAGES, 10)
-        : 10,
-      windowMs: this.env.CHAT_RATE_LIMIT_WINDOW
-        ? parseInt(this.env.CHAT_RATE_LIMIT_WINDOW, 10)
-        : 60000
+      maxMessages: positive(this.env.CHAT_RATE_LIMIT_MESSAGES, 10),
+      windowMs: positive(this.env.CHAT_RATE_LIMIT_WINDOW, 60000)
     }
   }
 
@@ -451,13 +451,15 @@ export class ChatModeratorDurableObject {
       playerId: string
       username: string
       message: string
-      roles?: string[]
     }
 
     if (!body?.channelId || !body.playerId || !body.username || typeof body.message !== 'string')
       return Response.json({success:false,error:'Invalid chat message'}, {status:400})
 
-    const result = await this.processMessage(body)
+    // The Worker constructs these headers from the authenticated connection.
+    // A client-supplied message body must never grant an exemption.
+    const roles = request.headers.get('X-Roles')?.split(',').map(role => role.trim()) ?? []
+    const result = await this.processMessage({ ...body, roles })
 
     if (!result.success) {
       const response = {
@@ -469,10 +471,9 @@ export class ChatModeratorDurableObject {
       // Use 429 status for rate limit errors
       const status = result.rateLimitInfo ? 429 : 400
 
-      return new Response(JSON.stringify(response), {
-        status,
-        headers: { 'Content-Type': 'application/json' }
-      })
+      const headers = new Headers({ 'Content-Type': 'application/json' })
+      if (result.rateLimitInfo) headers.set('Retry-After', String(result.rateLimitInfo.retryAfter))
+      return new Response(JSON.stringify(response), { status, headers })
     }
 
     return new Response(JSON.stringify({
@@ -910,8 +911,7 @@ export class ChatModeratorDurableObject {
    * Handle WebSocket message send
    */
   private async handleWebSocketMessage(connection: ChatWebSocketConnection, payload: any): Promise<void> {
-    // Use roles from connection (from headers) or payload
-    const roles = connection.roles || payload.roles
+    const roles = connection.roles ?? []
 
     const result = await this.processMessage({
       channelId: payload.channelId,
@@ -1191,7 +1191,7 @@ export class ChatModeratorDurableObject {
 
     const remaining = Math.max(0, this.rateLimitConfig.maxMessages - timestamps.length)
     const oldestTimestamp = timestamps[0]
-    const resetAt = oldestTimestamp ? oldestTimestamp + this.rateLimitConfig.windowMs : now + this.rateLimitConfig.windowMs
+    const resetAt = (oldestTimestamp ?? now) + this.rateLimitConfig.windowMs
 
     if (timestamps.length >= this.rateLimitConfig.maxMessages) {
       return {

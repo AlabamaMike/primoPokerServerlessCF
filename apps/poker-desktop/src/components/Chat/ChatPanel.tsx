@@ -7,7 +7,7 @@ import EnhancedMessageInput from './EnhancedMessageInput';
 import UnreadIndicator from './UnreadIndicator';
 import { parseCommand, formatCommandHelp } from './utils/chatCommands';
 
-const ChatPanel: React.FC<ChatPanelProps & { useVirtualScrolling?: boolean; onRateLimitError?: (error: any) => void }> = ({
+const ChatPanel: React.FC<ChatPanelProps & { useVirtualScrolling?: boolean; retryUntil?: number }> = ({
   messages,
   onSendMessage,
   onCommand,
@@ -17,7 +17,7 @@ const ChatPanel: React.FC<ChatPanelProps & { useVirtualScrolling?: boolean; onRa
   isConnected,
   className = '',
   useVirtualScrolling = false,
-  onRateLimitError
+  retryUntil = 0
 }) => {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -25,10 +25,21 @@ const ChatPanel: React.FC<ChatPanelProps & { useVirtualScrolling?: boolean; onRa
     mutedPlayers: new Set<string>(),
     blockedPlayers: new Set<string>()
   });
-  const [rateLimitError, setRateLimitError] = useState<string>('');
-  const [rateLimitRetryAfter, setRateLimitRetryAfter] = useState<number>(0);
   const lastMessageCountRef = useRef(messages.length);
-  const rateLimitTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const secondsLeft = Math.max(0, Math.ceil((retryUntil - now) / 1000));
+
+  useEffect(() => {
+    if (!retryUntil) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+      if (current < retryUntil) timer = setTimeout(tick, Math.min(1000, retryUntil - current));
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, [retryUntil]);
 
   // Track unread messages when panel is collapsed
   useEffect(() => {
@@ -46,40 +57,8 @@ const ChatPanel: React.FC<ChatPanelProps & { useVirtualScrolling?: boolean; onRa
     }
   }, [isCollapsed]);
 
-  // Handle rate limit error
-  const handleRateLimitError = (error: any) => {
-    if (error.rateLimitInfo) {
-      const { retryAfter } = error.rateLimitInfo;
-      setRateLimitError(`Please wait ${retryAfter} seconds before sending another message.`);
-      setRateLimitRetryAfter(retryAfter);
-
-      // Clear any existing timer
-      if (rateLimitTimerRef.current) {
-        clearTimeout(rateLimitTimerRef.current);
-      }
-
-      // Set a timer to clear the error
-      rateLimitTimerRef.current = setTimeout(() => {
-        setRateLimitError('');
-        setRateLimitRetryAfter(0);
-        rateLimitTimerRef.current = null;
-      }, retryAfter * 1000);
-
-      // Also notify parent if handler provided
-      onRateLimitError?.(error);
-    }
-  };
-
-  // Cleanup timer on unmount
-  useEffect(() => {
-    return () => {
-      if (rateLimitTimerRef.current) {
-        clearTimeout(rateLimitTimerRef.current);
-      }
-    };
-  }, []);
-
   const handleSendMessage = (message: string) => {
+    if (secondsLeft > 0) return;
     // Check if it's a command
     const command = parseCommand(message);
     
@@ -214,25 +193,18 @@ const ChatPanel: React.FC<ChatPanelProps & { useVirtualScrolling?: boolean; onRa
           {/* Input area */}
           <div className="p-3 border-t border-gray-600">
             {/* Rate limit error message */}
-            {rateLimitError && (
-              <div className="mb-2 p-2 bg-red-900/50 border border-red-700 rounded text-sm text-red-200">
-                <div className="flex items-center justify-between">
-                  <span>{rateLimitError}</span>
-                  {rateLimitRetryAfter > 0 && (
-                    <span className="text-xs text-red-400">
-                      Retry in {rateLimitRetryAfter}s
-                    </span>
-                  )}
-                </div>
+            {secondsLeft > 0 && (
+              <div role="status" className="mb-2 text-sm text-red-200">
+                Chat rate limit reached. Retry in {secondsLeft}s.
               </div>
             )}
 
             <MessageInput
               onSendMessage={handleSendMessage}
               isConnected={isConnected}
-              placeholder="Type a message or /help for commands..."
+              placeholder={secondsLeft > 0 ? `Rate limited - retry in ${secondsLeft}s` : "Type a message or /help for commands..."}
               maxLength={500}
-              disabled={!!rateLimitError}
+              disabled={secondsLeft > 0}
             />
           </div>
         </>

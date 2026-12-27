@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import MessageInput from '../MessageInput';
@@ -188,5 +188,20 @@ describe('MessageInput', () => {
     
     // Should have selected a command
     expect(input.value).toMatch(/^\/\w+ $/);
+  });
+
+  it('preserves a draft and blocks form submission during a server cooldown', () => {
+    const { rerender } = render(<MessageInput {...mockProps} />);
+    const input = screen.getByTestId('chat-input');
+    fireEvent.change(input, { target: { value: 'Unsent' } });
+    rerender(<MessageInput {...mockProps} disabled />);
+    expect(input).toBeDisabled();
+    expect(screen.getByTestId('emoji-button')).toBeDisabled();
+    expect(screen.getByTestId('send-button')).toBeDisabled();
+    fireEvent.submit(input.closest('form')!);
+    expect(mockProps.onSendMessage).not.toHaveBeenCalled();
+    rerender(<MessageInput {...mockProps} />);
+    expect(input).toHaveValue('Unsent');
+    expect(input).toBeEnabled();
   });
 });

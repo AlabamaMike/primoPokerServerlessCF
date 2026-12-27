@@ -87,7 +87,7 @@ export class ChatEnhancedWebSocketManager extends WebSocketManager {
 
       switch (message.type) {
         case 'chat':
-          await this.handleEnhancedChatMessage(connectionId, message as ExtendedChatMessage)
+          await this.handleChatMessage(connectionId, message as ExtendedChatMessage)
           break
         case 'get_chat_history':
           await this.handleGetChatHistory(connectionId, message.payload as ChatHistoryRequest)
@@ -113,7 +113,7 @@ export class ChatEnhancedWebSocketManager extends WebSocketManager {
   /**
    * Handle incoming chat messages with enhancements
    */
-  private async handleEnhancedChatMessage(connectionId: string, message: ExtendedChatMessage): Promise<void> {
+  protected override async handleChatMessage(connectionId: string, message: ExtendedChatMessage): Promise<void> {
     // Get connection info via a method we'll add
     const connectionInfo = this.getConnectionInfo(connectionId)
     if (!connectionInfo) return
@@ -144,6 +144,7 @@ export class ChatEnhancedWebSocketManager extends WebSocketManager {
             'Content-Type': 'application/json',
             'X-Player-ID': connectionInfo.playerId,
             'X-Username': connectionInfo.username,
+            'X-Roles': (connectionInfo.roles ?? []).filter(role => role === 'admin' || role === 'moderator').join(','),
           },
           body: JSON.stringify({
             channelId: `table-${connectionInfo.tableId}`,
@@ -156,6 +157,13 @@ export class ChatEnhancedWebSocketManager extends WebSocketManager {
 
       if (!response.ok) {
         const error = await response.json() as any
+        if (response.status === 429 && error.rateLimitInfo) {
+          this.sendMessage(connectionId, createWebSocketMessage('error', {
+            message: error.error || 'Rate limit exceeded',
+            rateLimitInfo: error.rateLimitInfo,
+          }))
+          return
+        }
         this.sendError(connectionId, error.error || 'Failed to send message')
         return
       }

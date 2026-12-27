@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import ChatPanel from '../ChatPanel';
@@ -145,5 +145,28 @@ describe('ChatPanel', () => {
     
     expect(input).toBeDisabled();
     expect(sendButton).toBeDisabled();
+  });
+
+  it('shows the server cooldown and honors a replacement deadline', () => {
+    jest.useFakeTimers();
+    try {
+      const until = Date.now() + 2000;
+      const { rerender } = render(<ChatPanel {...mockProps} retryUntil={until} />);
+      const input = screen.getByTestId('chat-input');
+      expect(input).toBeDisabled();
+      expect(input).toHaveAttribute('placeholder', 'Rate limited - retry in 2s');
+      expect(screen.getByTestId('send-button')).toBeDisabled();
+      expect(screen.getByTestId('emoji-button')).toBeDisabled();
+      act(() => { jest.advanceTimersByTime(1000); });
+      expect(screen.getByText(/Retry in 1s/)).toBeInTheDocument();
+      rerender(<ChatPanel {...mockProps} retryUntil={until + 1000} />);
+      act(() => { jest.advanceTimersByTime(1000); });
+      expect(input).toBeDisabled();
+      act(() => { jest.advanceTimersByTime(1000); });
+      expect(input).toBeEnabled();
+      expect(screen.queryByText(/Chat rate limit reached/)).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

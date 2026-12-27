@@ -628,4 +628,50 @@ describe('ChatModeratorDurableObject', () => {
       expect(result.error).toBe('User not muted')
     })
   })
+
+  describe('Enhanced rate limiting', () => {
+    beforeEach(() => {
+      durableObject = new ChatModeratorDurableObject(mockState as any, {
+        CHAT_RATE_LIMIT_MESSAGES: '1',
+        CHAT_RATE_LIMIT_WINDOW: '30000'
+      })
+    })
+
+    const send = (playerId: string, role = '') => durableObject.fetch(
+      new Request('http://localhost/chat/send', {
+        method: 'POST',
+        headers: { 'X-Roles': role },
+        body: JSON.stringify({
+          playerId, username: 'TestPlayer', channelId: 'channel-1',
+          message: 'Hello', roles: ['admin']
+        })
+      })
+    )
+
+    it('limits each player, ignores body roles and reports the exact retry window', async () => {
+      const start = Date.now()
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(start)
+      try {
+        expect((await send('alice')).status).toBe(200)
+        clock.mockReturnValue(start + 1050)
+        const blocked = await send('alice')
+        expect(blocked.status).toBe(429)
+        expect(blocked.headers.get('Retry-After')).toBe('29')
+        expect(await blocked.json()).toMatchObject({
+          success: false,
+          rateLimitInfo: { limit: 1, remaining: 0, resetAt: start + 30000, retryAfter: 29 }
+        })
+        expect((await send('bob')).status).toBe(200)
+        clock.mockReturnValue(start + 30000)
+        expect((await send('alice')).status).toBe(200)
+      } finally {
+        clock.mockRestore()
+      }
+    })
+
+    it.each(['moderator', 'admin'])('honors the internal %s role', async role => {
+      expect((await send('staff', role)).status).toBe(200)
+      expect((await send('staff', role)).status).toBe(200)
+    })
+  })
 })

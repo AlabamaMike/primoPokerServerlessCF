@@ -7,6 +7,7 @@ import type { ChannelConfig } from '../chat-moderator-do'
 
 // Mock Durable Object environment
 class MockDurableObjectState {
+  id = { toString: () => 'test-instance' }
   storage: Map<string, any> = new Map()
   websockets: Set<WebSocket> = new Set()
 
@@ -590,7 +591,7 @@ describe('ChatModeratorDurableObject', () => {
 
       const response = await durableObject.fetch(request)
       
-      expect(response.status).toBe(500)
+      expect(response.status).toBe(400)
     })
 
     it('should handle reporting non-existent message', async () => {

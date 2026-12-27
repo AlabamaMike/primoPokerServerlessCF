@@ -9,8 +9,8 @@
     "clean": "rimraf dist",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "jest --passWithNoTests",
-    "test:ci": "jest --ci --coverage --passWithNoTests",
+    "test": "npm run test:ci",
+    "test:ci": "cd release && npm ci --workspaces=false && npm run build && npm test",
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
@@ -19,16 +19,17 @@
     "@primo-poker/persistence": "^1.0.0",
     "@primo-poker/security": "^1.0.0",
     "@primo-poker/shared": "^1.0.0",
-    "@primo-poker/logging": "^1.0.0"
+    "@primo-poker/logging": "^1.0.0",
+    "@primo-poker/profiles": "^1.0.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20240117.0",
-    "@types/jest": "^29.5.11",
+    "@types/jest": "^29.5.14",
     "jest": "^29.7.0",
     "miniflare": "^3.20240117.0",
     "rimraf": "^5.0.5",
     "ts-jest": "^29.1.1",
-    "typescript": "^5.3.3",
+    "typescript": "5.9.3",
     "wrangler": "^4.27.0"
   }
 }

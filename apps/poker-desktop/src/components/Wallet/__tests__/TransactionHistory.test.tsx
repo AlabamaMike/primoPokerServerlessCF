@@ -15,7 +15,7 @@ const mockTransactions = [
     description: 'Deposit from bank'
   },
   {
-    id: '2',
+    id: 'tx-2',
     type: 'withdrawal' as const,
     amount: 50,
     currency: 'USD',
@@ -76,7 +76,7 @@ describe('TransactionHistory', () => {
       amount: 10 + i,
       currency: 'USD',
       status: 'completed' as const,
-      timestamp: new Date(`2025-01-${i + 1}T10:00:00Z`),
+      timestamp: new Date(Date.UTC(2025, 0, 31 - i, 10)),
       description: `Transaction ${i + 1}`
     }));
 
@@ -138,7 +138,7 @@ describe('TransactionHistory', () => {
     
     await waitFor(() => {
       expect(screen.getByText('Transaction Details')).toBeInTheDocument();
-      expect(screen.getByText('Transaction ID: 1')).toBeInTheDocument();
+      expect(screen.getByText('Transaction ID:').parentElement).toHaveTextContent('Transaction ID: 1');
     });
   });
 
@@ -155,14 +155,14 @@ describe('TransactionHistory', () => {
     it('should show search input when showSearch is true', () => {
       render(<TransactionHistory transactions={mockTransactions} showSearch />);
       
-      expect(screen.getByPlaceholderText('Search transactions...')).toBeInTheDocument();
+      expect(screen.getByPlaceholderText('Search by description, ID, or amount...')).toBeInTheDocument();
     });
 
     it('should filter transactions by description', async () => {
       const user = userEvent.setup({ delay: null });
       render(<TransactionHistory transactions={mockTransactions} showSearch />);
       
-      const searchInput = screen.getByPlaceholderText('Search transactions...');
+      const searchInput = screen.getByPlaceholderText('Search by description, ID, or amount...');
       await user.type(searchInput, 'bank');
       
       // Fast forward debounce timer
@@ -179,8 +179,8 @@ describe('TransactionHistory', () => {
       const user = userEvent.setup({ delay: null });
       render(<TransactionHistory transactions={mockTransactions} showSearch />);
       
-      const searchInput = screen.getByPlaceholderText('Search transactions...');
-      await user.type(searchInput, '2');
+      const searchInput = screen.getByPlaceholderText('Search by description, ID, or amount...');
+      await user.type(searchInput, 'tx-2');
       
       jest.advanceTimersByTime(300);
       
@@ -195,7 +195,7 @@ describe('TransactionHistory', () => {
       const user = userEvent.setup({ delay: null });
       render(<TransactionHistory transactions={mockTransactions} showSearch />);
       
-      const searchInput = screen.getByPlaceholderText('Search transactions...');
+      const searchInput = screen.getByPlaceholderText('Search by description, ID, or amount...');
       await user.type(searchInput, '50');
       
       jest.advanceTimersByTime(300);
@@ -211,7 +211,7 @@ describe('TransactionHistory', () => {
       const user = userEvent.setup({ delay: null });
       render(<TransactionHistory transactions={mockTransactions} showSearch />);
       
-      const searchInput = screen.getByPlaceholderText('Search transactions...');
+      const searchInput = screen.getByPlaceholderText('Search by description, ID, or amount...');
       
       // Type rapidly
       await user.type(searchInput, 'b');
@@ -239,7 +239,7 @@ describe('TransactionHistory', () => {
         amount: 10 + i,
         currency: 'USD',
         status: 'completed' as const,
-        timestamp: new Date(`2025-01-${i + 1}T10:00:00Z`),
+        timestamp: new Date(Date.UTC(2025, 0, 31 - i, 10)),
         description: i < 10 ? `Bank transaction ${i + 1}` : `Card transaction ${i + 1}`
       }));
 
@@ -253,7 +253,7 @@ describe('TransactionHistory', () => {
       });
       
       // Search for 'Bank'
-      const searchInput = screen.getByPlaceholderText('Search transactions...');
+      const searchInput = screen.getByPlaceholderText('Search by description, ID, or amount...');
       await user.type(searchInput, 'Bank');
       
       jest.advanceTimersByTime(300);
@@ -269,7 +269,7 @@ describe('TransactionHistory', () => {
       const user = userEvent.setup({ delay: null });
       render(<TransactionHistory transactions={mockTransactions} showSearch />);
       
-      const searchInput = screen.getByPlaceholderText('Search transactions...');
+      const searchInput = screen.getByPlaceholderText('Search by description, ID, or amount...');
       await user.type(searchInput, 'nonexistent');
       
       jest.advanceTimersByTime(300);
@@ -283,7 +283,7 @@ describe('TransactionHistory', () => {
       const user = userEvent.setup({ delay: null });
       render(<TransactionHistory transactions={mockTransactions} showSearch />);
       
-      const searchInput = screen.getByPlaceholderText('Search transactions...');
+      const searchInput = screen.getByPlaceholderText('Search by description, ID, or amount...');
       await user.type(searchInput, 'BANK');
       
       jest.advanceTimersByTime(300);

@@ -50,7 +50,7 @@ interface AuthenticatedRequest extends IRequest {
 }
 
 export class WalletRoutes {
-  private router: ReturnType<typeof Router>;
+  private readonly router = Router({ base: '/api/wallet' });
   private cacheService?: WalletCacheService;
   private auditLogger?: AuditLogger;
   private idempotencyService?: IdempotencyService;
@@ -60,7 +60,6 @@ export class WalletRoutes {
   private readonly MAX_BATCH_SIZE = 100;
 
   constructor() {
-    this.router = Router({ base: '/api/wallet' });
     this.setupRoutes();
   }
 
@@ -108,7 +107,7 @@ export class WalletRoutes {
   /**
    * Initialize cache and audit services if KV is available
    */
-  private initializeServices(env: WorkerEnvironment): void {
+  private initializeServices(env: WorkerEnvironment & {KV?:KVNamespace}): void {
     if (env.KV) {
       // A table can settle through its alarm without a client API request.
       // Always read spendable funds from the wallet object.
@@ -274,6 +273,7 @@ export class WalletRoutes {
         return this.errorResponse('User not authenticated', 401);
       }
 
+      const playerId = request.user.userId;
       const body = await safeJsonParse(request);
       const validation = createSanitizedValidator(WithdrawRequestSchema)(body);
       
@@ -288,7 +288,7 @@ export class WalletRoutes {
 
       return await this.executeWithIdempotency(
         validation.data.idempotencyKey,
-        request.user.userId,
+        playerId,
         'withdraw',
         validation.data,
         request.rateLimitInfo,
@@ -300,7 +300,7 @@ export class WalletRoutes {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                playerId: request.user.userId,
+                playerId: playerId,
                 amount: validation.data.amount,
                 method: validation.data.method,
                 idempotencyKey: validation.data.idempotencyKey
@@ -318,19 +318,19 @@ export class WalletRoutes {
 
           // Invalidate cache after withdrawal
           if (this.cacheService) {
-            await this.cacheService.invalidateWallet(request.user.userId);
+            await this.cacheService.invalidateWallet(playerId);
           }
 
           // Get updated wallet and broadcast
           const walletRequest = new Request(
-            `http://wallet/wallet?playerId=${encodeURIComponent(request.user.userId)}`,
+            `http://wallet/wallet?playerId=${encodeURIComponent(playerId)}`,
             { method: 'GET' }
           );
           const walletResponse = await walletDO.fetch(walletRequest);
           if (walletResponse.ok) {
             const walletData = await walletResponse.json() as any;
             const wallet = walletData.data?.wallet || walletData;
-            await this.broadcastWalletUpdate(request.user.userId, wallet);
+            await this.broadcastWalletUpdate(playerId, wallet);
           }
 
           await this.recordAuditLog(request, 'withdraw', validation.data.amount, 'success');
@@ -360,6 +360,7 @@ export class WalletRoutes {
         return this.errorResponse('User not authenticated', 401);
       }
 
+      const playerId = request.user.userId;
       const body = await safeJsonParse(request);
       const validation = createSanitizedValidator(TransferRequestSchema)(body);
       
@@ -376,7 +377,7 @@ export class WalletRoutes {
 
       return await this.executeWithIdempotency(
         validation.data.idempotencyKey,
-        request.user.userId,
+        playerId,
         'transfer',
         validation.data,
         request.rateLimitInfo,
@@ -388,7 +389,7 @@ export class WalletRoutes {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                fromPlayerId: request.user.userId,
+                fromPlayerId: playerId,
                 toPlayerId: validation.data.toPlayerId,
                 description: 'Player chip transfer',
                 amount: validation.data.amount,
@@ -407,7 +408,7 @@ export class WalletRoutes {
 
           // Invalidate cache for sender
           if (this.cacheService) {
-            await this.cacheService.invalidateWallet(request.user.userId);
+            await this.cacheService.invalidateWallet(playerId);
           }
 
           await this.recordAuditLog(request, 'transfer', validation.data.amount, 'success');
@@ -548,7 +549,7 @@ export class WalletRoutes {
         }
         
         // Sanitize each player ID
-        playerIds = rawBody.playerIds.map(id => sanitizePlayerId(id));
+        playerIds = rawBody.playerIds.map((id:string) => sanitizePlayerId(id));
       } catch (error) {
         return this.errorResponse(error instanceof Error ? error.message : 'Invalid player ID format', 400);
       }
@@ -636,7 +637,7 @@ export class WalletRoutes {
     }
 
     const webSocketPair = new WebSocketPair();
-    const [client, server] = Object.values(webSocketPair);
+    const { 0: client, 1: server } = webSocketPair;
 
     server.accept();
 
@@ -814,7 +815,7 @@ export class WalletRoutes {
           return this.errorResponse('Invalid player IDs', 400);
         }
         
-        playerIds = rawBody.playerIds.map(id => sanitizePlayerId(id));
+        playerIds = rawBody.playerIds.map((id:string) => sanitizePlayerId(id));
       } catch (error) {
         return this.errorResponse(error instanceof Error ? error.message : 'Invalid player ID format', 400);
       }

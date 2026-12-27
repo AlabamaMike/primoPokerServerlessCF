@@ -61,7 +61,7 @@ export const BuyInFlow: React.FC<BuyInFlowProps> = ({
     { label: `Min ($${table.minBuyIn})`, value: table.minBuyIn },
     { label: `50 BBs ($${50 * bigBlindValue})`, value: 50 * bigBlindValue },
     { label: `100 BBs ($${100 * bigBlindValue})`, value: 100 * bigBlindValue },
-    { label: `Max ($${table.maxBuyIn})`, value: table.maxBuyIn }
+    { label: `Max ($${table.maxBuyIn.toLocaleString('en-US')})`, value: table.maxBuyIn }
   ].filter(item => item.value >= table.minBuyIn && item.value <= table.maxBuyIn);
 
   const handleAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -213,7 +213,6 @@ export const BuyInFlow: React.FC<BuyInFlowProps> = ({
                 </option>
               ))}
             </select>
-            <label className="sr-only">Preferred Seat</label>
           </div>
         )}
 

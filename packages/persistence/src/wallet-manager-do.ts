@@ -145,7 +145,6 @@ export class WalletManagerDurableObject {
   private initialized: boolean = false
   private metrics?: MetricsCollector
   private transactionLocks: Map<string, Promise<void>> = new Map()
-  private lockTimeouts: Map<string, any> = new Map()
   private config: WalletManagerConfig & { largeAmountThreshold?: number }
   private securityManager: WalletSecurityManager
 
@@ -169,6 +168,7 @@ export class WalletManagerDurableObject {
       rateLimitConfig: env.RATE_LIMIT_CONFIG || {
         windowMs: 60000,
         maxRequests: 10,
+        maxWalletReads: 60,
         maxDepositsPerWindow: 3,
         maxWithdrawalsPerWindow: 2,
         maxTransfersPerWindow: 5
@@ -315,6 +315,7 @@ export class WalletManagerDurableObject {
           return this.createSuccessResponse({cashedOut:amount})
         }
         case '/wallet/table-funds':
+          if (request.method !== 'POST') return this.createErrorResponse('Method not allowed', 405)
           response = await this.tableFunds(request)
           break
         case '/wallet/process-winnings':
@@ -429,58 +430,24 @@ export class WalletManagerDurableObject {
    * Execute a transaction with locking to prevent race conditions
    */
   private async executeWithLock<T>(playerId: string, operation: () => Promise<T>): Promise<T> {
-    // Clear any existing timeout for this player
-    const existingTimeout = this.lockTimeouts.get(playerId)
-    if (existingTimeout) {
-      clearTimeout(existingTimeout)
-      this.lockTimeouts.delete(playerId)
-    }
-    
-    // Get or create a lock promise for this player
-    const existingLock = this.transactionLocks.get(playerId)
-    
-    // Create a new lock that waits for the existing one to complete
-    // eslint-disable-next-line prefer-const
-    let lockPromise: Promise<T>
-    
-    const lockExecutor = async () => {
-      if (existingLock) {
-        await existingLock
-      }
-      
-      try {
-        // Execute the operation
-        return await operation()
-      } finally {
-        // Clean up the lock when we're done
-        if (this.transactionLocks.get(playerId) === lockPromise) {
-          this.transactionLocks.delete(playerId)
-          
-          // Clear timeout if it exists
-          const timeout = this.lockTimeouts.get(playerId)
-          if (timeout) {
-            clearTimeout(timeout)
-            this.lockTimeouts.delete(playerId)
-          }
-        }
-      }
-    }
-    
-    lockPromise = lockExecutor()
-    
-    // Store the lock promise
-    this.transactionLocks.set(playerId, lockPromise.then(() => undefined).catch(() => undefined))
-    
-    // Set a timeout to clean up abandoned locks
+    const previous = this.transactionLocks.get(playerId)
+    const result = Promise.resolve(previous).then(operation)
+    // Always release the queue after a failure, while preserving the caller's error.
+    const tail = result.then(() => undefined, () => undefined)
+    this.transactionLocks.set(playerId, tail)
     const timeout = setTimeout(() => {
-      this.transactionLocks.delete(playerId)
-      this.lockTimeouts.delete(playerId)
-      logger.warn('Lock timeout reached, cleaning up', { playerId })
+      // Never unlock a running operation. A concurrent write could lose funds.
+      logger.warn('Wallet operation exceeded lock timeout', { playerId })
     }, this.config.lockTimeoutMs)
-    
-    this.lockTimeouts.set(playerId, timeout)
-    
-    return lockPromise
+
+    try {
+      return await result
+    } finally {
+      clearTimeout(timeout)
+      if (this.transactionLocks.get(playerId) === tail) {
+        this.transactionLocks.delete(playerId)
+      }
+    }
   }
 
   /**
@@ -599,6 +566,7 @@ export class WalletManagerDurableObject {
 
       const wallet = await this.createWallet(playerId, initialBalance)
 
+      this.securityManager.recordAuditLog({playerId, action:'initialize', amount:wallet.balance, success:true})
       return this.createSuccessResponse({ wallet })
     } catch (error) {
       return new Response(JSON.stringify({
@@ -887,6 +855,8 @@ export class WalletManagerDurableObject {
       await this.saveState(key ? { [key]: {fingerprint, data} } : {})
 
       // Record successful transaction
+      const country = request.headers.get('CF-IPCountry')
+      if (country) this.securityManager.recordLocation(playerId, country)
       this.securityManager.recordTransaction(playerId, amount, 'deposit')
       this.securityManager.recordAuditLog({
         playerId,
@@ -921,16 +891,6 @@ export class WalletManagerDurableObject {
       const { playerId, amount, description = 'Withdrawal' } = await validateRequestBody(request, walletWithdrawSchema)
 
       const wallet = this.state.wallets.get(playerId)
-      if (!wallet) {
-        return new Response(JSON.stringify({
-          success: false,
-          error: 'Wallet not found'
-        }), {
-          status: 404,
-          headers: { 'Content-Type': 'application/json' }
-        })
-      }
-
       // Check if player is blocked
       if (this.securityManager.isPlayerBlocked(playerId)) {
         this.securityManager.recordAuditLog({
@@ -1525,7 +1485,8 @@ export class WalletManagerDurableObject {
     }
 
     // Sort by timestamp descending (newest first)
-    transactions.sort((a, b) => b.timestamp - a.timestamp)
+    // Stable sort preserves the newest ledger entry first for same-ms operations.
+    transactions = transactions.slice().reverse().sort((a, b) => b.timestamp - a.timestamp)
 
     // Apply limit
     if (filter.limit) {

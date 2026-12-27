@@ -20,6 +20,10 @@ export function useIntersectionObserver(
   useEffect(() => {
     const element = elementRef.current;
     if (!element) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
 
     const observer = new IntersectionObserver(
       ([entry]) => {
@@ -36,9 +40,10 @@ export function useIntersectionObserver(
     observer.observe(element);
 
     return () => {
+      observer.unobserve(element);
       observer.disconnect();
     };
-  }, [threshold, root, rootMargin, freezeOnceVisible]);
+  }, [elementRef.current, threshold, root, rootMargin, freezeOnceVisible]);
 
   return [elementRef, isVisible];
 }

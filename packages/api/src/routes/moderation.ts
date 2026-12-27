@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { authenticateUser, AuthUser } from '../middleware/auth'
 import { D1Database } from '@cloudflare/workers-types'
 import { ModerationActionsManager, ModerationRepository, ModerationConfig } from '../chat-moderation/moderation-actions'
-import { ReportSystem, ReportRepository } from '../chat-moderation/report-system'
+import { ReportSystem, ReportRepository, MessageReport } from '../chat-moderation/report-system'
 import { ProfanityFilter, ProfanityConfig } from '@primo-poker/shared'
 import { ContentValidator } from '../chat-moderation/content-validator'
 
@@ -61,15 +61,15 @@ function getModerationConfig(): ModerationConfig {
 }
 
 export const createModerationRoutes = () => {
-  const app = new Hono<{ Bindings: ModerationEnv }>()
+  const app = new Hono<{ Bindings: ModerationEnv; Variables: {user: AuthUser} }>()
 
   // Middleware to check moderator permissions
-  const requireModerator = async (c: Context<{ Bindings: ModerationEnv }>, next: Next) => {
+  const requireModerator = async (c: Context<{ Bindings: ModerationEnv; Variables: {user: AuthUser} }>, next: Next) => {
     const user = c.get('user') as AuthUser
     if (!user.roles?.includes('moderator') && !user.roles?.includes('admin')) {
       return c.json({ error: 'Insufficient permissions' }, 403)
     }
-    await next()
+    return next()
   }
 
   // Report a message
@@ -141,7 +141,7 @@ export const createModerationRoutes = () => {
   app.post('/reports/:reportId/process', authenticateUser, requireModerator, async (c) => {
     try {
       const user = c.get('user') as AuthUser
-      const reportId = c.req.param('reportId')
+      const reportId = c.req.param('reportId')!
       const body = await c.req.json()
       const validated = processReportSchema.parse(body)
 
@@ -195,7 +195,7 @@ export const createModerationRoutes = () => {
   // Get player restrictions
   app.get('/players/:playerId/restrictions', authenticateUser, async (c) => {
     try {
-      const playerId = c.req.param('playerId')
+      const playerId = c.req.param('playerId')!
       const user = c.get('user') as AuthUser
 
       // Players can only view their own restrictions unless they're moderators
@@ -376,7 +376,12 @@ function createReportRepository(db: D1Database): ReportRepository {
     async getReport(reportId) {
       const result = await db.prepare(`
         SELECT * FROM message_reports WHERE id = ?
-      `).bind(reportId).first()
+      `).bind(reportId).first<{
+        id:string; message_id:string; player_id:string; reported_by:string; reason:string;
+        reported_at:number; status:MessageReport['status']; reviewed_by:string|null;
+        reviewed_at:number|null; action_taken:MessageReport['actionTaken']|null;
+        notes:string|null; metadata:string|null
+      }>()
       
       if (!result) return null
       
@@ -388,10 +393,10 @@ function createReportRepository(db: D1Database): ReportRepository {
         reason: result.reason,
         reportedAt: result.reported_at,
         status: result.status,
-        reviewedBy: result.reviewed_by,
-        reviewedAt: result.reviewed_at,
-        actionTaken: result.action_taken,
-        notes: result.notes,
+        ...(result.reviewed_by != null && { reviewedBy: result.reviewed_by }),
+        ...(result.reviewed_at != null && { reviewedAt: result.reviewed_at }),
+        ...(result.action_taken != null && { actionTaken: result.action_taken }),
+        ...(result.notes != null && { notes: result.notes }),
         metadata: JSON.parse(result.metadata || '{}'),
       }
     },
@@ -467,7 +472,7 @@ function createReportRepository(db: D1Database): ReportRepository {
         SELECT COUNT(*) as count 
         FROM message_reports 
         WHERE reported_by = ? AND reported_at > ?
-      `).bind(reporterId, since).first()
+      `).bind(reporterId, since).first<{count:number}>()
       
       return result?.count || 0
     },

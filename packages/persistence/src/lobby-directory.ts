@@ -3,6 +3,7 @@ export interface TableSummary {
   id: string
   name: string
   gameType: string
+  bettingStructure?: string
   smallBlind: number
   bigBlind: number
   minBuyIn: number
@@ -203,6 +204,7 @@ export class LobbyDirectory {
       id: row.id,
       name: row.name,
       gameType: row.gameType,
+      bettingStructure: row.bettingStructure ?? null,
       isActive: row.isActive,
       minBuyIn: row.minBuyIn,
       maxBuyIn: row.maxBuyIn,

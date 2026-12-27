@@ -19,6 +19,17 @@ type Score = {
 type Profile = { playerId: string; displayName: string; isPublic: boolean; deletedAt?: string };
 type Env = WorkerEnvironment & { PROFILE_DO: DurableObjectNamespace };
 
+// Preserve the poker convention for existing clients and expose the
+// fraction of hands won separately. Negative BB/100 is a net loss.
+function withRates(row: Score) {
+  return {
+    ...row,
+    winRateUnit: 'BB/100',
+    bigBlindsPer100: row.winRate,
+    handsWonPercent: row.handsPlayed ? Math.round(10000 * row.handsWon / row.handsPlayed) / 100 : 0,
+  };
+}
+
 function range(query: StatsQuery) {
   const date = new Date();
   date.setUTCHours(0, 0, 0, 0);
@@ -95,7 +106,7 @@ async function read(req: IRequest, env: Env = req.env) {
         roi: 0,
         lastActiveAt: null,
       };
-      return ok({ playerId: id, statistics: [{ ...stats, period, gameType }], period, gameType });
+      return ok({ playerId: id, statistics: [{ ...withRates(stats), period, gameType }], period, gameType });
     }
     const { offset, limit, sortBy, sortOrder } = query;
     const visible = rows.filter(
@@ -112,7 +123,7 @@ async function read(req: IRequest, env: Env = req.env) {
     const hasMore = offset + limit < visible.length;
     return ok({
       leaderboard: visible.slice(offset, offset + limit).map((r, i) => ({
-        ...r,
+        ...withRates(r),
         rank: offset + i + 1,
         displayName: names.get(r.playerId),
         value: r[sortBy],

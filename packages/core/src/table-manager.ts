@@ -194,7 +194,7 @@ export class TableManager implements ITableManager {
     }
 
     // Create new game
-    table.game = new PokerGame(table.config, players);
+    table.game = new PokerGame(table.config, players, dealerIndex);
     
     // Deal initial cards
     await table.game.dealCards();

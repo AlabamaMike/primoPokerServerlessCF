@@ -91,6 +91,7 @@ export class CircuitBreakerMetricsCollector {
     this.circuitBreaker.trip = (): void => {
       const previousState = this.circuitBreaker.getState();
       originalTrip();
+      this.lastState = 'open';
       this.tripCount++;
       this.recordStateTransition(previousState, 'open', 'failure_threshold_exceeded');
       this.generateAlert('trip', 'high', `Circuit breaker ${this.circuitBreaker.getName()} tripped`);
@@ -100,6 +101,7 @@ export class CircuitBreakerMetricsCollector {
     this.circuitBreaker.reset = (): void => {
       const previousState = this.circuitBreaker.getState();
       originalReset();
+      this.lastState = 'closed';
       this.recoveryCount++;
       this.recordStateTransition(previousState, 'closed', 'manual_reset');
       this.generateAlert('recovery', 'low', `Circuit breaker ${this.circuitBreaker.getName()} recovered`);
@@ -223,7 +225,8 @@ export class CircuitBreakerMetricsCollector {
     const startTime = now - intervalMs;
     
     // Calculate metrics for this period
-    const operations = this.getOperationsInTimeRange(startTime, now);
+    // Events at the boundary belong to the next interval.
+    const operations = this.getOperationsInTimeRange(startTime, now - 1);
     const responseTimes = operations.map(op => op.responseTime).sort((a, b) => a - b);
     
     const aggregation: MetricsAggregation = {

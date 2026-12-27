@@ -85,10 +85,12 @@ export class StateSynchronizer {
     const versionDiff = currentSnapshot.version - clientVersion
     
     // Estimate delta size for large player states
-    const estimatedSize = JSON.stringify(currentSnapshot).length
+    const estimatedSize = new TextEncoder().encode(JSON.stringify({
+      ...currentSnapshot, playerStates: [...currentSnapshot.playerStates],
+    })).byteLength
     
     // If too many versions behind or delta would be too large, send full snapshot
-    if (versionDiff > this.options.versionDiffThreshold || 
+    if (versionDiff >= this.options.versionDiffThreshold ||
         (options?.maxDeltaSize && estimatedSize > options.maxDeltaSize) ||
         estimatedSize > this.options.maxDeltaSize) {
       return {
@@ -553,8 +555,8 @@ export class StateSynchronizer {
       t: snapshot.timestamp
     })
     
-    // Simulate compression by removing whitespace
-    return json.replace(/\s+/g, '')
+    // JSON.stringify is already compact. Whitespace inside string values is data.
+    return json
   }
 
   async batchUpdates(updates: any[]): Promise<any[]> {
@@ -679,16 +681,7 @@ export class StateSynchronizer {
     for (const [playerId, oldState] of oldStates) {
       const newState = newStates.get(playerId)
       if (newState) {
-        // Compare each property
-        for (const key in newState) {
-          if (oldState[key as keyof PlayerState] !== newState[key as keyof PlayerState]) {
-            changes.push({
-              path: `playerStates.${playerId}.${key}`,
-              oldValue: oldState[key as keyof PlayerState],
-              newValue: newState[key as keyof PlayerState]
-            })
-          }
-        }
+        this.compareObjects(oldState, newState, 'playerStates.' + playerId, changes)
       } else {
         changes.push({
           path: `playerStates.${playerId}`,

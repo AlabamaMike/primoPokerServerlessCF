@@ -7,6 +7,8 @@ import { useLobbyStore } from '../../../stores/lobby-store';
 describe('WaitlistPanel', () => {
   const mockOnJoinTable = jest.fn();
   
+  afterEach(() => jest.restoreAllMocks());
+
   beforeEach(() => {
     mockOnJoinTable.mockClear();
     
@@ -100,7 +102,7 @@ describe('WaitlistPanel', () => {
     // Check waitlist details
     expect(screen.getByText('#3')).toBeInTheDocument(); // Position
     expect(screen.getByText('#8')).toBeInTheDocument(); // Position
-    expect(screen.getByText(/\d+ min/)).toBeInTheDocument(); // Est. wait
+    expect(screen.getAllByText(/\d+ min/).length).toBeGreaterThanOrEqual(2); // Est. wait
   });
 
   test('shows progress bar for wait time', async () => {
@@ -121,18 +123,18 @@ describe('WaitlistPanel', () => {
 
   test('shows "Your turn is next" when position is 1', async () => {
     // Override mock data to set position to 1
+    const useState = React.useState;
     jest.spyOn(React, 'useState')
-      .mockImplementationOnce(() => [
+      .mockImplementationOnce(() => useState(
         [{
           tableId: 'table-456',
           tableName: 'Sakura Lounge',
           position: 1,
           estimatedWait: 1,
           joinedAt: new Date()
-        }],
-        jest.fn()
-      ])
-      .mockImplementation((initial) => React.useState(initial));
+        }]
+      ))
+      .mockImplementation(useState);
 
     render(
       <WaitlistPanel apiUrl="test-api" onJoinTable={mockOnJoinTable} />
@@ -150,18 +152,18 @@ describe('WaitlistPanel', () => {
 
   test('handles join now button click', async () => {
     // Override mock data to set position to 1
+    const useState = React.useState;
     jest.spyOn(React, 'useState')
-      .mockImplementationOnce(() => [
+      .mockImplementationOnce(() => useState(
         [{
           tableId: 'table-456',
           tableName: 'Sakura Lounge',
           position: 1,
           estimatedWait: 1,
           joinedAt: new Date()
-        }],
-        jest.fn()
-      ])
-      .mockImplementation((initial) => React.useState(initial));
+        }]
+      ))
+      .mockImplementation(useState);
 
     render(
       <WaitlistPanel apiUrl="test-api" onJoinTable={mockOnJoinTable} />

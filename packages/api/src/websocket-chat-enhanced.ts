@@ -62,10 +62,7 @@ export class ChatEnhancedWebSocketManager extends WebSocketManager {
    * Get connection information by connection ID
    */
   private getConnectionInfo(connectionId: string): ExtendedWebSocketConnection | undefined {
-    // This method would need to be added to the parent class or connections made protected
-    // For now, we'll use a workaround by accessing via reflection
-    const connection = (this as any).connections.get(connectionId) as ExtendedWebSocketConnection
-    return connection
+    return this.connections.get(connectionId)
   }
 
   /**
@@ -73,27 +70,6 @@ export class ChatEnhancedWebSocketManager extends WebSocketManager {
    */
   private isAdmin(connection: ExtendedWebSocketConnection): boolean {
     return connection.roles?.includes('admin') || false
-  }
-
-  /**
-   * Wrapper for parent's private sendMessage method
-   */
-  protected sendMessage(connectionId: string, message: WebSocketMessage): void {
-    (this as any).sendMessage(connectionId, message)
-  }
-
-  /**
-   * Wrapper for parent's private broadcastToTable method
-   */
-  protected broadcastToTable(tableId: string, message: WebSocketMessage, excludeConnectionId?: string): void {
-    (this as any).broadcastToTable(tableId, message, excludeConnectionId)
-  }
-
-  /**
-   * Wrapper for parent's private handlePlayerAction method
-   */
-  private async handlePlayerAction(connectionId: string, message: any): Promise<void> {
-    await (this as any).handlePlayerAction(connectionId, message)
   }
 
   /**

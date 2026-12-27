@@ -121,12 +121,12 @@ describe('MessageBatcher', () => {
     // Add messages in multiple batches
     batcher.add('test1', { data: 1 });
     batcher.add('test2', { data: 2 });
-    jest.advanceTimersByTime(100);
+    await jest.advanceTimersByTimeAsync(100);
 
     batcher.add('test3', { data: 3 });
     batcher.add('test4', { data: 4 });
     batcher.add('test5', { data: 5 });
-    jest.advanceTimersByTime(100);
+    await jest.advanceTimersByTimeAsync(100);
 
     const metrics = batcher.getMetrics();
     expect(metrics.totalMessages).toBe(5);

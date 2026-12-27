@@ -33,7 +33,7 @@ describe('currency utilities', () => {
     });
 
     it('should support custom locale', () => {
-      expect(formatCurrency(1234.56, 'EUR', 'de-DE')).toBe('1.234,56 €');
+      expect(formatCurrency(1234.56, 'EUR', 'de-DE')).toBe('1.234,56\u00a0€');
     });
   });
 

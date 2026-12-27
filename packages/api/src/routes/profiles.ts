@@ -166,9 +166,9 @@ profileRoutes.post('/api/profiles/me/avatar', authenticateRequest, withErrorHand
   }
 
   const formData = await request.formData();
-  const file = formData.get('avatar') as File;
+  const file = formData.get('avatar') as File | string | null;
 
-  if (!file) {
+  if (!file || typeof file === 'string') {
     return createErrorResponse(
       ProfileErrorCode.AVATAR_UPLOAD_FAILED,
       'No avatar file provided',

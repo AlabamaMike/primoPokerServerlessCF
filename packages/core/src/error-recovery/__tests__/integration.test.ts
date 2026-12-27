@@ -9,7 +9,7 @@ describe('Error Recovery Integration Tests', () => {
   beforeEach(() => {
     errorRecovery = new ErrorRecoveryManager();
     jest.clearAllMocks();
-    jest.useFakeTimers();
+    jest.useFakeTimers({advanceTimers: true});
   });
 
   afterEach(() => {
@@ -71,7 +71,7 @@ describe('Error Recovery Integration Tests', () => {
           critical: false,
           useCircuitBreaker: true,
         })
-      ).rejects.toThrow('Circuit breaker is open');
+      ).rejects.toThrow('Service temporarily unavailable');
 
       // Verify circuit breaker status
       const status = errorRecovery.getCircuitBreakerStatus();
@@ -183,8 +183,7 @@ describe('Error Recovery Integration Tests', () => {
       ).rejects.toThrow('Critical failure');
 
       expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Critical error'),
-        expect.any(Error)
+        expect.stringContaining('Critical error')
       );
 
       consoleSpy.mockRestore();

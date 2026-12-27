@@ -1,4 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
+import { useTableStore } from '../table-store';
+import { useFilterStore } from '../filter-store';
 import { useLobbyStore } from '../lobby-store';
 import { testSafeInvoke } from '../../utils/test-utils';
 
@@ -12,26 +14,9 @@ const mockTestSafeInvoke = testSafeInvoke as jest.MockedFunction<typeof testSafe
 describe('LobbyStore', () => {
   beforeEach(() => {
     // Reset store to initial state
-    useLobbyStore.setState({
-      tables: [],
-      isLoadingTables: false,
-      tablesError: null,
-      selectedTableId: null,
-      filters: {
-        gameType: 'all',
-        stakes: 'all',
-        speed: 'all',
-        tableSize: 'all',
-        features: []
-      },
-      stats: {
-        playersOnline: 0,
-        activeTables: 0,
-        totalPot: 0
-      },
-      favoriteTables: []
-    });
-    
+    useTableStore.setState({ tables: [], selectedTableId: null, favoriteTables: [], tablesError: null });
+    useFilterStore.getState().setFilters({ gameTypes: [], stakes: [], tableSizes: [], features: [] });
+
     // Clear mocks
     jest.clearAllMocks();
     
@@ -53,13 +38,14 @@ describe('LobbyStore', () => {
           waitlist: 0,
           speed: 'normal',
           handsPerHour: 60,
-          playersPerFlop: 40,
-          rakebackPercent: 10,
+          playersPerFlop: expect.any(Number),
           features: []
         }
       ];
       
-      mockTestSafeInvoke.mockResolvedValueOnce(mockTables);
+      mockTestSafeInvoke.mockResolvedValueOnce(mockTables.map(t => ({
+        ...t, currentPlayers: t.players, stakes: { smallBlind: t.stakes.small, bigBlind: t.stakes.big }, pot: t.avgPot,
+      })));
 
       const { result } = renderHook(() => useLobbyStore());
 
@@ -83,7 +69,7 @@ describe('LobbyStore', () => {
 
       expect(result.current.tables).toEqual([]);
       expect(result.current.isLoadingTables).toBe(false);
-      expect(result.current.tablesError).toBe('Failed to fetch tables');
+      expect(result.current.tablesError).toBe('Network error');
     });
 
     it('should select and deselect tables', () => {
@@ -91,7 +77,7 @@ describe('LobbyStore', () => {
       
       // Add a table first
       act(() => {
-        useLobbyStore.setState({
+        useTableStore.setState({
           tables: [{
             id: 'table-1',
             name: 'Test Table',
@@ -131,7 +117,7 @@ describe('LobbyStore', () => {
     beforeEach(() => {
       // Set up test tables
       act(() => {
-        useLobbyStore.setState({
+        useTableStore.setState({
           tables: [
             {
               id: 'table-1',
@@ -157,11 +143,11 @@ describe('LobbyStore', () => {
               maxPlayers: 6,
               avgPot: 200,
               waitlist: 2,
-              speed: 'turbo',
+              speed: 'fast',
               handsPerHour: 90,
               playersPerFlop: 60,
               rakebackPercent: 0,
-              features: ['turbo']
+              features: ['speed']
             },
             {
               id: 'table-3',
@@ -187,44 +173,44 @@ describe('LobbyStore', () => {
       const { result } = renderHook(() => useLobbyStore());
 
       act(() => {
-        result.current.setFilters({ ...result.current.filters, gameType: 'nlhe' });
+        result.current.setFilters({ ...result.current.filters, gameTypes: ['nlhe'] });
       });
 
-      expect(result.current.filteredTables).toHaveLength(2);
-      expect(result.current.filteredTables.every(t => t.gameType === 'nlhe')).toBe(true);
+      expect(result.current.tables).toHaveLength(2);
+      expect(result.current.tables.every(t => t.gameType === 'nlhe')).toBe(true);
     });
 
     it('should filter by stakes', () => {
       const { result } = renderHook(() => useLobbyStore());
 
       act(() => {
-        result.current.setFilters({ ...result.current.filters, stakes: 'micro' });
+        result.current.setFilters({ ...result.current.filters, stakes: ['micro'] });
       });
 
-      expect(result.current.filteredTables).toHaveLength(1);
-      expect(result.current.filteredTables[0].stakes.big).toBe(0.10);
+      expect(result.current.tables).toHaveLength(1);
+      expect(result.current.tables[0].stakes.big).toBe(0.10);
     });
 
     it('should filter by speed', () => {
       const { result } = renderHook(() => useLobbyStore());
 
       act(() => {
-        result.current.setFilters({ ...result.current.filters, speed: 'turbo' });
+        result.current.setFilters({ ...result.current.filters, speed: 'fast' });
       });
 
-      expect(result.current.filteredTables).toHaveLength(1);
-      expect(result.current.filteredTables[0].speed).toBe('turbo');
+      expect(result.current.tables).toHaveLength(1);
+      expect(result.current.tables[0].speed).toBe('fast');
     });
 
     it('should filter by table size', () => {
       const { result } = renderHook(() => useLobbyStore());
 
       act(() => {
-        result.current.setFilters({ ...result.current.filters, tableSize: '6max' });
+        result.current.setFilters({ ...result.current.filters, tableSizes: [6] });
       });
 
-      expect(result.current.filteredTables).toHaveLength(2);
-      expect(result.current.filteredTables.every(t => t.maxPlayers === 6)).toBe(true);
+      expect(result.current.tables).toHaveLength(2);
+      expect(result.current.tables.every(t => t.maxPlayers === 6)).toBe(true);
     });
 
     it('should apply multiple filters', () => {
@@ -232,16 +218,15 @@ describe('LobbyStore', () => {
 
       act(() => {
         result.current.setFilters({
-          gameType: 'nlhe',
-          stakes: 'low',
-          speed: 'all',
-          tableSize: 'all',
+          gameTypes: ['nlhe'],
+          stakes: ['low'],
+          tableSizes: [],
           features: []
         });
       });
 
-      expect(result.current.filteredTables).toHaveLength(1);
-      expect(result.current.filteredTables[0].id).toBe('table-1');
+      expect(result.current.tables).toHaveLength(1);
+      expect(result.current.tables[0].id).toBe('table-1');
     });
   });
 
@@ -254,22 +239,24 @@ describe('LobbyStore', () => {
       });
 
       expect(result.current.favoriteTables).toContain('table-1');
-      expect(localStorage.getItem('primo-poker-favorites')).toBe('["table-1"]');
+      expect(localStorage.getItem('favoriteTables')).toBe('["table-1"]');
 
       act(() => {
         result.current.toggleFavorite('table-1');
       });
 
       expect(result.current.favoriteTables).not.toContain('table-1');
-      expect(localStorage.getItem('primo-poker-favorites')).toBe('[]');
+      expect(localStorage.getItem('favoriteTables')).toBe('[]');
     });
 
     it('should load favorites from localStorage on init', () => {
-      localStorage.setItem('primo-poker-favorites', '["table-1","table-2"]');
+      localStorage.setItem('favoriteTables', '["table-1","table-2"]');
       
-      const { result } = renderHook(() => useLobbyStore());
-
-      expect(result.current.favoriteTables).toEqual(['table-1', 'table-2']);
+      jest.isolateModules(() => {
+        const { useTableStore } = require('../table-store');
+        expect(useTableStore.getState().favoriteTables).toEqual(['table-1', 'table-2']);
+      });
+      expect(JSON.parse(localStorage.getItem('favoriteTables')!)).toEqual(['table-1', 'table-2']);
     });
   });
 

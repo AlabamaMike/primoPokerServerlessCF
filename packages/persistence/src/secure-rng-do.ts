@@ -144,7 +144,8 @@ export class SecureRNGDurableObject {
     const existingState = await this.state.storage.get<StoredState>('rng_state');
     
     if (existingState && existingState.randomState) {
-      this.storedState = existingState;
+      // Storage encodes commitments as entries. Older snapshots may already contain a Map.
+      this.storedState = { ...existingState, commitments: new Map(existingState.commitments) };
       
       // Refresh entropy if needed
       this.storedState.randomState = await CryptoHelpers.refreshRandomState(

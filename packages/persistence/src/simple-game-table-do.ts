@@ -83,7 +83,7 @@ export interface SimpleGameState {
 
 export class GameTableDurableObject {
   private state: SimpleGameState
-  private heartbeatInterval: number | null = null
+  private heartbeatInterval: ReturnType<typeof setInterval> | null = null
 
   constructor(state: DurableObjectState, env: any) {
     // Initialize enhanced table state

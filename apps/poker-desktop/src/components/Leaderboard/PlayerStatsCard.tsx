@@ -18,7 +18,7 @@ const PlayerStatsCard: React.FC<PlayerStatsCardProps> = ({
   const formatCurrency = (amount: number): string => {
     const sign = amount >= 0 ? '' : '-';
     const absAmount = Math.abs(amount);
-    return `${sign}$${absAmount.toFixed(2)}`;
+    return `${sign}$${absAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 
   const formatPercentage = (value: number): string => {

@@ -9,7 +9,7 @@ describe('Additional Error Recovery Integration Tests', () => {
   beforeEach(() => {
     errorRecovery = new ErrorRecoveryManager();
     jest.clearAllMocks();
-    jest.useFakeTimers();
+    jest.useFakeTimers({advanceTimers: true});
   });
 
   afterEach(() => {
@@ -124,7 +124,7 @@ describe('Additional Error Recovery Integration Tests', () => {
         maxAttempts: 3,
         backoffStrategy: 'fixed',
         initialDelay: 100,
-        maxDelay: 100,
+        maxDelay: 1000,
         jitter: false,
       });
 
@@ -363,7 +363,7 @@ describe('Additional Error Recovery Integration Tests', () => {
         await sendMessage(msg);
       }
 
-      expect(mockWebSocket.send).toHaveBeenCalledTimes(4); // 2 initial + 2 replayed
+      expect(mockWebSocket.send).toHaveBeenCalledTimes(6); // 2 initial, 2 failed sends and 2 replays
     });
   });
 
@@ -438,7 +438,7 @@ describe('Additional Error Recovery Integration Tests', () => {
 
       errorRecovery.configureCircuitBreaker('timeout-service', {
         failureThreshold: 2,
-        resetTimeout: 100,
+        resetTimeout: 1000,
         halfOpenLimit: 1,
         monitoringPeriod: 60000,
       });
@@ -459,7 +459,7 @@ describe('Additional Error Recovery Integration Tests', () => {
       expect(errorRecovery.getCircuitBreakerStatus()['timeout-service']).toBe('open');
 
       // Wait for reset timeout
-      jest.advanceTimersByTime(150);
+      jest.advanceTimersByTime(1001);
 
       // Next call should be in half-open state but will timeout
       const halfOpenPromise = errorRecovery.executeWithRecovery(flakeyOperation, {
@@ -514,8 +514,8 @@ describe('Additional Error Recovery Integration Tests', () => {
       errorRecovery.configureRetryPolicy('validation-errors', {
         maxAttempts: 1, // No retry for validation
         backoffStrategy: 'fixed',
-        initialDelay: 0,
-        maxDelay: 0,
+        initialDelay: 100,
+        maxDelay: 1000,
         jitter: false,
       });
 

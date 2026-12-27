@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import TableListRow from '../TableListRow';
 import { useLobbyStore } from '../../../stores/lobby-store';
@@ -24,6 +24,7 @@ describe('TableListRow', () => {
     rakebackPercent: null
   };
 
+  const defaultObserver = global.IntersectionObserver;
   beforeEach(() => {
     mockUseLobbyStore.mockReturnValue({
       tables: [mockTable],
@@ -71,7 +72,7 @@ describe('TableListRow', () => {
 
     afterEach(() => {
       // @ts-ignore
-      delete global.IntersectionObserver;
+      global.IntersectionObserver = defaultObserver;
     });
 
     it('should show placeholder when not visible, content when intersecting', async () => {
@@ -237,8 +238,9 @@ describe('TableListRow', () => {
 
       // Get the observer callback and trigger it
       const observerCallback = (global.IntersectionObserver as jest.Mock).mock.calls[0][0];
-      observerCallback([mockEntry], {} as IntersectionObserver);
+      act(() => observerCallback([mockEntry], {} as IntersectionObserver));
 
+      const count = (global.IntersectionObserver as jest.Mock).mock.calls.length;
       // Rerender with same props
       rerender(
         <TableListRow
@@ -251,7 +253,7 @@ describe('TableListRow', () => {
       );
 
       // IntersectionObserver should not be created again
-      expect(global.IntersectionObserver).toHaveBeenCalledTimes(1);
+      expect(global.IntersectionObserver).toHaveBeenCalledTimes(count);
     });
 
     it('should re-render when relevant props change', async () => {
@@ -277,7 +279,7 @@ describe('TableListRow', () => {
       };
 
       const observerCallback = (global.IntersectionObserver as jest.Mock).mock.calls[0][0];
-      observerCallback([mockEntry], {} as IntersectionObserver);
+      act(() => observerCallback([mockEntry], {} as IntersectionObserver));
 
       await waitFor(() => {
         expect(screen.getByText(mockTable.name)).toBeInTheDocument();

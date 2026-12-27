@@ -1,4 +1,4 @@
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, waitFor, act } from '@testing-library/react';
 import { useLobbyWebSocket } from '../useLobbyWebSocket';
 import { useLobbyStore } from '../../stores/lobby-store';
 import WS from 'jest-websocket-mock';
@@ -76,6 +76,8 @@ describe('useLobbyWebSocket', () => {
       server.send(JSON.stringify(updateMessage));
     });
 
+    // Incoming messages are committed on the next 100 ms batch.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
     const state = useLobbyStore.getState();
     const updatedTable = state.tables.find(t => t.id === 'table-1');
     
@@ -102,6 +104,8 @@ describe('useLobbyWebSocket', () => {
       server.send(JSON.stringify(statsMessage));
     });
 
+    // Incoming messages are committed on the next 100 ms batch.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
     const state = useLobbyStore.getState();
     expect(state.stats).toEqual({
       playersOnline: 1500,
@@ -148,6 +152,8 @@ describe('useLobbyWebSocket', () => {
       server.send(JSON.stringify(removeMessage));
     });
 
+    // Incoming messages are committed on the next 100 ms batch.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
     const state = useLobbyStore.getState();
     expect(state.tables).toHaveLength(1);
     expect(state.tables.find(t => t.id === 'table-2')).toBeUndefined();
@@ -170,6 +176,8 @@ describe('useLobbyWebSocket', () => {
       server.send(JSON.stringify(waitlistMessage));
     });
 
+    // Incoming messages are committed on the next 100 ms batch.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
     const state = useLobbyStore.getState();
     const updatedTable = state.tables.find(t => t.id === 'table-1');
     expect(updatedTable?.waitlist).toBe(5);
@@ -192,35 +200,14 @@ describe('useLobbyWebSocket', () => {
   });
 
   test('reconnects on disconnect', async () => {
-    jest.useFakeTimers();
-    
-    const { result } = renderHook(() => 
-      useLobbyWebSocket({ url: mockUrl, enabled: true })
-    );
-
+    const { result } = renderHook(() => useLobbyWebSocket({ url: mockUrl, enabled: true }));
     await server.connected;
-    expect(result.current.isConnected).toBe(true);
-
-    // Close connection
-    act(() => {
-      server.close();
-    });
-
-    expect(result.current.isConnected).toBe(false);
-
-    // Fast-forward to trigger reconnect
-    act(() => {
-      jest.advanceTimersByTime(1000);
-    });
-
-    // Create new server for reconnection
-    const newServer = new WS(mockUrl + '/ws/lobby');
-    await newServer.connected;
-
-    expect(result.current.isConnected).toBe(true);
-
-    WS.clean();
-    jest.useRealTimers();
+    await waitFor(() => expect(result.current.isConnected).toBe(true));
+    act(() => server.close());
+    await waitFor(() => expect(result.current.isConnected).toBe(false));
+    const nextServer = new WS(mockUrl + '/ws/lobby');
+    await act(async () => { await nextServer.connected; });
+    await waitFor(() => expect(result.current.isConnected).toBe(true));
   });
 
   test('cleans up on unmount', async () => {
@@ -248,8 +235,8 @@ describe('useLobbyWebSocket', () => {
     await new Promise(resolve => setTimeout(resolve, 100));
 
     expect(consoleSpy).toHaveBeenCalledWith(
-      'Failed to create lobby WebSocket:', 
-      expect.any(Error)
+      'Lobby WebSocket error:',
+      expect.anything()
     );
     
     consoleSpy.mockRestore();

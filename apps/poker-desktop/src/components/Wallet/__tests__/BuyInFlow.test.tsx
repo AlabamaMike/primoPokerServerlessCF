@@ -31,9 +31,9 @@ describe('BuyInFlow', () => {
     );
     
     expect(screen.getByText('Buy-in to High Stakes Table')).toBeInTheDocument();
-    expect(screen.getByText('Blinds: $1/$2')).toBeInTheDocument();
-    expect(screen.getByText('Min buy-in: $100.00')).toBeInTheDocument();
-    expect(screen.getByText('Max buy-in: $1,000.00')).toBeInTheDocument();
+    expect(screen.getByText('Blinds:').parentElement).toHaveTextContent('$1/$2');
+    expect(screen.getByText('Min buy-in:').parentElement).toHaveTextContent('$100.00');
+    expect(screen.getByText('Max buy-in:').parentElement).toHaveTextContent('$1,000.00');
   });
 
   it('should show wallet balance', () => {
@@ -46,7 +46,7 @@ describe('BuyInFlow', () => {
       />
     );
     
-    expect(screen.getByText('Wallet Balance: $500.00')).toBeInTheDocument();
+    expect(screen.getByText('Wallet Balance:').parentElement).toHaveTextContent('$500.00');
   });
 
   it('should validate minimum buy-in', async () => {
@@ -177,7 +177,7 @@ describe('BuyInFlow', () => {
     
     expect(screen.getByText('Select Seat (Optional)')).toBeInTheDocument();
     
-    const seatSelect = screen.getByLabelText('Preferred Seat');
+    const seatSelect = screen.getByLabelText('Select Seat (Optional)');
     await user.selectOptions(seatSelect, '3');
     
     const input = screen.getByLabelText('Buy-in Amount');
@@ -248,6 +248,7 @@ describe('BuyInFlow', () => {
     expect(screen.getByLabelText('Top-up when balance falls below')).toBeInTheDocument();
     
     const thresholdInput = screen.getByLabelText('Top-up when balance falls below');
+    await user.clear(thresholdInput);
     await user.type(thresholdInput, '50');
     
     const amountInput = screen.getByLabelText('Buy-in Amount');
@@ -288,8 +289,8 @@ describe('BuyInFlow', () => {
     );
     
     expect(screen.getByText('Table Statistics')).toBeInTheDocument();
-    expect(screen.getByText('Avg Pot: $25.50')).toBeInTheDocument();
-    expect(screen.getByText('Players/Flop: 45%')).toBeInTheDocument();
-    expect(screen.getByText('Hands/Hour: 60')).toBeInTheDocument();
+    expect(screen.getByText('Avg Pot').parentElement).toHaveTextContent('$25.50');
+    expect(screen.getByText('Players/Flop').parentElement).toHaveTextContent('45%');
+    expect(screen.getByText('Hands/Hour').parentElement).toHaveTextContent('60');
   });
 });

@@ -6,6 +6,7 @@ export * from './chat-moderation';
 export * from './types/statistics';
 export * from './types/idempotency';
 export * from './utils/exhaustive-check';
+export { assertNever } from './utils/exhaustive-check';
 
 // Re-export commonly used items for convenience
 export {

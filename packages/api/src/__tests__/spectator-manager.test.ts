@@ -336,34 +336,21 @@ describe('SpectatorManager - State Broadcasting', () => {
       expect(spectatorManager.getPendingUpdatesCount('table-1')).toBe(1)
     })
 
-    it('should broadcast updates with 500ms delay', (done) => {
-      spectatorManager.addSpectator('table-1', spectatorInfo)
-      
-      const startTime = Date.now()
-      const update = {
-        gameState,
-        players,
-        timestamp: startTime
+    it('should broadcast updates with 500ms delay', () => {
+      jest.useFakeTimers()
+      try {
+        spectatorManager.addSpectator('table-1', spectatorInfo)
+        const broadcast = jest.fn()
+        spectatorManager.onBroadcast = broadcast
+        spectatorManager.queueSpectatorUpdate('table-1', { gameState, players, timestamp: Date.now() })
+        jest.advanceTimersByTime(499)
+        expect(broadcast).not.toHaveBeenCalled()
+        jest.advanceTimersByTime(1)
+        expect(broadcast).toHaveBeenCalledTimes(1)
+        expect(broadcast).toHaveBeenCalledWith('table-1', expect.objectContaining({ gameState }))
+      } finally {
+        jest.useRealTimers()
       }
-
-      let broadcastReceived = false
-
-      // Mock broadcast callback
-      spectatorManager.onBroadcast = (tableId, spectatorUpdate) => {
-        const elapsed = Date.now() - startTime
-        expect(elapsed).toBeGreaterThanOrEqual(500)
-        expect(elapsed).toBeLessThan(600) // Allow some tolerance
-        expect(spectatorUpdate.gameState).toEqual(gameState)
-        broadcastReceived = true
-        done()
-      }
-
-      spectatorManager.queueSpectatorUpdate('table-1', update)
-      
-      // Verify update is not broadcast immediately
-      setTimeout(() => {
-        expect(broadcastReceived).toBe(false)
-      }, 400)
     })
 
     it('should batch multiple updates within delay window', (done) => {

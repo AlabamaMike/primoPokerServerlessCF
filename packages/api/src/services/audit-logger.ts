@@ -10,14 +10,14 @@ import { logger } from '@primo-poker/core';
 export interface AuditLogEntry {
   timestamp: number;
   userId: string;
-  username?: string;
+  username?: string | undefined;
   action: string;
   amount: number;
   status: 'pending' | 'success' | 'failed';
   ip: string;
   userAgent: string;
   correlationId: string;
-  details?: Record<string, any>;
+  details?: Record<string, any> | undefined;
 }
 
 export class AuditLogger {
@@ -70,8 +70,8 @@ export class AuditLogger {
         expirationTtl: 90 * 24 * 60 * 60, // 90 days
         metadata: {
           count: this.buffer.length,
-          firstTimestamp: this.buffer[0].timestamp,
-          lastTimestamp: this.buffer[this.buffer.length - 1].timestamp
+          firstTimestamp: this.buffer[0]!.timestamp,
+          lastTimestamp: this.buffer[this.buffer.length - 1]!.timestamp
         }
       });
 
@@ -112,13 +112,13 @@ export class AuditLogger {
 
     try {
       // List all audit keys
-      const list = await this.kv.list({ prefix: 'audit:wallet:' });
+      const list = await this.kv.list<{ count:number }>({ prefix: 'audit:wallet:' });
       const allUserEntries: AuditLogEntry[] = [];
 
       // Fetch and filter logs
       for (const key of list.keys) {
         // Extract timestamp from key
-        const keyTimestamp = parseInt(key.name.split(':')[2]);
+        const keyTimestamp = parseInt(key.name.split(':')[2]!);
         
         // Skip if outside date range
         if (startDate && keyTimestamp < startDate.getTime()) {
@@ -185,7 +185,7 @@ export class AuditLogger {
 
       for (const key of list.keys) {
         // Extract timestamp from key
-        const keyTimestamp = parseInt(key.name.split(':')[2]);
+        const keyTimestamp = parseInt(key.name.split(':')[2]!);
         
         // Skip if outside date range
         if (keyTimestamp < startTimestamp || keyTimestamp > endTimestamp) {
@@ -211,8 +211,8 @@ export class AuditLogger {
   async getStats(): Promise<{
     totalEntries: number;
     pendingFlush: number;
-    oldestEntry?: Date;
-    newestEntry?: Date;
+    oldestEntry?: Date | undefined;
+    newestEntry?: Date | undefined;
   }> {
     const stats = {
       totalEntries: 0,
@@ -226,15 +226,15 @@ export class AuditLogger {
     }
 
     try {
-      const list = await this.kv.list({ prefix: 'audit:wallet:' });
+      const list = await this.kv.list<{ count:number }>({ prefix: 'audit:wallet:' });
       
       if (list.keys.length > 0) {
         // Get oldest (first) and newest (last) keys
-        const oldestKey = list.keys[0].name;
-        const newestKey = list.keys[list.keys.length - 1].name;
+        const oldestKey = list.keys[0]!.name;
+        const newestKey = list.keys[list.keys.length - 1]!.name;
         
-        const oldestTimestamp = parseInt(oldestKey.split(':')[2]);
-        const newestTimestamp = parseInt(newestKey.split(':')[2]);
+        const oldestTimestamp = parseInt(oldestKey.split(':')[2]!);
+        const newestTimestamp = parseInt(newestKey.split(':')[2]!);
         
         stats.oldestEntry = new Date(oldestTimestamp);
         stats.newestEntry = new Date(newestTimestamp);

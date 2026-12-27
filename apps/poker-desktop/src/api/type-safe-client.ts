@@ -214,7 +214,7 @@ export class TypeSafeApiClient {
 
       // Extract data from successful response
       const apiResponse = responseData as ApiSuccessResponse<TResponse>
-      const data = apiResponse.data
+      const data = typeof responseData === 'string' ? responseData : apiResponse.data
 
       // Validate response if schema provided
       if (validateResponse && schema) {

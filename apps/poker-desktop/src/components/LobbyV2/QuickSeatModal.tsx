@@ -159,6 +159,7 @@ const QuickSeatModal: React.FC<QuickSeatModalProps> = ({
               Maximum Big Blind: €{preferences.maxStakes}
             </label>
             <input
+              aria-label="Maximum big blind"
               type="range"
               min="0.1"
               max="50"
@@ -218,6 +219,7 @@ const QuickSeatModal: React.FC<QuickSeatModalProps> = ({
               Minimum Players: {preferences.minPlayers}
             </label>
             <input
+              aria-label="Minimum players"
               type="range"
               min="2"
               max="8"
@@ -234,6 +236,7 @@ const QuickSeatModal: React.FC<QuickSeatModalProps> = ({
               Max Waitlist Size: {preferences.maxWaitTime} players
             </label>
             <input
+              aria-label="Maximum wait time"
               type="range"
               min="0"
               max="10"

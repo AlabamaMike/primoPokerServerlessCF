@@ -3,6 +3,13 @@ import { cacheConfig } from '../middleware/cache-config';
 
 describe('CacheHeadersMiddleware', () => {
   describe('middleware', () => {
+    it('never caches a version probe, including for anonymous callers', async () => {
+      const request = new Request('https://example.com/api/health?probe=abc') as CacheableRequest;
+      const response = await CacheHeadersMiddleware.middleware()(request, new Response('ok'));
+      expect(response.headers.get('Cache-Control')).toContain('no-store');
+      expect(response.headers.get('Cache-Control')).not.toContain('public');
+    });
+
     it('should not cache authenticated requests by default', async () => {
       const request: CacheableRequest = {
         url: 'https://example.com/api/test',

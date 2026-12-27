@@ -139,16 +139,11 @@ describe('Enhanced Idempotency Middleware', () => {
 
   describe('withIdempotency - both strategy', () => {
     it('should check cache first, then coalesce', async () => {
-      const manager = createIdempotencyManager({
-        dedupeStrategy: 'both',
-      });
-
-      // Pre-populate cache
-      await manager.storeResponse('cached-key', new Response('Cached', { status: 200 }));
-
-      const wrappedHandler = withIdempotency(mockHandler, {
-        dedupeStrategy: 'both',
-      });
+      const wrappedHandler = withIdempotency(mockHandler, {dedupeStrategy: 'both'});
+      (mockRequest.headers.get as jest.Mock).mockReturnValue('cached-key');
+      mockHandler.mockResolvedValueOnce(new Response('Cached'));
+      await wrappedHandler(mockRequest);
+      mockHandler.mockClear();
 
       // Request with cached key
       (mockRequest.headers.get as jest.Mock).mockReturnValue('cached-key');

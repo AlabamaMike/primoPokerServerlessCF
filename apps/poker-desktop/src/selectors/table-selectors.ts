@@ -64,6 +64,10 @@ export const createFilteredTablesSelector = () => {
         return false;
       }
       
+      if (filters.speed && filters.speed !== 'all' && filters.speed !== table.speed) {
+        return false;
+      }
+
       // Table size filter
       if (filters.tableSizes.length > 0 && !filters.tableSizes.includes(table.maxPlayers)) {
         return false;

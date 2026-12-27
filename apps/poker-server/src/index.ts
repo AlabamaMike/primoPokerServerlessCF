@@ -1,5 +1,5 @@
 // Version: 1.0.3 - Request size limits and input sanitization
-import { PokerAPIRoutes, WebSocketManager, RNGApiHandler, createRNGApiRouter, RNG_API_ROUTES, CacheHeadersMiddleware, CacheableRequest, requestSizeLimiter } from '@primo-poker/api';
+import { PokerAPIRoutes, WebSocketManager, RNGApiHandler, createRNGApiRouter, RNG_API_ROUTES, CacheHeadersMiddleware, CacheableRequest } from '@primo-poker/api';
 import {
   TableDurableObject,
   GameTableDurableObject,

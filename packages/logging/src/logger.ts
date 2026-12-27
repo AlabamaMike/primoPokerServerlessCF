@@ -64,7 +64,8 @@ export class Logger {
   private static readonly PII_FILTER_INDEX = -1; // Named constant for PII filter index
 
   protected readonly config: ProcessedLoggerConfig;
-  private readonly piiFilter: DefaultPIIFilter;
+  private static readonly piiFilter = new DefaultPIIFilter();
+  private readonly piiFilter = Logger.piiFilter;
   private readonly eventEmitter: SimpleEventEmitter;
   private readonly rateLimiter: RateLimiter;
   private buffer: LogEntry[] = [];
@@ -109,7 +110,6 @@ export class Logger {
     
     this.config = processedConfig;
     
-    this.piiFilter = new DefaultPIIFilter();
     this.eventEmitter = new SimpleEventEmitter();
     this.rateLimiter = new SimpleRateLimiter();
     
@@ -484,13 +484,12 @@ class ContextualLogger extends Logger {
     return this.parentLogger.getMetrics();
   }
 
-  protected log(level: LogLevel, message: string, context?: LogContext, error?: any): void {
-    const mergedContext = { ...this.baseContext, ...context };
-    super.log(level, message, mergedContext, error);
-  }
-
-  private contextualLog(level: LogLevel, message: string, additionalContext?: LogContext): void {
+  private contextualLog(level: Exclude<LogLevel, 'error'>, message: string, additionalContext?: LogContext): void {
     const mergedContext = { ...this.baseContext, ...additionalContext };
-    this.log(level, message, mergedContext);
+    switch (level) {
+      case 'debug': return this.parentLogger.debug(message, mergedContext);
+      case 'info': return this.parentLogger.info(message, mergedContext);
+      case 'warn': return this.parentLogger.warn(message, mergedContext);
+    }
   }
 }

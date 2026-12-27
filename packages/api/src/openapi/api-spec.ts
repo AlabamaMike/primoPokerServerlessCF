@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { OpenAPIGenerator, createApiResponseSchema, createPaginatedResponseSchema } from './generator';
 import { 
+  CreatePlayerNoteSchema,
   PlayerSchema, 
   TableConfigSchema,
   GameStateSchema,
   PlayerAction,
   GamePhase,
   PlayerStatus,
-  TournamentStatus,
   WorkerEnvironment
 } from '@primo-poker/shared';
 import { 
@@ -63,7 +63,7 @@ export function generateOpenAPISpec(): string {
     security: false,
     requestBody: {
       schema: z.object({
-        username: z.string().min(3).max(20),
+        username: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/),
         email: z.string().email(),
         password: z.string().min(6)
       }),
@@ -76,6 +76,7 @@ export function generateOpenAPISpec(): string {
           user: z.object({
             id: z.string(),
             username: z.string(),
+            createdAt: z.string().datetime(),
             email: z.string(),
             chipCount: z.number()
           }),
@@ -199,7 +200,7 @@ export function generateOpenAPISpec(): string {
     tags: ['Players'],
     requestBody: {
       schema: z.object({
-        username: z.string().optional(),
+        username: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/).optional(),
         email: z.string().email().optional()
       }),
       description: 'Profile update data'
@@ -554,6 +555,122 @@ export function generateOpenAPISpec(): string {
     }
   });
 
+  const query = (name: string, schema: z.ZodSchema = z.string()) =>
+    ({name, in: 'query' as const, schema, required: false});
+  const param = (name: string) => ({name, in: 'path' as const, schema: z.string()});
+  const ok = (description: string, data: z.ZodSchema) => ({
+    200: {description, schema: createApiResponseSchema(data)}
+  });
+  const tableId = z.string().uuid();
+  generator.addEndpoint('/api/wallet', 'get', {
+    operationId: 'getWallet', summary: 'Read the current wallet', tags: ['Wallet'],
+    responses: {
+      ...ok('Wallet', z.object({wallet:z.object({balance:z.number(), currency:z.string()})})),
+      429: {description: 'Read limit exceeded. Wait for Retry-After before retrying.'}
+    }
+  });
+  generator.addEndpoint('/api/wallet/buyin', 'post', {
+    operationId: 'buyIn', summary: 'Join a table and reserve chips', tags:['Wallet'],
+    requestBody:{schema:z.object({tableId, amount:z.number().int().positive(), password:z.string().optional()})},
+    responses:{200:{description:'Seat funded'}, 409:{description:'Seat unavailable or already funded'}}
+  });
+  generator.addEndpoint('/api/wallet/cashout', 'post', {
+    operationId: 'cashOut', summary: 'Leave and settle the server-calculated stack', tags:['Wallet'],
+    requestBody:{schema:z.object({tableId})}, responses:{200:{description:'Settled or pending hand completion'}}
+  });
+  generator.addEndpoint('/api/wallet/transfer', 'post', {
+    operationId:'transfer', summary:'Transfer chips to another player', tags:['Wallet'],
+    requestBody:{schema:TransferRequestSchema}, responses:{200:{description:'Transfer completed'}}
+  });
+  const profile = z.object({displayName:z.string(), bio:z.string().optional(), isPublic:z.boolean()});
+  generator.addEndpoint('/api/profiles/me','get',{
+    operationId:'getMySocialProfile',summary:'Get my social profile',tags:['Profiles'],
+    responses:ok('Current profile',profile)
+  });
+  generator.addEndpoint('/api/profiles/me','put',{
+    operationId:'updateMySocialProfile',summary:'Edit my social profile',tags:['Profiles'],
+    requestBody:{schema:profile.partial()}, responses:ok('Updated profile',profile)
+  });
+  generator.addEndpoint('/api/profiles/me','delete',{
+    operationId:'deleteMySocialProfile',summary:'Delete my social profile',tags:['Profiles'],
+    responses:{200:{description:'Profile deleted'}}
+  });
+  const friends = z.array(z.object({userId:z.string(),username:z.string(),isOnline:z.boolean()}));
+  generator.addEndpoint('/api/friends','get',{
+    operationId:'getFriends',summary:'List friends with live table presence',tags:['Friends'],
+    responses:ok('Accepted friends',z.object({friends}))
+  });
+  for (const sent of [false,true]) {
+    generator.addEndpoint('/api/friends/requests' + (sent ? '/sent' : ''),'get',{
+      operationId:sent ? 'sentRequests':'incomingRequests',tags:['Friends'],
+      summary:sent ? 'List outgoing requests':'List incoming requests',
+      responses:ok('Pending requests',z.object({requests:friends}))
+    });
+  }
+  generator.addEndpoint('/api/friends/request','post',{
+    operationId:'requestFriendship',summary:'Send a friend request',tags:['Friends'],
+    requestBody:{schema:z.object({receiverId:z.string().uuid()})},
+    responses:{201:{description:'Request sent'}}
+  });
+  for (const action of ['accept','decline','reject']) {
+    generator.addEndpoint('/api/friends/{requestId}/'+action,'post',{
+      operationId:action+'FriendRequest',summary:'Respond to a friend request',tags:['Friends'],
+      parameters:[param('requestId')], responses:{200:{description:'Request processed'}}
+    });
+  }
+  generator.addEndpoint('/api/friends/{friendId}','delete',{
+    operationId:'removeFriend',summary:'Remove a friend or withdraw your pending request by friendship ID',tags:['Friends'],
+    parameters:[param('friendId')],responses:{200:{description:'Removed'},404:{description:'No friendship'}}
+  });
+  generator.addEndpoint('/api/lobby/tables','get',{
+    operationId:'discoverTables',summary:'Find public cash tables',tags:['Lobby'],security:false,
+    parameters:[query('gameType'),query('minStakes',z.number()),query('hasSeats',z.boolean()),
+      query('search'),query('page',z.number()),query('limit',z.number()),query('offset',z.number())],
+    responses:ok('Public tables',z.object({tables:z.array(z.object({id:tableId,name:z.string(),bettingStructure:z.string().nullable()}))}))
+  });
+  generator.addEndpoint('/api/players/search','get',{
+    operationId:'searchPlayers',summary:'Find usernames and public display names',tags:['Players'],
+    parameters:[{...query('q',z.string().min(1).max(64)),required:true},query('limit',z.number().min(1).max(50))],
+    responses:{200:{description:'Matching players, excluding blocked accounts'}}
+  });
+  generator.addEndpoint('/api/blocks','get',{
+    operationId:'listBlocks',summary:'List blocked players',responses:{200:{description:'Blocked players'}}
+  });
+  generator.addEndpoint('/api/blocks','post',{
+    operationId:'blockPlayer',summary:'Block a player',requestBody:{schema:z.object({blockedId:z.string().uuid()})},
+    responses:{200:{description:'Player blocked'}}
+  });
+  generator.addEndpoint('/api/blocks/{playerId}','delete',{
+    operationId:'unblockPlayer',summary:'Unblock by player ID',parameters:[param('playerId')],
+    responses:{200:{description:'Player unblocked'},404:{description:'Block not found'}}
+  });
+  generator.addEndpoint('/api/notes','get',{
+    operationId:'getNotes',summary:'List my private player notes',responses:{200:{description:'Private notes'}}
+  });
+  generator.addEndpoint('/api/notes','post',{
+    operationId:'addNote',summary:'Save a private note of 1 to 1,000 characters',
+    requestBody:{schema:CreatePlayerNoteSchema},responses:{201:{description:'Note saved'},400:{description:'Invalid note or subject'}}
+  });
+  generator.addEndpoint('/api/notes/{subjectId}','put',{
+    operationId:'editNote',summary:'Edit a private note of 1 to 1,000 characters',
+    parameters:[param('subjectId')],requestBody:{schema:CreatePlayerNoteSchema.pick({note:true})},
+    responses:{200:{description:'Note updated'}}
+  });
+  const rates = 'winRate and bigBlindsPer100 are net big blinds per 100 hands (BB/100). ' +
+    'Negative values represent losses. handsWonPercent is 100 times handsWon divided by handsPlayed.';
+  const periods = [query('period'),query('gameType'),query('startDate'),query('endDate')];
+  generator.addEndpoint('/api/players/{id}/statistics','get',{
+    operationId:'playerStatistics',summary:'Read statistics for me or a player ID',tags:['Statistics'],
+    description:rates, parameters:[param('id'),...periods],
+    responses:{...ok('Player statistics',z.object({playerId:z.string(),statistics:z.array(z.object({
+      handsPlayed:z.number(),handsWon:z.number(),winnings:z.number()
+    }))})),403:{description:'Profile is private'}}
+  });
+  generator.addEndpoint('/api/leaderboards','get',{
+    operationId:'leaderboards',summary:'Rank public players',tags:['Statistics'],security:false,
+    description:rates, parameters:[...periods,query('limit',z.number()),query('offset',z.number()),query('sortOrder'),query('sortBy')],
+    responses:{200:{description:'Ranked players and pagination'}}
+  });
   return generator.toJSON();
 }
 

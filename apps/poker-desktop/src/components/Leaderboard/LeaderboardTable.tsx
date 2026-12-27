@@ -39,7 +39,7 @@ const LeaderboardTable: React.FC<LeaderboardTableProps> = ({
     if (absAmount >= 1000000) {
       return `${sign}$${(absAmount / 1000000).toFixed(2)}M`;
     } else if (absAmount >= 1000) {
-      return `${sign}$${(absAmount / 1000).toFixed(1)}K`;
+      return `${sign}$${(absAmount / 1000).toFixed(2)}K`;
     }
     return `${sign}$${absAmount.toFixed(2)}`;
   };

@@ -347,7 +347,7 @@ describe('ChatLogSearch', () => {
 
       // Check that download was triggered
       await waitFor(() => {
-        expect(screen.getByText('1 messages exported')).toBeInTheDocument()
+        expect(screen.getByText(mockChatLogs.length + ' messages exported')).toBeInTheDocument()
       })
     })
   })
@@ -502,7 +502,7 @@ describe('ChatLogSearch', () => {
       fireEvent.click(exportButton)
 
       await waitFor(() => {
-        expect(screen.getByText('1 messages exported')).toBeInTheDocument()
+        expect(screen.getByText(mockChatLogs.length + ' messages exported')).toBeInTheDocument()
       })
     })
   })

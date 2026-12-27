@@ -53,6 +53,7 @@ export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
   disconnectAt?: number
   idleUntil?: number
   socketId?: string
+  socketIds?: string[]
 }
 
 export interface GameTableState {
@@ -103,9 +104,7 @@ export class GameTableDurableObject {
     const ns = this.env.LOBBY_COORDINATOR
     const t = this.state
     if (!ns) return
-    const online = this.sockets()
-      .map(s => s.info.playerId)
-      .sort()
+    const online = [...new Set(this.sockets().map(s => s.info.playerId))].sort()
     const key = online.join(',')
     if (!t.results?.length && key === this.lastOnline && !t.retryActivity) return
     try {
@@ -139,6 +138,7 @@ export class GameTableDurableObject {
       id,
       name,
       gameType,
+      bettingStructure: config.bettingStructure,
       smallBlind,
       bigBlind,
       minBuyIn,
@@ -204,8 +204,13 @@ export class GameTableDurableObject {
     const sockets = this.sockets()
     for (const p of t.players.values()) {
       if (p.socketId && !p.leaving && !sockets.some(x => x.info.socketId === p.socketId)) {
-        delete p.socketId
-        p.disconnectAt = Date.now() + grace
+        const other = sockets.find(x => x.info.playerId === p.id)
+        if (other) p.socketId = other.info.socketId
+        else {
+          delete p.socketIds
+          delete p.socketId
+          p.disconnectAt = Date.now() + grace
+        }
         await this.save()
       }
     }
@@ -274,6 +279,9 @@ export class GameTableDurableObject {
 
   private async release(p: GameTablePlayer) {
     const t = this.state
+    if (!p.leaving && this.sockets().some(s => s.info.playerId === p.id)) {
+      t.spectators.set(p.id, {id:p.id, username:p.username, joinedAt:Date.now()})
+    }
     if (p.holdId) {
       t.pending = {
         kind: 'settle',
@@ -301,6 +309,12 @@ export class GameTableDurableObject {
     })
   }
 
+  private async retireLegacySeats() {
+    for (const p of ordered(this.state)) {
+      if (!p.holdId) await this.release(p)
+    }
+  }
+
   private async flushExits() {
     for (const p of ordered(this.state)) {
       if (p.leaving && (!running(this.state) || p.chips > 0)) await this.release(p)
@@ -326,6 +340,7 @@ export class GameTableDurableObject {
       !['cash', 'heads_up'].includes(c.gameFormat)
     )
       return failure('Unsupported cash game')
+    if (!running(t)) await this.retireLegacySeats()
     if (ordered(t).some(p => !p.holdId))
       return failure('Previous play-only seats must leave before funded play', 409)
     if (running(t) && id in t.game!.contributions) return failure('Wait until the next hand', 409)
@@ -344,7 +359,8 @@ export class GameTableDurableObject {
       isBigBlind: false,
     }
     const holdId = crypto.randomUUID()
-    const socketId = this.sockets().find(x => x.info.playerId === id)?.info.socketId
+    const socketIds = this.sockets().filter(x => x.info.playerId === id).map(x => x.info.socketId)
+    const socketId = socketIds[0]
     const player: GameTablePlayer = {
       id,
       username,
@@ -360,7 +376,7 @@ export class GameTableDurableObject {
       hasActed: false,
       holeCards: [],
       waiting: running(t),
-      ...(socketId ? { socketId } : { idleUntil: Date.now() + idle }),
+      ...(socketId ? { socketId, socketIds } : { idleUntil: Date.now() + idle }),
     }
     t.pending = {
       kind: 'reserve',
@@ -403,7 +419,7 @@ export class GameTableDurableObject {
     delete p.idleUntil
     foldOnExit(t, p)
     const pending = running(t) && !p.chips && !p.isFolded && !p.waiting
-    if (stand) t.spectators.set(id, { id, username: p.username, joinedAt: Date.now() })
+    if (stand && p.socketId) t.spectators.set(id, { id, username: p.username, joinedAt: Date.now() })
     if (!pending && running(t)) await this.release(p)
     await this.changed()
     return Response.json({
@@ -453,6 +469,9 @@ export class GameTableDurableObject {
   // A single durable alarm drives the hand clock, reconnect grace and wallet retries.
   private async changed() {
     const t = this.state
+    // Legacy play-only chips never had a wallet hold. Retire those seats
+    // between hands so an old room can accept funded seats after a deploy.
+    if (!running(t)) await this.retireLegacySeats()
     const started = !t.nextHand && startHand(t)
     await this.save()
     if (started) {
@@ -480,6 +499,12 @@ export class GameTableDurableObject {
         })),
       })
       t.retryActivity = time + 15000
+      if (g.pots.some(p => (p.awards?.length ?? 0) > 1)) {
+        console.info('poker_split_pot', JSON.stringify({
+          gameId:g.gameId, gameType:t.config.gameType, board:g.communityCards,
+          pots:g.pots.map(p => ({amount:p.amount, eligible:p.eligible.length, shares:p.awards?.map(a => a.amount)}))
+        }))
+      }
       this.broadcast('hand_complete', {
         gameId: g.gameId,
         winners: g.winners,
@@ -543,11 +568,69 @@ export class GameTableDurableObject {
     })
   }
 
-  async fetch(request: Request) {
+  private readonly bootTime = Date.now()
+  private requestCount = 0
+  private errorCount = 0
+  private elapsed = 0
+
+  private async health() {
+    // Read only. Do not use load(), which can replay a pending wallet transfer.
+    let saved: GameTableState | undefined
+    let keyCount = 0
+    let storage = true
+    try {
+      saved = await this.storage().get<GameTableState>('tableState')
+      keyCount = (await this.storage().list({limit:100})).size
+    } catch {
+      storage = false
+    }
+    const sockets = this.durableObjectState.getWebSockets()
+    const heap = (globalThis as {performance?: {
+      memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number }
+    }}).performance?.memory
+    const memory = !heap || heap.usedJSHeapSize < 0.85 * heap.jsHeapSizeLimit
+    const checks = {
+      storage, memory, websocket: sockets.every(ws => ws.readyState !== 3),
+      gameState: !saved || (saved.config?.id === saved.tableId && (saved.game?.pot ?? 0) >= 0)
+    }
+    const healthy = Object.values(checks).every(Boolean)
+    return Response.json({
+      healthy, status: healthy ? 'healthy' : 'unhealthy', checks,
+      healthScore: Object.values(checks).filter(Boolean).length * 25,
+      instanceId: this.durableObjectState.id.toString(), uptime: Date.now() - this.bootTime,
+      storageInfo:{keyCount}, memoryUsage: heap?.usedJSHeapSize ?? null,
+      warnings: memory ? [] : ['High memory usage detected'],
+      error: storage ? undefined : 'Storage unavailable',
+      websocketConnections:sockets.length,
+      tableInfo: saved && {tableId:saved.tableId,playerCount:new Map(saved.players).size,isActive:running(saved)},
+      metrics: {
+        totalRequests:this.requestCount, errorCount:this.errorCount,
+        errorRate:this.errorCount/this.requestCount,
+        averageResponseTime:this.elapsed / Math.max(1,this.requestCount-1)
+      }
+    })
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const start = Date.now()
+    this.requestCount++
+    try {
+      const response = await this.dispatch(request)
+      if (response.status >= 400) this.errorCount++
+      return response
+    } catch (error) {
+      this.errorCount++
+      throw error
+    } finally {
+      this.elapsed += Date.now() - start
+    }
+  }
+
+  private async dispatch(request: Request) {
     return this.durableObjectState.blockConcurrencyWhile(async () => {
       const path = new URL(request.url).pathname
+      if (path === '/health') return this.health()
       const exists = await this.load()
-      if (path === '/health') return Response.json({ status: 'healthy' })
       if (path === '/create') {
         if (exists) return failure('Table already created', 409)
         const { config } = await request.json<{ config: TableConfig }>()
@@ -600,6 +683,7 @@ export class GameTableDurableObject {
       const username = request.headers.get('X-Username')!
       if (request.headers.get('Upgrade') === 'websocket') return this.connect(id, username)
       if (path === '/state') {
+        await this.publishActivity()
         await this.publishListing()
         return Response.json(this.view())
       }
@@ -692,7 +776,9 @@ export class GameTableDurableObject {
 
   private authorized(info: Identity) {
     const p = this.state.players.get(info.playerId)
-    return p ? p.socketId === info.socketId : this.state.spectators.has(info.playerId)
+    return p
+      ? p.socketId === info.socketId || !!p.socketIds?.includes(info.socketId)
+      : this.state.spectators.has(info.playerId)
   }
 
   private send(ws: WebSocket, type: string, payload: object) {
@@ -718,16 +804,19 @@ export class GameTableDurableObject {
   private async connect(playerId: string, username: string) {
     const t = this.state,
       p = t.players.get(playerId)
-    if (!playerId || !username || p?.leaving || (!p && !t.spectators.has(playerId)))
-      return failure('Join first', 403)
+    if (!playerId || !username || p?.leaving) return failure('Invalid player', 403)
+    if (!p && !t.spectators.has(playerId)) {
+      if (t.config.isPrivate || t.config.password) return failure('Join first', 403)
+      t.spectators.set(playerId, { id: playerId, username, joinedAt: Date.now() })
+    }
     const pair = new WebSocketPair()
     const ws = pair[1]
-    for (const old of this.sockets())
-      if (old.info.playerId === playerId) old.ws.close(1000, 'Reconnected')
+    const existing = this.sockets().filter(s => s.info.playerId === playerId)
     const socketId = crypto.randomUUID()
     ws.serializeAttachment({ playerId, username, socketId })
     this.durableObjectState.acceptWebSocket(ws)
     if (p) {
+      p.socketIds = [...existing.map(s => s.info.socketId), socketId]
       p.socketId = socketId
       delete p.disconnectAt
       delete p.idleUntil
@@ -747,10 +836,21 @@ export class GameTableDurableObject {
     }
     await this.durableObjectState.blockConcurrencyWhile(async () => {
       const info = ws.deserializeAttachment() as Identity
-      if (!info || !(await this.load()) || !this.authorized(info)) return
+      if (!info || !(await this.load())) return
       const t = this.state,
         p = t.players.get(info.playerId)
+      const remaining = this.sockets().filter(s =>
+        s.info.playerId === info.playerId && s.info.socketId !== info.socketId)
+      if (remaining.length) {
+        if (p) {
+          p.socketIds = remaining.map(s => s.info.socketId)
+          p.socketId = remaining[0]!.info.socketId
+          await this.save()
+        }
+        return
+      }
       if (p && !p.leaving) {
+        delete p.socketIds
         delete p.socketId
         p.disconnectAt = Date.now() + grace
         this.broadcast('player_state_transition', {
@@ -834,11 +934,7 @@ export class GameTableDurableObject {
           if (t.players.has(id)) return this.send(ws, 'error', { error: 'Stand up first' })
           return this.send(ws, 'spectator_joined', { tableState: this.view(), tableId: t.tableId })
         case 'leave_spectator':
-          if (!t.players.has(id)) {
-            t.spectators.delete(id)
-            await this.save()
-            ws.close(1000)
-          }
+          if (!t.players.has(id)) ws.close(1000)
           return
         case 'reserve_seat': {
           const seatIndex = data.seatIndex

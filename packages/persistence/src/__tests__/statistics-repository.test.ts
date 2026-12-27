@@ -20,7 +20,7 @@ class MockD1Database {
 
   prepare(query: string): MockPreparedStatement {
     if (!this.prepared.has(query)) {
-      this.prepared.set(query, new MockPreparedStatement(query, this.data));
+      this.prepared.set(query, new MockPreparedStatement(query.trim(), this.data));
     }
     return this.prepared.get(query)!;
   }

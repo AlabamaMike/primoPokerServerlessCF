@@ -135,6 +135,9 @@ const WaitlistPanel: React.FC<WaitlistPanelProps> = ({ apiUrl, onJoinTable }) =>
                 <div className="mt-2">
                   <div className="h-1 bg-slate-700 rounded-full overflow-hidden">
                     <div 
+                      role="progressbar"
+                      aria-label={entry.tableName}
+                      aria-valuenow={Math.min(100, Math.round(100 * getTimeWaiting(entry.joinedAt) / entry.estimatedWait))}
                       className="h-full bg-gradient-to-r from-amber-500 to-amber-400 transition-all duration-300"
                       style={{ 
                         width: `${Math.min(100, (getTimeWaiting(entry.joinedAt) / entry.estimatedWait) * 100)}%` 

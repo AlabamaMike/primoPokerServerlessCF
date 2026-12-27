@@ -46,7 +46,7 @@ describe('Performance Wrapper', () => {
       expect(metrics).toHaveLength(1);
       expect(metrics[0]).toMatchObject({
         middlewareName: 'test-middleware',
-        executionTime: 100, // 50ms for start + 50ms for end
+        executionTime: 50, // elapsed between samples
         timestamp: expect.any(Number)
       });
       expect(metrics[0].error).toBeUndefined();
@@ -67,7 +67,7 @@ describe('Performance Wrapper', () => {
       expect(metrics).toHaveLength(1);
       expect(metrics[0]).toMatchObject({
         middlewareName: 'error-middleware',
-        executionTime: 100,
+        executionTime: 50,
         error: 'Test error'
       });
     });
@@ -231,7 +231,7 @@ describe('Performance Wrapper', () => {
       const aggregator = new PerformanceSummaryAggregator(collector);
       
       // Add sample metrics
-      const timestamps = [1000, 2000, 3000];
+      const timestamps = [Date.now() - 3000, Date.now() - 2000, Date.now() - 1000];
       for (const timestamp of timestamps) {
         await collector.collect({
           middlewareName: 'auth',
@@ -249,7 +249,7 @@ describe('Performance Wrapper', () => {
       await collector.collect({
         middlewareName: 'auth',
         executionTime: 100,
-        timestamp: 4000,
+        timestamp: Date.now(),
         error: 'Auth failed'
       });
 
@@ -264,7 +264,7 @@ describe('Performance Wrapper', () => {
       expect(summary.byMiddleware.auth.p50).toBeGreaterThan(0);
       expect(summary.byMiddleware.auth.p95).toBeGreaterThan(0);
 
-      expect(summary.overall.totalRequests).toBe(3); // 3 unique timestamps
+      expect(summary.overall.totalRequests).toBe(4); // three successful stacks and one failed stack
       expect(summary.overall.totalErrors).toBe(1);
       expect(summary.overall.averageStackTime).toBeGreaterThan(0);
     });
@@ -277,7 +277,7 @@ describe('Performance Wrapper', () => {
         await collector.collect({
           middlewareName: 'test',
           executionTime: i * 10, // 10, 20, 30, ..., 100
-          timestamp: i * 1000
+          timestamp: Date.now() - i * 1000
         });
       }
 

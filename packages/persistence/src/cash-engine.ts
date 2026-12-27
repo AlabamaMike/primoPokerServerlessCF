@@ -54,11 +54,28 @@ export function splitPots(paid: Record<string, number>, live: string[]): Pot[] {
   return pots
 }
 
-function updatePots(g: CashGame, live: Seat[]) {
-  g.pots = splitPots(
-    g.contributions,
-    live.map(p => p.id)
-  )
+function updatePots(g: CashGame, live: Seat[], final = false) {
+  const paid = { ...g.contributions }
+  if (!final) {
+    const [largest, second] = Object.entries(paid).sort((a, b) => b[1] - a[1])
+    if (largest && second && largest[1] > second[1]) paid[largest[0]] = second[1]
+  }
+  g.pots = splitPots(paid, live.map(p => p.id))
+  if (!final) {
+    // Only all-in stacks cap eligibility during betting. A blind or an
+    // unanswered raise does not create a new pot. Keep uncalled chips in
+    // the headline pot until action closes and the excess is returned.
+    const layers: Pot[] = []
+    for (const layer of g.pots) {
+      const eligible = live.filter(p => p.chips > 0 || layer.eligible.includes(p.id))
+        .map(p => p.id)
+      const last = layers[layers.length - 1]
+      if (last && (last.eligible.length === eligible.length || eligible.length < 2)) {
+        last.amount += layer.amount
+      } else layers.push({ amount: layer.amount, eligible })
+    }
+    g.pots = layers
+  }
   if (g.legacyPot) g.pots.unshift({ amount: g.legacyPot, eligible: live.map(p => p.id) })
   g.sidePots = g.pots.slice(1).map(p => p.amount)
 }
@@ -109,7 +126,7 @@ export function settle(t: Table) {
       g.pot -= amount
     }
   }
-  updatePots(g, live)
+  updatePots(g, live, true)
   const rankings = new Map(
     live.length > 1 ? live.map(p => [p.id, rankHand(p.holeCards, g.communityCards)] as const) : []
   )

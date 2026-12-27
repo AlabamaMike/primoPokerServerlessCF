@@ -32,7 +32,7 @@ describe('useContainerSize', () => {
   });
 
   it('should create ResizeObserver when ref is set', () => {
-    const { result } = renderHook(() => useContainerSize());
+    const { result, rerender } = renderHook(() => useContainerSize());
     
     const element = document.createElement('div');
     
@@ -41,7 +41,6 @@ describe('useContainerSize', () => {
     });
     
     // Force effect to run
-    const { rerender } = renderHook(() => useContainerSize());
     rerender();
     
     expect(mockResizeObserver).toHaveBeenCalled();
@@ -49,9 +48,11 @@ describe('useContainerSize', () => {
   });
 
   it('should update dimensions when resize occurs', () => {
-    const { result } = renderHook(() => useContainerSize());
+    const { result, rerender } = renderHook(() => useContainerSize());
     
     // Get the callback passed to ResizeObserver
+    result.current.containerRef.current = document.createElement('div');
+    rerender();
     const resizeCallback = mockResizeObserver.mock.calls[0][0];
     
     // Simulate resize
@@ -69,13 +70,13 @@ describe('useContainerSize', () => {
   });
 
   it('should disconnect observer on unmount', () => {
-    const { result, unmount } = renderHook(() => useContainerSize());
+    const { result, rerender, unmount } = renderHook(() => useContainerSize());
     
     const element = document.createElement('div');
     result.current.containerRef.current = element;
     
     // Force effect to run
-    renderHook(() => useContainerSize());
+    rerender();
     
     unmount();
     
@@ -116,8 +117,10 @@ describe('useContainerSize', () => {
   });
 
   it('should handle multiple resize events', () => {
-    const { result } = renderHook(() => useContainerSize());
+    const { result, rerender } = renderHook(() => useContainerSize());
     
+    result.current.containerRef.current = document.createElement('div');
+    rerender();
     const resizeCallback = mockResizeObserver.mock.calls[0][0];
     
     // First resize

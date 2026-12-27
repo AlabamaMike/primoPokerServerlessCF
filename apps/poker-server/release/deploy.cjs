@@ -28,7 +28,11 @@ async function ready(stage, sha) {
   let passes = 0;
   for (let i = 0; i < 30; i++) {
     try {
-      const res = await fetch(url(stage) + 'health', { signal: AbortSignal.timeout(10000) });
+      // An old deployment can still have a cached /health response for five minutes.
+      const res = await fetch(url(stage) + 'health?probe=' + crypto.randomUUID(), {
+        signal: AbortSignal.timeout(10000),
+        cache: 'no-store',
+      });
       const h = (await res.json()).data;
       if (
         h?.version !== sha.slice(0, 12) ||

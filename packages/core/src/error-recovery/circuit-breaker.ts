@@ -1,4 +1,3 @@
-import { ErrorSanitizer } from './error-sanitizer';
 import { Logger, LoggerFactory } from '@primo-poker/logging';
 import { parseCircuitBreakerConfig, type CircuitBreakerConfig as ValidatedCircuitBreakerConfig } from './config-validation';
 
@@ -52,11 +51,7 @@ export class CircuitBreaker {
         state: this.state,
         failures: this.failures,
       });
-      throw ErrorSanitizer.sanitizeError(new Error('Service temporarily unavailable'));
-    }
-
-    if (this.state === 'half-open') {
-      this.halfOpenRequests++;
+      throw new Error('Service temporarily unavailable');
     }
 
     try {
@@ -93,22 +88,11 @@ export class CircuitBreaker {
   }
 
   allowRequest(): boolean {
-    if (this.state === 'closed') {
-      return true;
-    }
-
-    if (this.state === 'open') {
-      if (Date.now() - this.lastFailureTime > this.config.resetTimeout) {
-        this.state = 'half-open';
-        this.halfOpenRequests = 0;
-        this.logger.info('Circuit breaker entering half-open state');
-        return true;
-      }
-      return false;
-    }
-
-    // half-open state
-    return this.halfOpenRequests < this.config.halfOpenLimit;
+    const state = this.getState();
+    if (state === 'closed') return true;
+    if (state === 'open' || this.halfOpenRequests >= this.config.halfOpenLimit) return false;
+    this.halfOpenRequests++;
+    return true;
   }
 
   getState(): CircuitBreakerState {

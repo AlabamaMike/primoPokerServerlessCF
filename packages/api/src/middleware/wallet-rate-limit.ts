@@ -59,7 +59,7 @@ export class WalletRateLimiter {
    * Rate limiting middleware
    */
   middleware() {
-    return async (request: IRequest & { user?: any }, env: any, ctx: any) => {
+    return async (request: IRequest & { user?: any }, env: any, ctx: any): Promise<Response | void> => {
       // Perform cleanup on each request (10% chance to avoid overhead)
       if (Math.random() < 0.1) {
         this.cleanup();

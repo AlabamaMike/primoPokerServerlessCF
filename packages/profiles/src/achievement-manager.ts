@@ -354,7 +354,7 @@ export interface AchievementProgress {
   category: string;
   rarity: string;
   unlocked: boolean;
-  unlockedAt?: Date;
+  unlockedAt?: Date | undefined;
 }
 
 export interface AchievementStats {

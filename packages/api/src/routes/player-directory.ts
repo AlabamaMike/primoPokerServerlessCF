@@ -16,19 +16,27 @@ export async function directory(req: IRequest, env: WorkerEnvironment) {
     if (req.method === 'GET' && url.pathname.endsWith('/search')) {
       const q = (params.get('q') ?? params.get('query') ?? params.get('search') ?? '').trim();
       const limit = Number(params.get('limit') ?? 20);
-      if (q.length < 2 || q.length > 64 || !Number.isInteger(limit) || limit < 1 || limit > 50)
+      if (q.length < 1 || q.length > 64 || !Number.isInteger(limit) || limit < 1 || limit > 50)
         return error('Invalid query or limit');
-      const rows = await db
-        .prepare(
-          `SELECT id as playerId, username FROM players p
-        WHERE id<>?1 AND instr(lower(username),lower(?2))>0
-        AND NOT EXISTS(SELECT 1 FROM block_list WHERE
-        (blocker_id=?1 AND blocked_id=p.id) OR (blocked_id=?1 AND blocker_id=p.id))
-        ORDER BY username COLLATE NOCASE, id LIMIT ?3`
-        )
-        .bind(uid, q, limit)
-        .all();
-      return ok({ players: rows.results });
+      const ns = (env as WorkerEnvironment & {PROFILE_DO: DurableObjectNamespace}).PROFILE_DO;
+      const response = await ns.get(ns.idFromName('profiles')).fetch('http://internal/profiles');
+      if (!response.ok) return error('Profiles unavailable', 503);
+      const profiles = await response.json<Array<{
+        playerId:string; displayName:string; isPublic:boolean; deletedAt?:string;
+      }>>();
+      const names = new Map(profiles.filter(p => p.isPublic && !p.deletedAt)
+        .map(p => [p.playerId, p.displayName]));
+      const matches = [...names].filter(([,name]) => name.toLowerCase().includes(q.toLowerCase()))
+        .map(([id]) => id);
+      // Apply block and self exclusions before LIMIT for both kinds of matches.
+      const rows = await db.prepare(
+        'SELECT id as playerId, username FROM players p WHERE id<>?1 AND ' +
+        '(instr(lower(username),lower(?2))>0 OR id IN (SELECT value FROM json_each(?3))) ' +
+        'AND NOT EXISTS(SELECT 1 FROM block_list WHERE ' +
+        '(blocker_id=?1 AND blocked_id=p.id) OR (blocked_id=?1 AND blocker_id=p.id)) ' +
+        'ORDER BY username COLLATE NOCASE, id LIMIT ?4'
+      ).bind(uid, q, JSON.stringify(matches), limit).all<{playerId:string;username:string}>();
+      return ok({players:rows.results.map(row => ({...row,displayName:names.get(row.playerId) ?? row.username}))});
     }
     if (req.method === 'GET') {
       const rows = await db

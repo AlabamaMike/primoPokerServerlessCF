@@ -375,12 +375,8 @@ describe('LobbyTablesRoute', () => {
       const request = createMockRequest('?sort=invalid_desc');
       await route.handleGetTables(request);
 
-      expect(mockDurableObject.fetch).toHaveBeenCalledWith(
-        'http://internal/tables',
-        expect.objectContaining({
-          body: expect.stringContaining('"sort":undefined'),
-        })
-      );
+      const [, init] = mockDurableObject.fetch.mock.calls[0];
+      expect(JSON.parse(init.body)).not.toHaveProperty('sort');
     });
   });
 });

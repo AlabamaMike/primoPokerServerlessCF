@@ -24,22 +24,22 @@ export const authenticateUser = async (c: Context, next: Next) => {
     }
 
     const authManager = new AuthenticationManager(jwtSecret)
-    const payload = await authManager.verifyToken(token)
+    const {valid, payload} = await authManager.verifyAccessToken(token)
 
-    if (!payload) {
+    if (!valid || !payload) {
       return c.json({ error: 'Invalid token' }, 401)
     }
 
     // Set user in context
     const user: AuthUser = {
-      playerId: payload.playerId,
+      playerId: payload.userId,
       username: payload.username,
       email: payload.email,
       roles: payload.roles || []
     }
     
     c.set('user', user)
-    await next()
+    return await next()
   } catch (error) {
     console.error('Authentication error:', error)
     return c.json({ error: 'Authentication failed' }, 401)

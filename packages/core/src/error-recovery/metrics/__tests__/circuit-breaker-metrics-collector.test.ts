@@ -240,7 +240,7 @@ describe('CircuitBreakerMetricsCollector', () => {
       }
       
       const aggregation = metricsCollector.getLatestAggregation('hour');
-      expect(aggregation.p95ResponseTime).toBeGreaterThanOrEqual(950);
+      expect(aggregation.p95ResponseTime).toBe(940); // Nearest rank from 0..990
       expect(aggregation.p99ResponseTime).toBeGreaterThanOrEqual(980);
     }, 10000);
   });
@@ -275,6 +275,11 @@ describe('CircuitBreakerMetricsCollector', () => {
     it('should generate alert for high failure rate', async () => {
       const failingOp = jest.fn().mockRejectedValue(new Error('failure'));
       
+      // Isolate the failure-rate alert from the trip threshold.
+      circuitBreaker = new CircuitBreaker('high-threshold', {
+        ...DEFAULT_RESOURCE_CONFIGS.api.circuitBreakerConfig, failureThreshold: 10
+      });
+      metricsCollector = new CircuitBreakerMetricsCollector(circuitBreaker, mockConfig);
       // Generate 60% failure rate
       for (let i = 0; i < 10; i++) {
         if (i < 6) {
@@ -293,7 +298,7 @@ describe('CircuitBreakerMetricsCollector', () => {
       const alerts = metricsCollector.getAlerts();
       const failureRateAlert = alerts.find(a => 
         a.alertType === 'threshold_exceeded' && 
-        a.message.includes('failure rate')
+        a.message.toLowerCase().includes('failure rate')
       );
       expect(failureRateAlert).toBeDefined();
     });

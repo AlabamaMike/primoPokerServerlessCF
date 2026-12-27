@@ -19,8 +19,8 @@ export interface RequestMetrics {
   statusCode: number;
   duration: number;
   timestamp: number;
-  userId?: string;
-  errorType?: string;
+  userId?: string | undefined;
+  errorType?: string | undefined;
 }
 
 /**
@@ -41,7 +41,7 @@ export function metricsCollector(config: MetricsCollectorConfig) {
     const method = request.method;
 
     // Store start time for later calculation
-    request.startTime = startTime;
+    Object.assign(request, { startTime });
 
     // Continue to next middleware/handler
     // Metrics will be collected in the response handler
@@ -128,7 +128,7 @@ export function withMetrics<T extends IRequest>(
   return async (request: T): Promise<Response> => {
     // Record start time
     const startTime = Date.now();
-    request.startTime = startTime;
+    Object.assign(request, { startTime });
 
     try {
       // Execute handler

@@ -25,7 +25,7 @@ export class ErrorReporter {
   private static instance: ErrorReporter;
   private options: ErrorReporterOptions;
   private errorQueue: ErrorReport[] = [];
-  private flushInterval?: number;
+  private flushInterval?: ReturnType<typeof setInterval>;
 
   private constructor(options: ErrorReporterOptions = {}) {
     this.options = {
@@ -37,7 +37,8 @@ export class ErrorReporter {
     if (typeof WebSocketPair === 'undefined' && typeof setInterval !== 'undefined') {
       this.flushInterval = setInterval(() => {
         this.flush().catch(console.error);
-      }, 30000) as any; // Flush every 30 seconds
+      }, 30000);
+      this.flushInterval.unref?.();
     }
   }
 

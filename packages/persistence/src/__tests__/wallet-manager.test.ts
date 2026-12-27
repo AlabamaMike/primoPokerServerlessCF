@@ -63,7 +63,7 @@ describe('WalletManager', () => {
 
     it('should record initial deposit transaction', async () => {
       await walletManager.initializeWallet('player-123', 5000);
-      const history = await walletManager.getTransactionHistory('player-123');
+      const history = (await walletManager.getTransactionHistory('player-123')).transactions;
 
       expect(history).toHaveLength(1);
       expect(history[0]).toMatchObject({
@@ -187,7 +187,7 @@ describe('WalletManager', () => {
       };
 
       await walletManager.processBuyIn(buyInRequest);
-      const history = await walletManager.getTransactionHistory('player-123');
+      const history = (await walletManager.getTransactionHistory('player-123')).transactions;
 
       expect(history).toHaveLength(2); // Initial deposit + buy-in
       expect(history[0]).toMatchObject({
@@ -248,7 +248,7 @@ describe('WalletManager', () => {
 
     it('should record cash-out transaction', async () => {
       await walletManager.processCashOut('player-123', 'table-1', 300);
-      const history = await walletManager.getTransactionHistory('player-123');
+      const history = (await walletManager.getTransactionHistory('player-123')).transactions;
 
       const cashOutTransaction = history.find(t => t.type === 'cash_out');
       expect(cashOutTransaction).toMatchObject({
@@ -289,7 +289,7 @@ describe('WalletManager', () => {
       const wallet = await walletManager.getWallet('player-123');
       expect(wallet.balance).toBe(1100);
 
-      const history = await walletManager.getTransactionHistory('player-123');
+      const history = (await walletManager.getTransactionHistory('player-123')).transactions;
       expect(history).toHaveLength(2); // Initial + win
       expect(history[0]).toMatchObject({
         type: 'win',
@@ -306,7 +306,7 @@ describe('WalletManager', () => {
       const wallet = await walletManager.getWallet('player-123');
       expect(wallet.balance).toBe(950);
 
-      const history = await walletManager.getTransactionHistory('player-123');
+      const history = (await walletManager.getTransactionHistory('player-123')).transactions;
       expect(history).toHaveLength(2); // Initial + loss
       expect(history[0]).toMatchObject({
         type: 'loss',
@@ -320,7 +320,7 @@ describe('WalletManager', () => {
       await new Promise(resolve => setTimeout(resolve, 10));
       await walletManager.processWinnings('player-123', 'table-1', 100);
 
-      const history = await walletManager.getTransactionHistory('player-123');
+      const history = (await walletManager.getTransactionHistory('player-123')).transactions;
       expect(history).toHaveLength(2); // Initial + win
       expect(history[0].description).toBe('Winnings from hand unknown');
       expect(history[0].handId).toBeUndefined();
@@ -383,7 +383,7 @@ describe('WalletManager', () => {
       const wallet = await walletManager.getWallet('player-123');
       expect(wallet.balance).toBe(1500);
 
-      const history = await walletManager.getTransactionHistory('player-123');
+      const history = (await walletManager.getTransactionHistory('player-123')).transactions;
       expect(history).toHaveLength(2); // Initial + bonus
       expect(history[0]).toMatchObject({
         type: 'deposit',
@@ -397,7 +397,7 @@ describe('WalletManager', () => {
       await new Promise(resolve => setTimeout(resolve, 10));
       await walletManager.addFunds('player-123', 500);
 
-      const history = await walletManager.getTransactionHistory('player-123');
+      const history = (await walletManager.getTransactionHistory('player-123')).transactions;
       expect(history).toHaveLength(2); // Initial + added
       expect(history[0].description).toBe('Added funds');
     });
@@ -414,7 +414,7 @@ describe('WalletManager', () => {
       await new Promise(resolve => setTimeout(resolve, 10));
       await walletManager.processWinnings('player-123', 'table-1', 50);
 
-      const history = await walletManager.getTransactionHistory('player-123');
+      const history = (await walletManager.getTransactionHistory('player-123')).transactions;
 
       expect(history).toHaveLength(3);
       expect(history[0].type).toBe('win'); // Most recent
@@ -430,7 +430,7 @@ describe('WalletManager', () => {
         await walletManager.addFunds('player-123', 10, `Transaction ${i}`);
       }
 
-      const history = await walletManager.getTransactionHistory('player-123', 10);
+      const history = (await walletManager.getTransactionHistory('player-123', 10)).transactions;
       expect(history).toHaveLength(10);
     });
 
@@ -441,8 +441,8 @@ describe('WalletManager', () => {
       await walletManager.addFunds('player-123', 100);
       await walletManager.addFunds('player-456', 200);
 
-      const history123 = await walletManager.getTransactionHistory('player-123');
-      const history456 = await walletManager.getTransactionHistory('player-456');
+      const history123 = (await walletManager.getTransactionHistory('player-123')).transactions;
+      const history456 = (await walletManager.getTransactionHistory('player-456')).transactions;
 
       expect(history123).toHaveLength(2);
       expect(history456).toHaveLength(2);
@@ -458,7 +458,7 @@ describe('WalletManager', () => {
         await walletManager.addFunds('player-123', 1, `Transaction ${i}`);
       }
 
-      const history = await walletManager.getTransactionHistory('player-123', 2000);
+      const history = (await walletManager.getTransactionHistory('player-123', 2000)).transactions;
       expect(history.length).toBeLessThanOrEqual(1000);
     });
   });
@@ -579,7 +579,7 @@ describe('WalletManager', () => {
     });
 
     it('should handle player with no transaction history', async () => {
-      const history = await walletManager.getTransactionHistory('non-existent-player');
+      const history = (await walletManager.getTransactionHistory('non-existent-player')).transactions;
       expect(history).toEqual([]);
     });
   });

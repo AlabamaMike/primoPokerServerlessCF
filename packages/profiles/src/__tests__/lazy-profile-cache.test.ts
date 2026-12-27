@@ -11,10 +11,13 @@ describe('LazyProfileCacheManager', () => {
 
   beforeEach(() => {
     mockFetch = global.fetch as jest.MockedFunction<typeof fetch>;
-    mockFetch.mockClear();
+    mockFetch.mockReset();
     
     mockEnv = {
       CACHE_DO: {
+        get: () => ({fetch: async (request: Request) => mockFetch(request.url, {
+          method:request.method, headers: Object.fromEntries(request.headers), body:await request.text()
+        })}),
         idFromName: jest.fn().mockReturnValue({ toString: () => 'mock-cache-do-id' })
       } as any,
       ANALYTICS: {
@@ -362,6 +365,7 @@ describe('LazyProfileCacheManager', () => {
         json: async () => ({ value: cachedProfile, found: true })
       } as Response);
 
+      mockFetch.mockResolvedValueOnce(Response.json({success:true}));
       await manager.getProfile('player123', ['basicInfo', 'stats']);
 
       expect(mockEnv.ANALYTICS?.writeDataPoint).toHaveBeenCalledWith({

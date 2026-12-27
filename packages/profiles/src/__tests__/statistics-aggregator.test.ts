@@ -142,11 +142,12 @@ describe('StatisticsAggregator', () => {
         ]
       });
 
+      mockDb.all.mockResolvedValue({results:[]});
       await aggregator.calculatePlayerStats(playerId, true);
 
       // Verify statistics were calculated for all periods
       expect(mockDb.prepare).toHaveBeenCalledWith(
-        expect.stringContaining('SELECT * FROM hand_statistics')
+        expect.stringContaining('SELECT h.* FROM hand_statistics')
       );
       expect(mockDb.prepare).toHaveBeenCalledWith(
         expect.stringContaining('SELECT * FROM session_statistics')
@@ -171,19 +172,19 @@ describe('StatisticsAggregator', () => {
       mockKv.get.mockResolvedValueOnce(JSON.stringify({
         status: 'completed',
         period: StatsPeriod.DAILY,
-        startTime: new Date().toISOString()
+        startTime: '2025-01-01T00:00:00Z'
       }));
       mockKv.get.mockResolvedValueOnce(JSON.stringify({
         status: 'running',
         period: StatsPeriod.WEEKLY,
-        startTime: new Date().toISOString()
+        startTime: '2025-01-02T00:00:00Z'
       }));
 
       const history = await aggregator.getJobHistory(10);
 
       expect(history).toHaveLength(2);
-      expect(history[0].status).toBe('completed');
-      expect(history[1].status).toBe('running');
+      expect(history[0].status).toBe('running');
+      expect(history[1].status).toBe('completed');
     });
 
     it('should return empty array when no KV storage is available', async () => {

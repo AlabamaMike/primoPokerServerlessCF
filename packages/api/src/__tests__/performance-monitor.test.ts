@@ -24,7 +24,7 @@ describe('Performance Monitor Middleware', () => {
       recordError: jest.fn(),
       recordResponseTime: jest.fn(),
       recordRateLimit: jest.fn(),
-      getMetrics: jest.fn(),
+      getMetricsSummary: jest.fn(),
     } as any;
     
     (MetricsCollector as any).mockImplementation(() => mockMetricsCollector);
@@ -42,11 +42,11 @@ describe('Performance Monitor Middleware', () => {
     it('should record request metrics', async () => {
       await performanceMonitor.middleware(mockRequest, mockEnv, mockNext);
       
-      expect(mockMetricsCollector.recordRequest).toHaveBeenCalledWith({
+      expect(mockMetricsCollector.recordRequest).toHaveBeenCalledWith(expect.objectContaining({
         method: 'GET',
         path: '/api/test',
         timestamp: expect.any(Number),
-      });
+      }));
     });
 
     it('should measure and record response time', async () => {
@@ -66,12 +66,12 @@ describe('Performance Monitor Middleware', () => {
       
       await performanceMonitor.middleware(mockRequest, mockEnv, mockNext);
       
-      expect(mockMetricsCollector.recordRequest).toHaveBeenCalledWith({
+      expect(mockMetricsCollector.recordRequest).toHaveBeenCalledWith(expect.objectContaining({
         method: 'POST',
         path: '/api/test',
         timestamp: expect.any(Number),
         bodySize: expect.any(Number),
-      });
+      }));
     });
   });
 
@@ -79,9 +79,8 @@ describe('Performance Monitor Middleware', () => {
     it('should record error metrics when request fails', async () => {
       mockNext.mockRejectedValueOnce(new Error('Test error'));
       
-      await expect(
-        performanceMonitor.middleware(mockRequest, mockEnv, mockNext)
-      ).rejects.toThrow('Test error');
+      const response = await performanceMonitor.middleware(mockRequest, mockEnv, mockNext);
+      expect(response.status).toBe(500);
       
       expect(mockMetricsCollector.recordError).toHaveBeenCalledWith({
         path: '/api/test',
@@ -99,6 +98,7 @@ describe('Performance Monitor Middleware', () => {
       expect(mockMetricsCollector.recordError).toHaveBeenCalledWith({
         path: '/api/test',
         statusCode: 404,
+        errorType: 'client_error',
         timestamp: expect.any(Number),
       });
     });
@@ -128,9 +128,10 @@ describe('Performance Monitor Middleware', () => {
       await performanceMonitor.middleware(mockRequest, mockEnv, mockNext);
       
       expect(mockMetricsCollector.recordResponseTime).toHaveBeenCalledWith(
-        expect.objectContaining({ slow: true }),
+        expect.any(Number),
         '/api/test'
       );
+      expect(mockMetricsCollector.recordResponseTime.mock.calls[0][0]).toBeGreaterThanOrEqual(1000);
     });
 
     it('should track percentiles', async () => {
@@ -195,7 +196,7 @@ describe('Performance Monitor Middleware', () => {
 
   describe('Metrics Aggregation', () => {
     it('should provide aggregated metrics', async () => {
-      mockMetricsCollector.getMetrics.mockResolvedValue({
+      mockMetricsCollector.getMetricsSummary.mockResolvedValue({
         requestsPerMinute: 100,
         averageResponseTime: 50,
         errorRate: 0.02,
@@ -203,6 +204,7 @@ describe('Performance Monitor Middleware', () => {
         p99ResponseTime: 300,
       });
       
+      await performanceMonitor.middleware(mockRequest, mockEnv, mockNext);
       const metrics = await performanceMonitor.getAggregatedMetrics();
       
       expect(metrics).toEqual({

@@ -47,7 +47,7 @@ describe('Modal', () => {
       </Modal>
     );
     
-    const backdrop = screen.getByRole('dialog').parentElement;
+    const backdrop = screen.getByRole('dialog');
     fireEvent.click(backdrop!);
     
     expect(mockOnClose).toHaveBeenCalled();

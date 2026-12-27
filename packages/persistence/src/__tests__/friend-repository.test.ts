@@ -155,7 +155,7 @@ describe('FriendRepository', () => {
       const userId = 'user1';
       const friendId = 'user2';
 
-      mockDb.run.mockResolvedValueOnce({});
+      mockDb.run.mockResolvedValueOnce({meta:{changes:1}});
 
       await repository.removeFriend(userId, friendId);
 

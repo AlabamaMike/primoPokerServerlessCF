@@ -43,7 +43,7 @@ export const EmailSchema = z.string()
       // Block disposable email domains
       const disposableDomains = ['tempmail.com', 'throwaway.email', '10minutemail.com'];
       const domain = email.split('@')[1];
-      return !disposableDomains.includes(domain);
+      return !!domain && !disposableDomains.includes(domain);
     },
     { message: 'Disposable email addresses are not allowed' }
   );

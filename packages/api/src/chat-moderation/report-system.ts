@@ -14,7 +14,7 @@ export interface MessageReport {
   reviewedAt?: number
   actionTaken?: ModerationActionType
   notes?: string
-  metadata?: Record<string, any>
+  metadata?: Record<string, any> | undefined
 }
 
 export interface ReportRequest {
@@ -22,15 +22,15 @@ export interface ReportRequest {
   playerId: string
   reportedBy: string
   reason: string
-  metadata?: Record<string, any>
+  metadata?: Record<string, any> | undefined
 }
 
 export interface ReportDecision {
   reportId: string
   decision: 'APPROVED' | 'REJECTED'
   reviewedBy: string
-  actionType?: ModerationActionType
-  notes?: string
+  actionType?: ModerationActionType | undefined
+  notes?: string | undefined
 }
 
 export interface ReportStats {

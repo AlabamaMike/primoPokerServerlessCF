@@ -5,7 +5,7 @@ import { StatsPeriod, StatsUpdateRequestSchema } from '@primo-poker/shared';
 import { logger } from '@primo-poker/core';
 import { requireAdmin } from '../../middleware/role-auth';
 
-export function createStatisticsAdminRoutes(): Router<any> {
+export function createStatisticsAdminRoutes() {
   const router = Router();
 
   // Trigger statistics aggregation manually

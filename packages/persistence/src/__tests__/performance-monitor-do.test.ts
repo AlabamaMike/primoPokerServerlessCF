@@ -38,11 +38,14 @@ describe('PerformanceMonitorDO', () => {
   let monitor: PerformanceMonitorDO;
 
   beforeEach(() => {
+    jest.useFakeTimers();
     jest.clearAllMocks();
     // Create instance with mocked context
     monitor = new PerformanceMonitorDO(mockState as any, mockEnv);
     (monitor as any).ctx = mockCtx;
   });
+
+  afterEach(() => jest.useRealTimers());
 
   describe('Metrics Collection', () => {
     it('should collect and store performance metrics', async () => {
@@ -145,7 +148,7 @@ describe('PerformanceMonitorDO', () => {
 
       expect(response.status).toBe(200);
       const result = await response.json();
-      expect(result).toEqual(currentMetrics);
+      expect(result).toEqual({...currentMetrics,edge:{...currentMetrics.edge,regions:{}}});
     });
 
     it('should return 404 when no metrics available', async () => {

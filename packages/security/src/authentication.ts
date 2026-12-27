@@ -246,7 +246,9 @@ export class AuthenticationManager {
       const result = await stmt.bind(credentials.username, credentials.username).first();
       
       if (!result) {
-        return { success: false, error: 'User not found' };
+        // Do the same password work for an unknown username.
+        await PasswordManager.verifyPassword(credentials.password, '0'.repeat(64), '0'.repeat(32));
+        return { success: false, error: 'Invalid username or password' };
       }
       
       // Verify password
@@ -257,7 +259,7 @@ export class AuthenticationManager {
       );
       
       if (!isValidPassword) {
-        return { success: false, error: 'Invalid password' };
+        return { success: false, error: 'Invalid username or password' };
       }
       
       // Return user data (excluding sensitive fields)

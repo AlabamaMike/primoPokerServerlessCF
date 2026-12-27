@@ -44,7 +44,7 @@ describe('ContextualLogger', () => {
         expect.stringContaining('"userId":"123"')
       );
       expect(mockConsole.info).toHaveBeenCalledWith(
-        expect.stringContaining('"sessionId":"abc"')
+        expect.stringContaining('"sessionId":"[REDACTED]"')
       );
     });
 

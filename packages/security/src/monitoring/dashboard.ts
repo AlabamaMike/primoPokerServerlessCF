@@ -1,4 +1,4 @@
-import { Context } from '@cloudflare/workers-types';
+
 import { SecurityAuditLogger, AuditEventType, AuditSeverity } from '../audit/logger';
 import { TokenBucketRateLimiter } from '../middleware/rate-limiter';
 import { PerformanceCollector, PerformanceSummaryAggregator } from '../middleware/performance-wrapper';
@@ -209,7 +209,7 @@ export class SecurityMonitoringDashboard {
     // Clean old cache entries
     if (this.metricsCache.size > 100) {
       const oldestKey = Array.from(this.metricsCache.keys())[0];
-      this.metricsCache.delete(oldestKey);
+      if (oldestKey !== undefined) this.metricsCache.delete(oldestKey);
     }
 
     return metrics;
@@ -686,7 +686,7 @@ export class SecurityMonitoringDashboard {
     }
 
     const webSocketPair = new WebSocketPair();
-    const [client, server] = Object.values(webSocketPair);
+    const { 0: client, 1: server } = webSocketPair;
 
     server.accept();
 
@@ -739,7 +739,7 @@ export class SecurityMonitoringDashboard {
       if (!grouped[alert.type]) {
         grouped[alert.type] = 0;
       }
-      grouped[alert.type]++;
+      grouped[alert.type] = (grouped[alert.type] ?? 0) + 1;
     }
     
     return grouped;

@@ -20,6 +20,7 @@ export interface SitAndGo extends EventSettings {
   handsPerLevel: number
   initialBlind: number
   field: string[]
+  names?: Record<string,string>
   eliminated: string[]
   paused?: boolean
   waitlist?: { id: string; username: string }[]
@@ -53,6 +54,7 @@ function prizes(e: SitAndGo, pool: number) {
 export function tournamentView(t: GameTableState) {
   const e = t.tournament!
   const entrants = e.field.length ? e.field : [...t.players.keys()]
+  const username = (id:string) => e.names?.[id] ?? t.players.get(id)?.username
   const buyIn = t.config.minBuyIn
   const pool = entrants.length * buyIn
   const prizePercentages = e.prizePercentages ?? [100]
@@ -61,11 +63,12 @@ export function tournamentView(t: GameTableState) {
     id: t.tableId, tableId: t.tableId, name: t.config.name, status: e.status,
     creatorId: e.creatorId, gameType: t.config.gameType, bettingStructure: t.config.bettingStructure,
     buyIn, maxPlayers: t.config.maxPlayers, registered: entrants.length, entrants,
+    entrantDetails: entrants.map(id=>({id,username:username(id)})),
     minPlayers: e.minPlayers ?? 2, seatsPerTable: e.seatsPerTable ?? 9,
     startsAt: e.startsAt, paused: !!e.paused, registrationOpen: open && entrants.length < t.config.maxPlayers,
     waitlisted: e.waitlist?.length ?? 0,
     prizePool: pool, payout: prizePercentages.length === 1 ? 'winner_take_all' : 'percentage',
-    prizePercentages, prizes: prizes(e, pool), finishes: [...(e.finishes ?? [])].sort((a,b) => a.place-b.place),
+    prizePercentages, prizes: prizes(e, pool), finishes: (e.finishes ?? []).map(f=>({...f,username:username(f.playerId)})).sort((a,b) => a.place-b.place),
     tables: e.status !== 'running' ? [] : e.boards?.map(b => ({
       tableNumber: b.number, playerIds: b.ids.filter(id => t.players.has(id)), gameId: b.game?.gameId,
     })) ?? [{ tableNumber: 1, playerIds: [...t.players.keys()], gameId: t.game?.gameId }],
@@ -83,6 +86,7 @@ export function startTournament(t: GameTableState) {
   e.paused = false
   e.status = 'running'
   e.field = ordered(t).map(p => p.id)
+  e.names = Object.fromEntries(ordered(t).map(p=>[p.id,p.username]))
   if (e.field.length > (e.seatsPerTable ?? 9)) e.boards = []
 }
 

@@ -584,14 +584,16 @@ export function generateOpenAPISpec(): string {
     operationId:'transfer', summary:'Transfer chips to another player', tags:['Wallet'],
     requestBody:{schema:TransferRequestSchema}, responses:{200:{description:'Transfer completed'}}
   });
-  const profile = z.object({displayName:z.string(), bio:z.string().optional(), isPublic:z.boolean()});
+  const profile = z.object({displayName:z.string(), bio:z.string().optional(), isPublic:z.boolean(),
+    countryCode:z.string().optional(),avatarUrl:z.string().optional()});
   generator.addEndpoint('/api/profiles/me','get',{
     operationId:'getMySocialProfile',summary:'Get my social profile',tags:['Profiles'],
     responses:ok('Current profile',profile)
   });
   generator.addEndpoint('/api/profiles/me','put',{
     operationId:'updateMySocialProfile',summary:'Edit my social profile',tags:['Profiles'],
-    requestBody:{schema:profile.partial()}, responses:ok('Updated profile',profile)
+    description:'Use an assigned uppercase ISO country code and an HTTP(S) avatar URL. Send null or an empty string to clear either.',
+    requestBody:{schema:profile.partial().extend({countryCode:z.string().nullable().optional(),avatarUrl:z.string().nullable().optional()})}, responses:ok('Updated profile',profile)
   });
   generator.addEndpoint('/api/profiles/me','delete',{
     operationId:'deleteMySocialProfile',summary:'Delete my social profile',tags:['Profiles'],
@@ -709,7 +711,7 @@ export function generateOpenAPISpec(): string {
     responses:{200:{description:'Newest first with actions, board, showdown and payouts'}}
   });
   generator.addEndpoint('/api/games/{gameId}/history','get',{
-    operationId:'handHistory',summary:'Read one completed hand as a participant',parameters:[param('gameId')],
+    operationId:'handHistory',description:'Read data.history[0]. Malformed IDs return 400. Valid unknown, expired and inaccessible IDs return 404.',summary:'Read one completed hand as a participant',parameters:[param('gameId')],
     responses:{200:{description:'Hand history'},404:{description:'Not found or not a participant'}}
   });
   const staffPage = [query('limit', z.number().int().min(1).max(100)),query('offset',z.number().int().min(0))];

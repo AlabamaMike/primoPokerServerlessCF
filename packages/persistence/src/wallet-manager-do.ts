@@ -23,6 +23,8 @@ import { WalletSecurityManager, SecurityConfig, SecurityContext, AuditLogFilters
 
 export interface TableFunds {
   kind: 'reserve' | 'settle'
+  tableName?: string
+  tournament?: boolean
   playerId: string
   tableId: string
   holdId: string
@@ -34,7 +36,11 @@ export interface WalletTransaction {
   playerId: string
   type: 'buy_in' | 'cash_out' | 'win' | 'loss' | 'deposit' | 'withdrawal' | 'transfer' | 'refund' | 'adjustment' | 'rake'
   amount: number
-  balance: number // Balance after transaction
+  balance: number // Spendable chips after new transactions
+  totalBalance?: number
+  frozenAmount?: number
+  tableName?: string
+  tournament?: boolean
   tableId?: string
   handId?: string
   relatedPlayerId?: string // For transfers
@@ -698,7 +704,7 @@ export class WalletManagerDurableObject {
   // the wallet together so a lost response or object restart is safe to retry.
   private async tableFunds(request: Request): Promise<Response> {
     if (request.method !== 'POST') return this.createErrorResponse('POST required', 405)
-    const { kind, playerId, tableId, holdId, amount } = await request.json<TableFunds>()
+    const { kind, playerId, tableId, holdId, amount, tableName, tournament } = await request.json<TableFunds>()
     if (!playerId || !tableId || !holdId || !['reserve','settle'].includes(kind) ||
         !Number.isSafeInteger(amount) || amount < 0 || (kind === 'reserve' && amount === 0)) {
       return this.createErrorResponse('Invalid table operation')
@@ -740,7 +746,10 @@ export class WalletManagerDurableObject {
     await this.recordTransaction({
       id: crypto.randomUUID(), playerId, tableId, type: kind === 'reserve' ? 'buy_in' : 'cash_out',
       amount: kind === 'reserve' ? -amount : amount, timestamp: now, balance: wallet.balance,
-      metadata: { frozenAmountId: holdId }, description: 'Table ' + kind
+      ...(tableName && {tableName}), tournament: !!tournament,
+      metadata: { frozenAmountId: holdId },
+      description: (tournament ? (kind === 'reserve' ? 'Tournament entry' : 'Tournament settlement')
+        : (kind === 'reserve' ? 'Table buy-in' : 'Table cash-out')) + ' · ' + (tableName || tableId)
     })
     await this.saveState({ [receiptKey]: { kind, playerId, tableId, holdId, amount } })
     return this.createSuccessResponse({ amount })
@@ -868,7 +877,7 @@ export class WalletManagerDurableObject {
         const receipt = await this.durableObjectState.storage.get<{fingerprint:string, data:unknown}>(key)
         if (receipt) return receipt.fingerprint === fingerprint
           ? Response.json({success:true, data:receipt.data})
-          : Response.json({success:false, error:'Idempotency key already used'}, {status:409})
+          : Response.json({success:false, error:{code:'409',message:'Idempotency key already used'}}, {status:409})
       }
 
       // Check rate limit
@@ -891,7 +900,7 @@ export class WalletManagerDurableObject {
       if (!await this.checkDailyLimit(playerId, 'deposits', amount)) {
         return new Response(JSON.stringify({
           success: false,
-          error: 'Daily deposit limit exceeded'
+          error: {code:'400',message:'Daily deposit limit exceeded'}
         }), {
           status: 400,
           headers: { 'Content-Type': 'application/json' }
@@ -1448,7 +1457,11 @@ export class WalletManagerDurableObject {
    */
   private async recordTransaction(transaction: WalletTransaction): Promise<void> {
     const playerTransactions = this.state.transactions.get(transaction.playerId) || []
-    playerTransactions.push(transaction) // Add to end for better performance
+    // The signed ledger amount moves spendable chips. Keep the gross and
+    // reserved amounts separately so concurrent holds are visible.
+    const frozenAmount = this.calculateFrozenAmount(transaction.playerId)
+    playerTransactions.push({...transaction, totalBalance:transaction.balance, frozenAmount,
+      balance:transaction.balance-frozenAmount})
 
     // Limit transaction history - remove oldest transactions
     if (playerTransactions.length > this.config.maxTransactionsPerPlayer) {

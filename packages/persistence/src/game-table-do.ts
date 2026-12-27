@@ -283,6 +283,8 @@ export class GameTableDurableObject {
   private async completeFunds(): Promise<Response | undefined> {
     const t = this.state
     const { seat, ...op } = t.pending!
+    op.tableName = t.config.name
+    op.tournament = !!t.tournament
     const ns = this.env.WALLET_DO
     const response = await sendWallet(
       ns.get(ns.idFromName('global-wallet')),
@@ -549,6 +551,8 @@ export class GameTableDurableObject {
         hand: tableNumber ? (t.tournament!.recorded = (t.tournament!.recorded ?? 0) + 1) : t.handNumber,
         detail: {
           ...(tableNumber ? { tableNumber, round: t.handNumber } : {}),
+          tableName: t.config.name,
+          ...(g.blindPosts && {blindPosts:g.blindPosts}),
           gameId: g.gameId, gameType: t.config.gameType,
           format: t.tournament ? 'tournament' : 'cash',
           dealerId: g.dealerId, smallBlindId: g.smallBlindId, bigBlindId: g.bigBlindId,
@@ -559,10 +563,10 @@ export class GameTableDurableObject {
         },
         time,
         blind: t.config.bigBlind,
-        players: Object.entries(g.contributions).map(([id, paid]) => ({
-          id,
-          paid,
-          award: g.winners!.find(w => w.playerId === id)?.amount ?? 0,
+        players: (g.seats ?? Object.keys(g.contributions).map(id => ({id}))).map(seat => ({
+          ...seat,
+          paid: g.contributions[seat.id] ?? 0,
+          award: g.winners!.find(w => w.playerId === seat.id)?.amount ?? 0,
         })),
       })
       t.retryActivity = time + 15000
@@ -868,7 +872,7 @@ export class GameTableDurableObject {
           return Response.json({
             ...tournamentView(t), registeredMe: t.players.has(id),
             waitlistPosition: queue.findIndex(w => w.id === id) + 1,
-            ...(event.creatorId === id ? { waitlist: queue.map(w => w.id) } : {}),
+            ...(event.creatorId === id ? { waitlist: queue.map(w => w.id), waitlistDetails: queue.map(({id,username})=>({id,username})) } : {}),
           })
         }
         if (event.status !== 'registering') return failure('Registration closed', 409)

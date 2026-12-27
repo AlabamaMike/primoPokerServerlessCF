@@ -93,7 +93,8 @@ profileRoutes.put('/api/profiles/me', authenticateRequest, async (request: Authe
   const create = current.status === 404;
   if (!create && !current.ok) return errorResponse('Failed to read profile', current.status);
   const data = create ? {
-    playerId: userId, displayName: username, isPublic: false, ...parsed.data
+    playerId: userId, displayName: username, isPublic: false,
+    ...Object.fromEntries(Object.entries(parsed.data).filter(([,value]) => value !== null))
   } : parsed.data;
   if (create && !CreateProfileDataSchema.safeParse(data).success) return errorResponse('Invalid profile data');
   const response = await store.fetch(create ? 'http://internal/profile' : url, {

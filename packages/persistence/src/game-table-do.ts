@@ -204,6 +204,13 @@ export class GameTableDurableObject {
       await this.completeFunds()
       await this.changed()
     }
+    // Recover if eviction followed the final action or the last entry hold,
+    // before changed() scheduled the next deal or recorded the result.
+    if ((t.game?.phase === GamePhase.FINISHED && t.game.winners && !t.game.announced) ||
+        (t.tournament?.status === 'registering' && t.players.size === t.config.maxPlayers) ||
+        t.tournament?.status === 'settling' ||
+        (t.tournament?.status === 'cancelled' && !t.tournament.finishedAt))
+      await this.changed()
     // If the process lost a socket without delivering a close event, start
     // grace once. Normal hibernation retains sockets and their attachments.
     const sockets = this.sockets()

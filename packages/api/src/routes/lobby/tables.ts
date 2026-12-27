@@ -85,7 +85,7 @@ export class LobbyTablesRoute {
 
       // Pagination
       const cursor = queryParams.get('cursor') || undefined;
-      const limit = Math.min(parseInt(queryParams.get('limit') || '50'), 100);
+      const limit = Math.min(Number(queryParams.get('limit') || '50'), 100);
 
       logger.info('Fetching lobby tables', { filters, sort, cursor, limit });
 

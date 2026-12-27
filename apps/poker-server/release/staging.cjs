@@ -9,14 +9,14 @@ const agent =
   host.startsWith('https') && process.env.HTTPS_PROXY
     ? new HttpsProxyAgent(process.env.HTTPS_PROXY)
     : undefined;
-async function api(route, token, body, status = 200) {
+async function api(route, token, body, status = 200, method = body ? 'POST' : 'GET') {
   const target = new URL(host + '/api/' + route);
   const res = await new Promise((ok, fail) => {
     const req = require(target.protocol.slice(0, -1)).request(
       target,
       {
-        agent,
-        method: body ? 'POST' : 'GET',
+        agent: agent || false,
+        method,
         headers: {
           ...(token ? { Authorization: 'Bearer ' + token } : {}),
           ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -32,13 +32,14 @@ async function api(route, token, body, status = 200) {
     req.on('error', fail);
     req.end(body ? JSON.stringify(body) : undefined);
   });
+  if (status === 204 && res[0] === status) return;
   let out;
   try {
     out = JSON.parse(res[1]);
   } catch {
     throw Error(route + ' status ' + res[0] + ' non-json ' + res[1].slice(0, 75));
   }
-  if (res[0] !== status || (status === 200 && !out.success))
+  if (res[0] !== status || (status < 300 && !out.success))
     throw Error(route + ' returned ' + res[0] + ' ' + JSON.stringify(out.error)?.slice(0, 155));
   return out.data;
 }
@@ -56,6 +57,105 @@ async function user() {
   assert.equal(me.id, reg.user.id);
   console.log('PASS register, reject bad password, login, refresh, profile');
   return { token, id: me.id, refresh: u.tokens.refreshToken };
+}
+
+async function social(a, b) {
+  const put = (data, status) => api('profiles/me', b.token, data, status, 'PUT');
+  const name = 'Name_' + b.id.slice(0, 8);
+  const search = () => api('profiles?search=' + name.toLowerCase(), a.token);
+  const publicPath = 'profiles/' + b.id;
+  await api('profiles/me', null, null, 401);
+  await api('friends', null, null, 401);
+  await api('friends/requests', null, null, 401);
+  const fresh = await api('profiles/me', b.token);
+  assert.equal(fresh.playerId, b.id);
+  assert.equal(fresh.isPublic, false);
+  await put({ countryCode: 'bad' }, 400);
+  const created = await put({ playerId: a.id, displayName: name, bio: 'hello', countryCode: 'US' });
+  assert.equal(created.playerId, b.id);
+  assert.equal(created.isPublic, false);
+  await api(publicPath, a.token, null, 404);
+  assert.deepEqual(await search(), []);
+  await put({ isPublic: true });
+  const found = (await search())[0];
+  assert.equal(found.playerId, b.id);
+  assert.equal(found.bio, 'hello');
+  assert(!('email' in found) && !('_version' in found));
+  assert.equal((await api(publicPath)).countryCode, 'US');
+  await put({ bio: 'updated' });
+  assert.equal((await api(publicPath)).bio, 'updated');
+  assert.equal((await api('profiles/me', b.token)).displayName, name);
+  console.log('PASS new, private, published, searchable and updated profile, owner isolation');
+
+  const friends = async u => (await api('friends', u.token)).friends;
+  const requests = async u => (await api('friends/requests', u.token)).requests;
+  const send = (u, receiverId, status = 201) => api('friends/request', u.token, { receiverId }, status);
+  const decide = (u, id, action, status) => api('friends/' + id + '/' + action, u.token, {}, status);
+  assert.deepEqual(await friends(a), []);
+  await send(a, a.id, 400);
+  await send(a, crypto.randomUUID(), 404);
+  await api('friends/request', a.token, {}, 400);
+  const first = await send(a, found.playerId);
+  await send(a, b.id, 409);
+  await send(b, a.id, 409);
+  assert.deepEqual(await requests(a), []);
+  const pending = (await requests(b))[0];
+  assert.equal(pending.userId, a.id);
+  assert.equal(pending.friendshipId, first.id);
+  await decide(a, first.id, 'accept', 404);
+  await decide(b, first.id, 'reject');
+  assert.deepEqual(await requests(b), []);
+  const second = await send(a, b.id);
+  assert.notEqual(first.id, second.id);
+  await decide(b, first.id, 'accept', 404);
+  await decide(b, second.id, 'accept');
+  await decide(b, second.id, 'accept', 404);
+  await send(b, a.id, 409);
+  assert.equal((await friends(a))[0].userId, b.id);
+  assert.equal((await friends(b))[0].userId, a.id);
+  assert.deepEqual(await requests(b), []);
+  await api('friends/' + a.id, b.token, null, 200, 'DELETE');
+  assert.deepEqual(await friends(a), []);
+  assert.deepEqual(await friends(b), []);
+  console.log('PASS friend requests, validation, duplicate and crossed requests, reject, retry, accept, remove');
+
+  await put({ isPublic: false });
+  assert.deepEqual(await search(), []);
+  await api(publicPath, null, null, 404);
+  await api('profiles/me', b.token, null, 204, 'DELETE');
+  assert.equal((await api('profiles/me', b.token)).bio, '');
+  assert.equal((await put({ displayName: name })).bio, '');
+  console.log('PASS unpublish, delete and recreate with no old bio');
+}
+
+async function discovery(a, b, table) {
+  const id = table.tableId;
+  const secret = crypto.randomUUID();
+  const hidden = await api('tables', a.token, { ...table.config, isPrivate: true, password: secret });
+  const listings = await api('tables', b.token);
+  const row = listings.find(t => t.id === id);
+  assert.equal(row.playerCount, 0);
+  assert.equal(row.maxPlayers, 2);
+  assert.equal(row.minBuyIn, 20);
+  assert(!listings.some(t => t.id === hidden.tableId));
+  assert.equal((await api('tables?tableId=' + id))[0].id, id);
+  await api('tables/' + crypto.randomUUID(), b.token, null, 404);
+  assert(!JSON.stringify(await api('tables/' + hidden.tableId)).includes(secret));
+  await api('tables/' + hidden.tableId + '/join', b.token, { buyIn: 100 }, 403);
+  await api('tables/' + hidden.tableId + '/join', b.token, { buyIn: 100, password: secret });
+  await api('tables/' + hidden.tableId + '/leave', b.token, {});
+  const lobby = await api('lobby/tables?stakes=low&seats_available=2-2&game_type=texas_holdem');
+  assert(lobby.tables.some(t => t.id === id && t.seats.available === 2));
+  assert(!lobby.tables.some(t => t.id === hidden.tableId));
+  assert(!(await api('lobby/tables?stakes=high')).tables.some(t => t.id === id));
+  await api('lobby/tables?limit=0', b.token, null, 400);
+  await api('tables', a.token, { ...table.config, name: 'Pagination QA' });
+  const page = await api('lobby/tables?limit=1');
+  assert.equal(page.tables.length, 1);
+  assert(page.pagination.hasMore);
+  const next = await api('lobby/tables?limit=1&cursor=' + page.pagination.cursor);
+  assert.notEqual(page.tables[0].id, next.tables[0].id);
+  console.log('PASS cross-player discovery, hidden and password-protected tables, filtering and pagination');
 }
 
 async function wallet(u, tableId) {
@@ -107,6 +207,8 @@ async function play(players, table) {
   const route = 'tables/' + table;
   const state = () => api(route);
   for (const u of players) await api(route + '/join', u.token, { buyIn: 100 });
+  const full = (await api('lobby/tables?seats_available=0-0')).tables.find(t => t.id === table);
+  assert(full.isActive && full.seats.occupied === 2);
   let s = await state();
   assert.equal(s.phase, 'pre_flop');
   assert.equal(s.pot, 3);
@@ -180,6 +282,8 @@ async function main() {
   });
   const id = table.tableId;
   assert.ok(id, 'table created');
+  await discovery(a, b, table);
+  await social(a, b);
   await wallet(a, id);
   await api('wallet/balance', b.token);
   await api('wallet/transfer', a.token, { toPlayerId: b.id, amount: 20 });
@@ -187,9 +291,15 @@ async function main() {
   assert.equal((await api('wallet/balance', a.token)).balance, 9980);
   console.log('PASS chip transfer and both balances');
   await play([a, b], id);
+  const empty = (await api('tables')).find(t => t.id === id);
+  assert.equal(empty.playerCount, 0);
+  assert.equal(empty.isActive, false);
+  console.log('PASS occupancy after joins and departures');
   for (const u of [a, b]) {
     await api('auth/logout', u.token, {});
     await api('players/me', u.token, null, 401);
+    await api('friends', u.token, null, 401);
+    await api('profiles/me', u.token, null, 401);
     await api('auth/refresh', null, { refreshToken: u.refresh }, 401);
   }
   console.log('PASS logout invalidates session and refresh');

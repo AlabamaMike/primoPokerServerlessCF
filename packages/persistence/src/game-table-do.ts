@@ -1,3 +1,4 @@
+import type { TableSummary } from './lobby-directory'
 /**
  * GameTable Durable Object - Server-Authoritative Multiplayer Poker Table
  * 
@@ -71,6 +72,7 @@ export interface GameTableState {
   seatReservations: Map<number, SeatReservation>
   createdAt: number
   lastActivity: number
+  lobbyRevision?: number
   handNumber: number
   buttonPosition: number  // Track button position for proper rotation
   buttonPlayerId: string | null  // Track button by player ID for better rotation handling
@@ -148,10 +150,44 @@ export class GameTableDurableObject {
   /**
    * Save state to storage with proper serialization
    */
+  private lastListing = ''
+  private listedAt = 0
+
+  private async publishListing(): Promise<void> {
+    const directory = this.env.LOBBY_COORDINATOR as DurableObjectNamespace | undefined
+    const { config, tableId, players, createdAt, lastActivity, lobbyRevision } = this.state
+    if (!directory || config.id !== tableId || config.isPrivate || config.password) return
+    const isActive = this.state.game !== null && players.size >= 2
+    const key = players.size + ':' + isActive
+    if (this.lastListing === key && Date.now() - this.listedAt < 60_000) return
+    const { id, name, gameType, smallBlind, bigBlind, minBuyIn, maxBuyIn, maxPlayers } = config
+    const summary: TableSummary = {
+      id, name, gameType, smallBlind, bigBlind, minBuyIn, maxBuyIn, maxPlayers,
+      playerCount: players.size, isActive, createdAt, lastActivity, revision: lobbyRevision ?? 0
+    }
+    try {
+      const lobby = directory.get(directory.idFromName('main-lobby'))
+      const result = await lobby.fetch('http://internal/tables', {
+        method: 'PUT', body: JSON.stringify(summary)
+      })
+      if (!result.ok) throw new Error('Directory unavailable')
+      if (lobbyRevision === this.state.lobbyRevision) {
+        this.lastListing = key
+        this.listedAt = Date.now()
+      }
+    } catch {
+      // Never turn a committed buy-in or hand into an apparent failure. Retry on next activity.
+      this.lastListing = ''
+      console.warn('Could not refresh table listing', tableId)
+    }
+  }
+
   private async saveState(): Promise<void> {
     console.log('💾 saveState() - Starting state serialization...')
     
     try {
+      this.state.lastActivity = Date.now()
+      this.state.lobbyRevision = (this.state.lobbyRevision ?? 0) + 1
       const stateToSave = {
         ...this.state,
         deck: this.deck,
@@ -170,6 +206,7 @@ export class GameTableDurableObject {
       
       console.log('🔐 Calling durableObjectState.storage.put...')
       await this.durableObjectState.storage.put('tableState', stateToSave)
+      await this.publishListing()
       console.log('✅ storage.put completed successfully')
       
     } catch (error: any) {
@@ -202,7 +239,7 @@ export class GameTableDurableObject {
           spectators: new Map(savedState.spectators || []),
           seatReservations: new Map(savedState.seatReservations || [])
         }
-        console.log('Loaded saved table state:', this.state.tableId, 'Config:', this.state.config)
+        console.log('Loaded saved table state:', this.state.tableId)
       }
     } catch (error) {
       console.error('Failed to load saved state:', error)
@@ -223,6 +260,11 @@ export class GameTableDurableObject {
 
     // Debug logging
     console.log('GameTableDO fetch - URL:', request.url, 'Path:', path, 'Method:', request.method)
+
+    // Uncreated objects have placeholder IDs and must never become real tables.
+    if (path !== '/create' && path !== '/health' && this.state.config.id !== this.state.tableId) {
+      return Response.json({ error: 'Table not found' }, { status: 404 })
+    }
 
     // Handle WebSocket upgrade
     if (request.headers.get('Upgrade') === 'websocket') {
@@ -338,7 +380,7 @@ export class GameTableDurableObject {
       const creatorId = request.headers.get('X-Creator-ID')
       const creatorUsername = request.headers.get('X-Creator-Username')
       
-      console.log('✅ Successfully parsed body:', JSON.stringify(body, null, 2))
+
       console.log('👤 Creator ID:', creatorId)
       console.log('👤 Creator Username:', creatorUsername)
       console.log('🔧 Current state before update:', JSON.stringify({
@@ -357,7 +399,7 @@ export class GameTableDurableObject {
       
       console.log('💾 State updated, preparing to save...')
       console.log('🆔 Table ID:', this.state.tableId)
-      console.log('⚙️ Config:', JSON.stringify(this.state.config, null, 2))
+
 
       // Save state using helper method
       console.log('🔐 Calling saveState()...')
@@ -368,7 +410,7 @@ export class GameTableDurableObject {
       const successResponse = {
         success: true,
         tableId: this.state.tableId,
-        config: this.state.config,
+        config: { ...this.state.config, password: undefined },
         createdBy: creatorUsername,
         createdAt: this.state.createdAt
       }
@@ -418,6 +460,9 @@ export class GameTableDurableObject {
       const playerId = request.headers.get('X-Player-ID') || body.playerId
       const username = request.headers.get('X-Username') || `Player_${playerId.substring(0, 8)}`
 
+      if (this.state.config.password && this.state.config.password !== body.password) {
+        return Response.json({ error: 'Invalid table password' }, { status: 403 })
+      }
       // Validate join conditions
       if (this.state.players.size >= this.state.config.maxPlayers) {
         return new Response(JSON.stringify({
@@ -563,9 +608,11 @@ export class GameTableDurableObject {
    * Handle get table state
    */
   private async handleGetTableState(request: Request): Promise<Response> {
+    // Register previously created tables on first read without extending their idle lifetime.
+    await this.publishListing()
     return new Response(JSON.stringify({
       tableId: this.state.tableId,
-      config: this.state.config,
+      config: { ...this.state.config, password: undefined },
       players: this.getPlayersDTO(),
       gameState: this.state.gameState,
       playerCount: this.state.players.size,
@@ -892,7 +939,7 @@ export class GameTableDurableObject {
     if (this.state.players.size >= 2 && !this.state.game) {
       await this.startNewGame()
     }
-
+    await this.saveState()
     await this.broadcastTableState()
   }
 
@@ -1192,6 +1239,7 @@ export class GameTableDurableObject {
       joinedAt: Date.now()
     })
     
+    await this.saveState()
     // Send confirmation with chip count
     this.sendMessage(websocket, this.buildMessage('stand_up_success', {
         chipCount,
@@ -1807,7 +1855,7 @@ export class GameTableDurableObject {
 
     return {
       tableId: this.state.tableId,
-      config: this.state.config,
+      config: { ...this.state.config, password: undefined },
       players: this.getPlayersDTO(),
       spectatorCount: this.state.spectators.size,
       spectators: Array.from(this.state.spectators.values()),

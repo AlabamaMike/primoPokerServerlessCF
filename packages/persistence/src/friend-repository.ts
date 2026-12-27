@@ -24,99 +24,68 @@ export interface IFriendRepository {
 export class FriendRepository implements IFriendRepository {
   constructor(private db: D1Database) {}
 
+  async playerExists(id: string): Promise<boolean> {
+    return !!await this.db.prepare('SELECT 1 FROM players WHERE id = ?').bind(id).first();
+  }
+
   async sendFriendRequest(senderId: string, receiverId: string): Promise<FriendRelationship> {
     // Validate not sending to self
     if (senderId === receiverId) {
       throw new CannotBeFriendsWithSelfError();
     }
 
-    // Check if already friends
-    const existingFriendship = await this.db.prepare(`
-      SELECT * FROM friend_relationships 
-      WHERE ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
-        AND status = 'accepted'
-    `).bind(senderId, receiverId, receiverId, senderId).first();
-
-    if (existingFriendship) {
-      throw new AlreadyFriendsError();
-    }
-
-    // Check if blocked
-    const isBlocked = await this.isBlocked(receiverId, senderId);
-    if (isBlocked) {
-      throw new PlayerBlockedError('Cannot send friend request to this player');
-    }
-
-    // Check for existing pending request
-    const existingRequest = await this.db.prepare(`
-      SELECT * FROM friend_relationships 
-      WHERE sender_id = ? AND receiver_id = ? AND status = 'pending'
-    `).bind(senderId, receiverId).first();
-
-    if (existingRequest) {
-      throw new FriendRequestAlreadyExistsError();
-    }
-
-    // Create new friend request
+    // The pair check and insert must run in one statement, including crossed invitations.
+    // Only a rejected row may be replaced. A fresh ID invalidates any previous invitation.
     const result = await this.db.prepare(`
-      INSERT INTO friend_relationships (sender_id, receiver_id, status)
-      VALUES (?, ?, 'pending')
+      INSERT OR REPLACE INTO friend_relationships (sender_id, receiver_id, status)
+      SELECT ?1, ?2, 'pending'
+      WHERE NOT EXISTS (
+        SELECT 1 FROM friend_relationships
+        WHERE ((sender_id = ?1 AND receiver_id = ?2) OR (sender_id = ?2 AND receiver_id = ?1))
+          AND status IN ('accepted', 'pending')
+      ) AND NOT EXISTS (
+        SELECT 1 FROM block_list
+        WHERE (blocker_id = ?1 AND blocked_id = ?2) OR (blocker_id = ?2 AND blocked_id = ?1)
+      )
       RETURNING *
     `).bind(senderId, receiverId).first<FriendRelationshipRow>();
 
     if (!result) {
-      throw new Error('Failed to create friend request');
+      if (await this.isBlocked(receiverId, senderId) || await this.isBlocked(senderId, receiverId)) {
+        throw new PlayerBlockedError('Cannot send friend request to this player');
+      }
+      if (await this.isFriend(senderId, receiverId)) throw new AlreadyFriendsError();
+      throw new FriendRequestAlreadyExistsError();
     }
 
     return this.mapToFriendRelationship(result);
   }
 
   async acceptFriendRequest(requestId: number, accepterId: string): Promise<void> {
-    // Verify the request exists and is for the accepter
-    const request = await this.db.prepare(`
-      SELECT * FROM friend_relationships 
-      WHERE id = ? AND receiver_id = ? AND status = 'pending'
-    `).bind(requestId, accepterId).first();
-
-    if (!request) {
-      throw new FriendRequestNotFoundError();
-    }
-
-    // Update status to accepted
-    await this.db.prepare(`
-      UPDATE friend_relationships 
-      SET status = 'accepted', updated_at = datetime('now')
-      WHERE id = ?
-    `).bind(requestId).run();
-
-    // Create notification for sender
-    await this.db.prepare(`
-      INSERT INTO notifications (recipient_id, type, sender_id, message)
-      VALUES (?, 'friend_accepted', ?, ?)
-    `).bind(
-      request.sender_id as string,
-      accepterId,
-      'Your friend request has been accepted'
-    ).run();
+    // D1 batches are transactional. Only notify if this batch changed a pending row.
+    const [accepted] = await this.db.batch([
+      this.db.prepare(`
+        UPDATE friend_relationships SET status = 'accepted', updated_at = datetime('now')
+        WHERE id = ? AND receiver_id = ? AND status = 'pending'
+          AND NOT EXISTS (SELECT 1 FROM block_list
+            WHERE (blocker_id = sender_id AND blocked_id = receiver_id)
+               OR (blocker_id = receiver_id AND blocked_id = sender_id))
+      `).bind(requestId, accepterId),
+      this.db.prepare(`
+        INSERT INTO notifications (recipient_id, type, sender_id, message)
+        SELECT sender_id, 'friend_accepted', receiver_id, 'Your friend request has been accepted'
+        FROM friend_relationships WHERE id = ? AND receiver_id = ? AND status = 'accepted' AND changes() = 1
+      `).bind(requestId, accepterId)
+    ]);
+    if (!accepted?.meta.changes) throw new FriendRequestNotFoundError();
   }
 
   async rejectFriendRequest(requestId: number, rejecterId: string): Promise<void> {
-    // Verify the request exists and is for the rejecter
-    const request = await this.db.prepare(`
-      SELECT * FROM friend_relationships 
+    const result = await this.db.prepare(`
+      UPDATE friend_relationships SET status = 'rejected', updated_at = datetime('now')
       WHERE id = ? AND receiver_id = ? AND status = 'pending'
-    `).bind(requestId, rejecterId).first();
-
-    if (!request) {
-      throw new FriendRequestNotFoundError();
-    }
-
-    // Update status to rejected
-    await this.db.prepare(`
-      UPDATE friend_relationships 
-      SET status = 'rejected', updated_at = datetime('now')
-      WHERE id = ?
-    `).bind(requestId).run();
+    `).bind(requestId, rejecterId).run();
+    if (!result.meta.changes) throw new FriendRequestNotFoundError();
   }
 
   async removeFriend(userId: string, friendId: string): Promise<void> {

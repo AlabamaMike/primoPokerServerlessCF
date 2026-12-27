@@ -124,13 +124,10 @@ export class ProfileDurableObject implements DurableObject {
   async deleteProfile(playerId: string): Promise<void> {
     await this.initialize();
     
+    // getProfile hides deleted records. Retain the reference before marking it deleted.
+    const profile = await this.profileManager.getProfile(playerId);
     await this.profileManager.deleteProfile(playerId);
-    
-    // Update persisted profile with deletion timestamp
-    const profile = await this.profileManager.getProfile(playerId).catch(() => null);
-    if (profile) {
-      await this.state.storage.put(`profile:${playerId}`, profile);
-    }
+    await this.state.storage.put(`profile:${playerId}`, profile);
   }
 
   /**

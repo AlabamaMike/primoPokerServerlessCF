@@ -1,0 +1,47 @@
+# Primo Poker frontend integration
+
+[Production health](https://primo-poker-server.alabamamike.workers.dev/api/health) and [staging health](https://primo-poker-server-staging.alabamamike.workers.dev/api/health) report `data.version` = `dada130cae8e`. Check the host the browser calls. The deployed backend includes local changes beyond GitHub main at `831232f`.
+
+Use JSON and read successful responses from `data`. Send `Authorization: Bearer <accessToken>` for authenticated calls. On 401 refresh the token or sign in again. The server also checks whether the session is active. Reload these lists after making changes. Production checks were read-only. The full multiplayer, social and wallet flows used synthetic staging accounts.
+
+## Table discovery
+
+| Request | Client use |
+| --- | --- |
+| `GET /api/tables` | Render the public array. Each entry includes `id`, `name`, `gameType`, `stakes.smallBlind`, `stakes.bigBlind`, `minBuyIn`, `maxBuyIn`, `playerCount`, `maxPlayers`, and `isActive`. |
+| `GET /api/lobby/tables?stakes=low&seats_available=1-9&game_type=texas_holdem&sort=players_desc&limit=25` | Read `data.tables` with `seats.total`, `occupied`, and `available`. Pass `data.pagination.cursor` on the next request while `hasMore` is true. Reset pagination when filters change. |
+| `GET /api/tables/<id>` | Resync a known table. An unknown ID returns 404. The older `GET /api/tables?tableId=<id>` lookup still works. |
+| `POST /api/tables/<id>/join` | Authenticate and supply `{"buyIn":100}`. Include `password` for password-protected tables. A missing or incorrect password returns 403. |
+
+Use `low` for big blinds up to 2, `medium` up to 10, and `high` above 10. Exact stakes such as `1/2` also work. Sort by `players` or `stakes` with `_asc` or `_desc`. The default order is recent activity. Limits default to 50 and cap at 100. Listings can move between pages as games change. Deduplicate by ID. Stakes are play chips. Hide the statistics and waitlist fields, which currently contain placeholders.
+
+Empty public tables remain discoverable for 24 hours after the last activity. Older tables can appear after a state read if recently active, or when players resume play. The directory does not scan existing table storage. Private tables require the ID to find them. Set a password as well to restrict joining. Keep join-by-ID available. Keep the last good list during network errors.
+
+## Profiles
+
+- `GET /api/players/me` provides the account identity. Use authenticated `GET /api/profiles/me` for the editable profile. Before setup, the profile uses the username, an empty bio and `isPublic: false`.
+- `PUT /api/profiles/me` creates or updates the signed-in player's profile. Omitted fields retain their values. For example, send `{"displayName":"RiverAce","bio":"Heads-up player","countryCode":"US","isPublic":true}`. Display names accept 3–20 letters, digits, underscores or hyphens. Bios accept up to 500 characters. Country codes use two uppercase letters. Use an HTTP or HTTPS URL for `avatarUrl`. File upload is unavailable.
+- `GET /api/profiles?search=river&limit=20&offset=0` returns public profiles as an array. Search matches display names without regard to case. Use `playerId` for invitations. Names need not be unique.
+- `GET /api/profiles/<playerId>` returns 404 for private, deleted or missing profiles. Both single-profile GETs retain legacy top-level fields. Use `data` for new clients.
+- Authenticated `DELETE /api/profiles/me` returns 204 without a response body and removes the profile from discovery. The player account and wallet remain.
+
+## Friends
+
+All friend routes require an access token. Refresh both lists after a change.
+
+| Action | Request | Result |
+| --- | --- | --- |
+| Send | `POST /api/friends/request` with `{"receiverId":"<playerId>"}` | 201 with `data.id` for the pending request |
+| Incoming | `GET /api/friends/requests` | `data.requests[]` with `friendshipId` and sender `userId` |
+| Respond | `POST /api/friends/<friendshipId>/accept` or `/reject` with `{}` | Only the recipient can respond. A rejected invitation can be sent again with a new ID. |
+| List | `GET /api/friends` | `data.friends[]` includes `userId`, `username` and `friendshipId`. The display name here uses the account username. |
+| Remove | `DELETE /api/friends/<userId>` | Removes the friendship for both players |
+
+Self-invites and malformed requests return 400. Blocked invitations return 403. Unknown players, stale invitations and invitations belonging to another recipient return 404. A pending invitation in either direction or an existing friendship returns 409. Check incoming requests before inviting again.
+
+## Two-player flow
+
+1. Each user signs in and calls `POST /api/tables/<id>/join` with a valid buy-in. In the staging test each player joined with 100 chips at 1/2 blinds.
+2. Open each player's authenticated WebSocket after that player's join. Player one was already connected when player two joined. The second join started the hand automatically. Both players received private cards. Skip the stand-up and re-seat workaround for this flow.
+3. Read the pot from `table_state_update.payload.gameState.pot`. A player's `currentBet` resets on each street. Summing current bets loses earlier contributions.
+4. Show results from `hand_complete.payload.winners`, an array of `{playerId, amount}`. Use the next authoritative stack values. Adding the award again in the client would double-count it.

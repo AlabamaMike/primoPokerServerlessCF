@@ -6,6 +6,7 @@ import {
   SecureRNGDurableObject,
   RateLimitDurableObject,
   CacheDO,
+  LobbyDirectory,
   WalletManagerDurableObject
 } from '@primo-poker/persistence';
 import { ProfileDurableObject, StatisticsAggregator } from '@primo-poker/profiles';
@@ -20,6 +21,7 @@ export {
   RateLimitDurableObject,
   ProfileDurableObject,
   CacheDO,
+  LobbyDirectory,
   WalletManagerDurableObject
 };
 
@@ -32,6 +34,7 @@ interface Env {
   AUDIT_BUCKET: R2Bucket; // For RNG audit logs
   AVATAR_BUCKET: R2Bucket; // For player avatars
   TABLE_OBJECTS: DurableObjectNamespace;
+  LOBBY_COORDINATOR: DurableObjectNamespace;
   GAME_TABLES: DurableObjectNamespace; // Our new GameTable Durable Objects
   SECURE_RNG_DO: DurableObjectNamespace; // SecureRNG Durable Objects
   RATE_LIMIT_DO: DurableObjectNamespace; // Rate Limiting Durable Objects
@@ -148,6 +151,14 @@ export default {
         // Get response from API routes
         const response = await apiRoutes.getRouter().handle(extendedRequest, env, ctx);
         
+        // Keep live occupancy, friendships and changes to profile visibility out of caches.
+        if (/^\/api\/(tables|lobby|profiles|friends)(\/|$)/.test(url.pathname)) {
+          const live = new Response(response.body, response);
+          live.headers.set('Cache-Control', 'private, no-store');
+          live.headers.set('Access-Control-Allow-Origin', '*');
+          return live;
+        }
+
         // Apply cache headers based on route and authentication
         const cachedResponse = await CacheHeadersMiddleware.middleware()(extendedRequest as CacheableRequest, response);
         

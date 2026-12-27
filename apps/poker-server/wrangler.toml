@@ -96,6 +96,10 @@ script_name = "primo-poker-server"
 name = "WALLET_DO"
 class_name = "WalletManagerDurableObject"
 script_name = "primo-poker-server"
+[[durable_objects.bindings]]
+name = "LOBBY_COORDINATOR"
+class_name = "LobbyDirectory"
+
 [[migrations]]
 tag = "v1"
 new_classes = ["TableDurableObject"]
@@ -119,6 +123,10 @@ new_sqlite_classes = ["CacheDO"]
 [[migrations]]
 tag = "v6"
 new_sqlite_classes = ["WalletManagerDurableObject"]
+
+[[migrations]]
+tag = "v7"
+new_sqlite_classes = ["LobbyDirectory"]
 # Build configuration ensures dist/index.js is created
 
 # Queue for tournament processing

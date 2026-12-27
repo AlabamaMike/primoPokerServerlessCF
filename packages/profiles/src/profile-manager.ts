@@ -54,7 +54,7 @@ export const CreateProfileDataSchema = z.object({
     message: 'Display name can only contain letters, numbers, underscores, and hyphens'
   }),
   bio: z.string().max(500).optional(),
-  avatarUrl: z.string().url().optional(),
+  avatarUrl: z.string().url().regex(/^https?:\/\//i).optional(),
   countryCode: z.string().length(2).regex(/^[A-Z]{2}$/, {
     message: 'Country code must be a valid ISO 3166-1 alpha-2 code'
   }).optional(),
@@ -66,7 +66,7 @@ export const UpdateProfileDataSchema = z.object({
     message: 'Display name can only contain letters, numbers, underscores, and hyphens'
   }).optional(),
   bio: z.string().max(500).optional(),
-  avatarUrl: z.string().url().optional(),
+  avatarUrl: z.string().url().regex(/^https?:\/\//i).optional(),
   countryCode: z.string().length(2).regex(/^[A-Z]{2}$/, {
     message: 'Country code must be a valid ISO 3166-1 alpha-2 code'
   }).optional(),
@@ -119,7 +119,7 @@ export class ProfileManager {
   async createProfile(data: CreateProfileData): Promise<PlayerProfile> {
     // Validate input data
     const validatedData = CreateProfileDataSchema.parse(data);
-    if (this.profiles.has(validatedData.playerId)) {
+    if (this.profiles.has(validatedData.playerId) && !this.profiles.get(validatedData.playerId)?.deletedAt) {
       throw new ProfileAlreadyExistsError(`Profile already exists for player ${validatedData.playerId}`);
     }
 

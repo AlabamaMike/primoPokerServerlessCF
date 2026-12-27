@@ -131,6 +131,8 @@ List public events with `GET /api/tournaments?status=registering&limit=20&offset
 
 Use the same `tableId` for the entire tournament. Resolve a player's current `tableNumber` from `tables[].playerIds`, then read `GET /api/tables/{id}?table=2` for the second table. Numbers start at one. The default view and spectator socket follow table one. Each player's existing socket follows their assignment, including moves to the final table. Request a state sync on reconnect. The action endpoint chooses the player's table from their authenticated identity. A disconnected player continues posting blinds. The clock checks when free and folds when facing a bet.
 
+Eliminations appear before the next deal. During the delay between rounds the old table numbers may still be visible. Refresh assignments after each round and on a table 404. A retired table number returns 404 after consolidation.
+
 Each table deals independently. All tables finish the round before balancing, consolidation and the next deal. The live `handNumber` counts rounds. Multi-table history identifies each hand by `gameId`, `round` and `tableNumber` with a tournament-wide completion sequence in `handNumber`. History retains up to 40 actions per multi-table hand and reports any truncation.
 
 Track `status`, `entrants`, `eliminated`, `level`, `prizePool` and `winnerId` on the tournament or in the table state's `tournament` field. Status moves from `registering` to `running`, then `settling` and `completed`. A cancelled event reports `cancelled`. Refresh the wallet after `tournament_complete`. A temporary wallet error can delay settlement. Read the tournament and wallet again before retrying a request.

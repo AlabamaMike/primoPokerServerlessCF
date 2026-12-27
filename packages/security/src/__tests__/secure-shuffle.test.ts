@@ -156,7 +156,9 @@ describe('SecureShuffle', () => {
     it('should demonstrate uniform distribution over many shuffles', async () => {
       const arraySize = 5;
       const array = createTestArray(arraySize);
-      const iterations = 1000;
+      // Each of the 25 counts has mean n/5 and standard deviation sqrt(0.16 * n).
+      // At 5,000 trials the same 20% limit is over 7 standard deviations away.
+      const iterations = 5000;
       const positionCounts: Map<number, Map<number, number>> = new Map();
 
       // Initialize position tracking

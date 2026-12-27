@@ -264,7 +264,7 @@ export function foldOnExit(t: Table, p: Seat) {
 
 function recordAction(t: Table, playerId: string, action: string, chips: number, automatic: boolean, raised = false) {
   const actions = t.actions ??= []
-  if (actions.length < 128) actions.push({ playerId, action, chips, raised, phase: t.game!.phase, automatic })
+  if (actions.length < (t.tournament?.boards ? 40 : 128)) actions.push({ playerId, action, chips, raised, phase: t.game!.phase, automatic })
   else t.actionsTruncated = true
 }
 

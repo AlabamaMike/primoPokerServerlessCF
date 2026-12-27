@@ -90,11 +90,13 @@ export class PokerAPIRoutes {
     this.router.get('/api/players/me/hands', this.authenticateRequest.bind(this), this.handleGetGameHistory.bind(this));
     this.router.get('/api/monitoring/summary', (req: AuthenticatedRequest) => this.readActivity(req, 'monitor'));
 
-    // Single-table sit-and-go tournaments. Only trusted identity headers reach the table.
+    // Scheduled and on-demand events. Only trusted identity headers reach the table.
     this.router.get('/api/tournaments', (req: AuthenticatedRequest) => this.readActivity(req, 'events'));
     this.router.get('/api/tournaments/:tournamentId', (req: AuthenticatedRequest) => this.tournament(req));
     this.router.post('/api/tournaments', this.authenticateRequest.bind(this), (req: AuthenticatedRequest) => this.tournament(req));
-    for (const operation of ['register','unregister','cancel']) {
+    this.router.get('/api/tournaments/:tournamentId/registrations', this.authenticateRequest.bind(this),
+      (req: AuthenticatedRequest) => this.tournament(req, 'registrations'));
+    for (const operation of ['register','unregister','cancel','waitlist','pause','resume','remove','start']) {
       this.router.post('/api/tournaments/:tournamentId/' + operation, this.authenticateRequest.bind(this),
         (req: AuthenticatedRequest) => this.tournament(req, operation));
     }
@@ -562,7 +564,8 @@ export class PokerAPIRoutes {
       const durableObjectId = request.env.GAME_TABLES.idFromName(tableId);
       const gameTable = request.env.GAME_TABLES.get(durableObjectId);
       
-      const stateResponse = await gameTable.fetch(`http://internal/state`, {
+      const board = new URL(request.url).searchParams.get('table');
+      const stateResponse = await gameTable.fetch('http://internal/state' + (board === null ? '' : '?table=' + encodeURIComponent(board)), {
         method: 'GET',
       });
       
@@ -779,20 +782,31 @@ export class PokerAPIRoutes {
         gameType: z.enum(['texas_holdem','omaha']).default('texas_holdem'),
         bettingStructure: z.enum(['no_limit','pot_limit']).default('no_limit'),
         buyIn: z.number().int().min(10).max(50000),
-        maxPlayers: z.number().int().min(2).max(9).default(6),
+        maxPlayers: z.number().int().min(2).max(36).default(6),
+        seatsPerTable: z.number().int().min(3).max(9).default(9),
+        minPlayers: z.number().int().min(2).max(36).default(2),
+        startsAt: z.string().datetime({offset:true}).optional(),
+        prizePercentages: z.array(z.number().int().min(1).max(100)).min(1).max(36).default([100]),
         bigBlind: z.number().int().min(2).default(2),
         handsPerLevel: z.number().int().min(1).max(100).default(5),
         timeBank: z.number().int().min(5).max(120).default(30)
       }).strict().safeParse(await req.json().catch(() => null));
       if (!result.success || result.data.bigBlind > result.data.buyIn)
-        return this.errorResponse('Invalid sit-and-go settings', 400);
-      const { buyIn, handsPerLevel, ...settings } = result.data;
+        return this.errorResponse('Invalid tournament settings', 400);
+      const { buyIn, handsPerLevel, maxPlayers, seatsPerTable, minPlayers, startsAt, prizePercentages, ...settings } = result.data;
       id = crypto.randomUUID();
       const config = TableConfigSchema.parse({
-        ...settings, id, gameFormat: 'tournament', minBuyIn: buyIn, maxBuyIn: buyIn,
+        ...settings, maxPlayers: Math.min(maxPlayers, seatsPerTable), id, gameFormat: 'tournament', minBuyIn: buyIn, maxBuyIn: buyIn,
         smallBlind: Math.floor(settings.bigBlind / 2)
       });
-      body = JSON.stringify({ config, handsPerLevel });
+      body = JSON.stringify({
+        config: { ...config, maxPlayers }, handsPerLevel,
+        settings: { seatsPerTable, minPlayers, prizePercentages, startsAt: startsAt && Date.parse(startsAt) }
+      });
+    } else if (operation === 'remove') {
+      const target = z.object({playerId:z.string().uuid()}).strict().safeParse(await req.json().catch(() => null));
+      if (!target.success) return this.errorResponse('Invalid registration', 400);
+      body = JSON.stringify(target.data);
     }
     if (!id || !z.string().uuid().safeParse(id).success) return this.errorResponse('Invalid tournament ID', 400);
     const path = creating ? 'create-tournament' : operation ? 'tournament/' + operation : 'tournament';

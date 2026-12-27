@@ -187,7 +187,9 @@ describe('PokerGame', () => {
       for (let i = 0; i < players.length; i++) {
         const gameState = game.getGameState();
         if (gameState.activePlayerId) {
-          await game.processBet(gameState.activePlayerId, gameState.currentBet);
+          const paid=gameState.activePlayerId===gameState.smallBlindId ? tableConfig.smallBlind :
+            gameState.activePlayerId===gameState.bigBlindId ? tableConfig.bigBlind : 0;
+          expect((await game.processBet(gameState.activePlayerId, gameState.currentBet-paid)).success).toBe(true);
         }
       }
       
@@ -208,15 +210,13 @@ describe('PokerGame', () => {
       // Set up game to reach showdown
       await game.dealCards();
       
-      // This test would require reaching showdown phase
-      // and having the evaluateShowdown method work properly
-      const gameState = game.getGameState();
-      
-      if (gameState.phase === GamePhase.SHOWDOWN) {
-        const result = await game.evaluateShowdown();
-        expect(result.winners).toBeDefined();
-        expect(result.winners.length).toBeGreaterThan(0);
+      for(let i=0;i<players.length*4;i++){
+        const {activePlayerId:id,currentBet,smallBlindId,bigBlindId}=game.getGameState();
+        const paid=id===smallBlindId ? tableConfig.smallBlind : id===bigBlindId ? tableConfig.bigBlind : 0;
+        expect((await game.processBet(id!,Math.max(0,currentBet-paid))).success).toBe(true);
       }
+      const result=await game.evaluateShowdown();
+      expect(result.winners.reduce((sum,w)=>sum+w.winAmount,0)).toBe(players.length*tableConfig.bigBlind);
     });
   });
 

@@ -150,7 +150,7 @@ export class EnhancedGameTableDurableObject {
     this.errorRecovery.configureRetryPolicy('broadcast', {
       maxAttempts: 3,
       backoffStrategy: 'exponential',
-      initialDelay: 50,
+      initialDelay: 100,
       maxDelay: 1000,
       jitter: false,
     })

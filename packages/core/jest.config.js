@@ -3,8 +3,9 @@ module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
   testTimeout: 20000,
-  roots: ['<rootDir>/src'],
+  roots: ['<rootDir>/src', '<rootDir>/../../tests/unit'],
   testMatch: [
+    '**/__tests__/**/*.test.js',
     '**/__tests__/**/*.test.ts',
     '**/?(*.)+(spec|test).ts'
   ],

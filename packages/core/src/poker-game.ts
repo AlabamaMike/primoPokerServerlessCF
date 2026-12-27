@@ -3,18 +3,15 @@ import {
   Player,
   GameState,
   GamePhase,
-  PlayerAction,
   PlayerStatus,
   BetResult,
   ShowdownResult,
   TableConfig,
   GameType,
-  Rank,
   CardUtils,
   RandomUtils,
   PokerMath,
   GameRuleError,
-  InvalidActionError,
   InsufficientFundsError,
   assertNever,
 } from '@primo-poker/shared';
@@ -28,46 +25,45 @@ export interface IPokerGame {
 }
 
 export class PokerGame implements IPokerGame {
-  private gameState: GameState;
-  private players: Map<string, Player> = new Map();
+  protected gameState: GameState;
+  protected players = new Map<string, Player>();
   private deck: Card[] = [];
-  private playerHands: Map<string, Card[]> = new Map();
-  private currentBets: Map<string, number> = new Map();
+  protected playerHands = new Map<string, Card[]>();
+  protected currentBets = new Map<string, number>();
+  private contributions = new Map<string, number>();
+  private acted = new Set<string>();
 
   constructor(
-    private tableConfig: TableConfig,
-    initialPlayers: Player[]
+    protected tableConfig: TableConfig,
+    initialPlayers: Player[],
+    dealerIndex?: number
   ) {
-    this.gameState = this.initializeGameState(initialPlayers);
-    initialPlayers.forEach(player => {
+    if (initialPlayers.length < 2) throw new GameRuleError('At least two players required');
+    const button =
+      dealerIndex ?? crypto.getRandomValues(new Uint32Array(1))[0]! % initialPlayers.length;
+    if (!Number.isInteger(button) || button < 0 || button >= initialPlayers.length)
+      throw new GameRuleError('Invalid dealer position');
+    const { smallBlind, bigBlind } = PokerMath.calculateBlindPositions(
+      initialPlayers.length,
+      button
+    );
+    for (const player of initialPlayers) {
       this.players.set(player.id, player);
       this.currentBets.set(player.id, 0);
-    });
-  }
-
-  private initializeGameState(players: Player[]): GameState {
-    // Use crypto.getRandomValues for dealer selection
-    const randomBytes = crypto.getRandomValues(new Uint32Array(1));
-    const dealerIndex = (randomBytes[0] ?? 0) % players.length;
-    const dealer = players[dealerIndex];
-    
-    const blindPositions = this.calculateBlindPositions(players, dealerIndex);
-    const smallBlindPlayer = players[blindPositions.smallBlind];
-    const bigBlindPlayer = players[blindPositions.bigBlind];
-
-    return {
-      tableId: this.tableConfig.id,
+    }
+    this.gameState = {
+      tableId: tableConfig.id,
       gameId: RandomUtils.generateUUID(),
       phase: GamePhase.WAITING,
       pot: 0,
       sidePots: [],
       communityCards: [],
-      currentBet: this.tableConfig.bigBlind,
-      minRaise: this.tableConfig.bigBlind,
-      activePlayerId: this.getNextActivePlayer(bigBlindPlayer?.id || ''),
-      dealerId: dealer!.id,
-      smallBlindId: smallBlindPlayer!.id,
-      bigBlindId: bigBlindPlayer!.id,
+      currentBet: tableConfig.bigBlind,
+      minRaise: tableConfig.bigBlind,
+      activePlayerId: this.getNextActivePlayer(initialPlayers[bigBlind]!.id),
+      dealerId: initialPlayers[button]!.id,
+      smallBlindId: initialPlayers[smallBlind]!.id,
+      bigBlindId: initialPlayers[bigBlind]!.id,
       handNumber: 1,
       timestamp: new Date(),
     };
@@ -80,7 +76,7 @@ export class PokerGame implements IPokerGame {
 
     // Create and shuffle deck
     this.deck = this.shuffleDeck(CardUtils.createDeck());
-    
+
     // Deal hole cards based on game type
     const cardsPerPlayer = this.getCardsPerPlayer();
     for (const [playerId] of this.players) {
@@ -95,8 +91,6 @@ export class PokerGame implements IPokerGame {
 
     // Post blinds
     await this.postBlinds();
-    
-    this.gameState.phase = GamePhase.PRE_FLOP;
     this.gameState.timestamp = new Date();
   }
 
@@ -110,16 +104,27 @@ export class PokerGame implements IPokerGame {
       return { success: false, error: 'Not your turn' };
     }
 
+    if (!Number.isSafeInteger(amount) || amount < 0 || this.gameState.phase === GamePhase.WAITING)
+      return { success: false, error: 'Invalid bet' };
     try {
-      const action = this.determineAction(amount, playerId);
-      const result = await this.executeAction(playerId, action, amount);
-      
-      if (result.success) {
-        this.advanceToNextPlayer();
-        await this.checkPhaseCompletion();
+      const paid = this.currentBets.get(playerId) ?? 0;
+      const owed = this.gameState.currentBet - paid;
+      if (amount > player.chipCount) throw new InsufficientFundsError(amount, player.chipCount);
+      if (amount === 0 && owed > 0) {
+        player.status = PlayerStatus.SITTING_OUT;
+      } else {
+        const raise = amount - owed;
+        if (raise !== 0 && raise < this.gameState.minRaise && amount !== player.chipCount)
+          throw new GameRuleError('Raise amount too small');
+        if (raise > 0) {
+          this.gameState.minRaise = Math.max(raise, this.gameState.minRaise);
+          this.gameState.currentBet = paid + amount;
+        }
+        this.commit(player, amount);
       }
-
-      return result;
+      this.acted.add(playerId);
+      await this.advance(playerId);
+      return { success: true, newGameState: this.getGameState(), playerChips: player.chipCount };
     } catch (error) {
       return {
         success: false,
@@ -148,7 +153,7 @@ export class PokerGame implements IPokerGame {
       const holeCards = this.playerHands.get(player.id) || [];
       const allCards = [...holeCards, ...this.gameState.communityCards];
       const evaluation = Hand.evaluate(allCards);
-      
+
       handEvaluations.push({
         playerId: player.id,
         evaluation,
@@ -157,9 +162,7 @@ export class PokerGame implements IPokerGame {
     }
 
     // Sort by hand strength (best first)
-    handEvaluations.sort((a, b) => 
-      Hand.compareHands(a.evaluation, b.evaluation)
-    );
+    handEvaluations.sort((a, b) => Hand.compareHands(a.evaluation, b.evaluation));
 
     // Determine winners and distribute pot
     const winners = this.determineWinners(handEvaluations);
@@ -176,14 +179,14 @@ export class PokerGame implements IPokerGame {
   }
 
   getGameState(): GameState {
-    return { ...this.gameState };
+    return structuredClone(this.gameState);
   }
 
   private shuffleDeck(deck: Card[]): Card[] {
     return RandomUtils.shuffleArray(deck);
   }
 
-  private getCardsPerPlayer(): number {
+  protected getCardsPerPlayer(): number {
     switch (this.tableConfig.gameType) {
       case GameType.TEXAS_HOLDEM:
         return 2;
@@ -200,175 +203,79 @@ export class PokerGame implements IPokerGame {
     }
   }
 
-  private calculateBlindPositions(players: Player[], dealerIndex: number): {
-    smallBlind: number;
-    bigBlind: number;
-  } {
-    return PokerMath.calculateBlindPositions(players.length, dealerIndex);
+  private commit(player: Player, amount: number) {
+    player.chipCount -= amount;
+    this.currentBets.set(player.id, (this.currentBets.get(player.id) ?? 0) + amount);
+    this.contributions.set(player.id, (this.contributions.get(player.id) ?? 0) + amount);
+    this.gameState.pot += amount;
   }
 
-  private async postBlinds(): Promise<void> {
-    const smallBlindPlayer = this.players.get(this.gameState.smallBlindId);
-    const bigBlindPlayer = this.players.get(this.gameState.bigBlindId);
+  protected async postBlinds(): Promise<void> {
+    const sb = this.players.get(this.gameState.smallBlindId)!;
+    const bb = this.players.get(this.gameState.bigBlindId)!;
+    this.commit(sb, Math.min(this.tableConfig.smallBlind, sb.chipCount));
+    this.commit(bb, Math.min(this.tableConfig.bigBlind, bb.chipCount));
+    this.gameState.phase = GamePhase.PRE_FLOP;
+    await this.advance(bb.id);
+  }
 
-    if (!smallBlindPlayer || !bigBlindPlayer) {
-      throw new GameRuleError('Blind players not found');
+  private getNextActivePlayer(after: string): string | undefined {
+    const seats = [...this.players.keys()];
+    const start = seats.indexOf(after);
+    for (let i = 1; i <= seats.length; i++) {
+      const id = seats[(start + i) % seats.length]!;
+      const player = this.players.get(id)!;
+      if (
+        player.status === PlayerStatus.ACTIVE &&
+        player.chipCount > 0 &&
+        (!this.acted.has(id) || this.currentBets.get(id)! < this.gameState.currentBet)
+      )
+        return id;
     }
+    return undefined;
+  }
 
-    // Post small blind
-    const smallBlindAmount = Math.min(
-      this.tableConfig.smallBlind,
-      smallBlindPlayer.chipCount
+  private pots() {
+    // Only an all-in caps eligibility. Folded contributions still fund the pot.
+    const entries = [...this.contributions];
+    const caps = new Set(
+      entries.filter(([id]) => this.players.get(id)!.chipCount === 0).map(([, n]) => n)
     );
-    smallBlindPlayer.chipCount -= smallBlindAmount;
-    this.currentBets.set(smallBlindPlayer.id, smallBlindAmount);
-    this.gameState.pot += smallBlindAmount;
-
-    // Post big blind
-    const bigBlindAmount = Math.min(
-      this.tableConfig.bigBlind,
-      bigBlindPlayer.chipCount
-    );
-    bigBlindPlayer.chipCount -= bigBlindAmount;
-    this.currentBets.set(bigBlindPlayer.id, bigBlindAmount);
-    this.gameState.pot += bigBlindAmount;
-
-    this.gameState.currentBet = bigBlindAmount;
+    caps.add(Math.max(...this.contributions.values()));
+    let previous = 0;
+    return [...caps]
+      .sort((a, b) => a - b)
+      .map(cap => {
+        const amount = entries.reduce(
+          (sum, [, n]) => sum + Math.max(0, Math.min(cap, n) - previous),
+          0
+        );
+        previous = cap;
+        return { amount, eligible: entries.filter(([, n]) => n >= cap).map(([id]) => id) };
+      });
   }
 
-  private determineAction(amount: number, playerId: string): PlayerAction {
-    const currentBet = this.currentBets.get(playerId) || 0;
-    const callAmount = this.gameState.currentBet - currentBet;
-
-    if (amount === 0) {
-      return callAmount === 0 ? PlayerAction.CHECK : PlayerAction.FOLD;
-    }
-
-    if (amount === callAmount) {
-      return PlayerAction.CALL;
-    }
-
-    if (amount > callAmount) {
-      return currentBet === 0 ? PlayerAction.BET : PlayerAction.RAISE;
-    }
-
-    return PlayerAction.FOLD;
-  }
-
-  private async executeAction(
-    playerId: string,
-    action: PlayerAction,
-    amount: number
-  ): Promise<BetResult> {
-    const player = this.players.get(playerId);
-    if (!player) {
-      throw new Error('Player not found');
-    }
-
-    switch (action) {
-      case PlayerAction.FOLD:
-        player.status = PlayerStatus.SITTING_OUT;
-        break;
-
-      case PlayerAction.CHECK:
-        if (this.gameState.currentBet > (this.currentBets.get(playerId) || 0)) {
-          throw new InvalidActionError('Cannot check when there is a bet', this.gameState.phase);
-        }
-        break;
-
-      case PlayerAction.CALL:
-        const callAmount = this.gameState.currentBet - (this.currentBets.get(playerId) || 0);
-        if (player.chipCount < callAmount) {
-          throw new InsufficientFundsError(callAmount, player.chipCount);
-        }
-        player.chipCount -= callAmount;
-        this.currentBets.set(playerId, this.gameState.currentBet);
-        this.gameState.pot += callAmount;
-        break;
-
-      case PlayerAction.BET:
-      case PlayerAction.RAISE:
-        if (player.chipCount < amount) {
-          throw new InsufficientFundsError(amount, player.chipCount);
-        }
-        
-        const newBet = (this.currentBets.get(playerId) || 0) + amount;
-        if (newBet < this.gameState.currentBet + this.gameState.minRaise) {
-          throw new GameRuleError('Raise amount too small');
-        }
-
-        player.chipCount -= amount;
-        this.currentBets.set(playerId, newBet);
-        this.gameState.pot += amount;
-        this.gameState.currentBet = newBet;
-        this.gameState.minRaise = amount;
-        break;
-
-      case PlayerAction.ALL_IN:
-        const allInAmount = player.chipCount;
-        player.chipCount = 0;
-        this.currentBets.set(playerId, (this.currentBets.get(playerId) || 0) + allInAmount);
-        this.gameState.pot += allInAmount;
-        break;
-        
-      default:
-        // TypeScript will error if any PlayerAction is not handled above
-        assertNever(action);
-    }
-
-    return {
-      success: true,
-      newGameState: this.getGameState(),
-      playerChips: player.chipCount,
-    };
-  }
-
-  private advanceToNextPlayer(): void {
-    const activePlayers = Array.from(this.players.values()).filter(
-      player => player.status === PlayerStatus.ACTIVE
-    );
-
-    if (activePlayers.length <= 1) {
+  private async advance(after: string): Promise<void> {
+    const live = [...this.players.values()].filter(p => p.status === PlayerStatus.ACTIVE);
+    if (live.length === 1) {
+      live[0]!.chipCount += this.gameState.pot;
+      this.gameState.pot = 0;
+      this.gameState.sidePots = [];
+      this.gameState.phase = GamePhase.FINISHED;
+      this.gameState.activePlayerId = undefined;
       return;
     }
-
-    const currentIndex = activePlayers.findIndex(
-      player => player.id === this.gameState.activePlayerId
-    );
-    
-    const nextIndex = (currentIndex + 1) % activePlayers.length;
-    this.gameState.activePlayerId = activePlayers[nextIndex]?.id;
-  }
-
-  private getNextActivePlayer(currentPlayerId: string): string | undefined {
-    const activePlayers = Array.from(this.players.values()).filter(
-      player => player.status === PlayerStatus.ACTIVE
-    );
-
-    const currentIndex = activePlayers.findIndex(
-      player => player.id === currentPlayerId
-    );
-    
-    const nextIndex = (currentIndex + 1) % activePlayers.length;
-    return activePlayers[nextIndex]?.id;
-  }
-
-  private async checkPhaseCompletion(): Promise<void> {
-    const activePlayers = Array.from(this.players.values()).filter(
-      player => player.status === PlayerStatus.ACTIVE
-    );
-
-    // Check if betting round is complete
-    const allPlayersActed = activePlayers.every(player => {
-      const playerBet = this.currentBets.get(player.id) || 0;
-      return playerBet === this.gameState.currentBet || player.chipCount === 0;
-    });
-
-    if (!allPlayersActed) {
+    const next = this.getNextActivePlayer(after);
+    const canBet = live.filter(p => p.chipCount > 0).length > 1;
+    this.gameState.sidePots = this.pots()
+      .slice(1)
+      .filter(p => p.eligible.length > 1)
+      .map(p => p.amount);
+    if (next && (canBet || this.currentBets.get(next)! < this.gameState.currentBet)) {
+      this.gameState.activePlayerId = next;
       return;
     }
-
-    // Advance to next phase
+    this.gameState.activePlayerId = undefined;
     switch (this.gameState.phase) {
       case GamePhase.PRE_FLOP:
         await this.dealFlop();
@@ -395,49 +302,47 @@ export class PokerGame implements IPokerGame {
     if (this.gameState.phase !== GamePhase.SHOWDOWN) {
       this.gameState.currentBet = 0;
       this.gameState.minRaise = this.tableConfig.bigBlind;
-      this.currentBets.clear();
-      activePlayers.forEach(player => this.currentBets.set(player.id, 0));
-      
-      // Set first active player after dealer
-      this.gameState.activePlayerId = this.getNextActivePlayer(this.gameState.dealerId);
+      this.acted.clear();
+      this.players.forEach(p => this.currentBets.set(p.id, 0));
+      await this.advance(this.gameState.dealerId);
     }
   }
 
-  private async dealFlop(): Promise<void> {
+  protected async dealFlop(): Promise<void> {
     // Burn one card
     this.deck.pop();
-    
+
     // Deal three community cards
     for (let i = 0; i < 3; i++) {
       const card = this.deck.pop();
       if (!card) throw new GameRuleError('Insufficient cards for flop');
       this.gameState.communityCards.push(card);
     }
-    
+
     this.gameState.phase = GamePhase.FLOP;
   }
 
-  private async dealTurn(): Promise<void> {
+  protected async dealTurn(): Promise<void> {
     // Burn one card
     this.deck.pop();
-    
+
     // Deal one community card
     const card = this.deck.pop();
     if (!card) throw new GameRuleError('Insufficient cards for turn');
     this.gameState.communityCards.push(card);
-    
+
     this.gameState.phase = GamePhase.TURN;
   }
 
-  private async dealRiver(): Promise<void> {
+  protected async dealRiver(): Promise<void> {
     // Burn one card
     this.deck.pop();
-    
+
     // Deal one community card
     const card = this.deck.pop();
     if (!card) throw new GameRuleError('Insufficient cards for river');
     this.gameState.communityCards.push(card);
-    
+
     this.gameState.phase = GamePhase.RIVER;
   }
 
@@ -460,26 +365,26 @@ export class PokerGame implements IPokerGame {
       winAmount: number;
     }> = [];
 
-    if (handEvaluations.length === 0) {
-      return winners;
-    }
-
-    // Find all hands that tie for the best
-    const bestHand = handEvaluations[0];
-    const tiedHands = handEvaluations.filter(hand => 
-      Hand.compareHands(hand.evaluation, bestHand!.evaluation) === 0
-    );
-
-    // Split pot among winners
-    const winAmount = Math.floor(this.gameState.pot / tiedHands.length);
-    
-    tiedHands.forEach(hand => {
-      winners.push({
-        ...hand,
-        winAmount,
+    for (const pot of this.pots()) {
+      const eligible = handEvaluations.filter(h => pot.eligible.includes(h.playerId));
+      if (!eligible.length) throw new GameRuleError('No eligible winner');
+      const tied = eligible.filter(
+        h => Hand.compareHands(h.evaluation, eligible[0]!.evaluation) === 0
+      );
+      const share = Math.floor(pot.amount / tied.length);
+      // Give odd chips to tied winners clockwise from the button.
+      const seats = [...this.players.keys()];
+      const button = seats.indexOf(this.gameState.dealerId);
+      const order = (id: string) => (seats.indexOf(id) - button - 1 + seats.length) % seats.length;
+      tied.sort((a, b) => order(a.playerId) - order(b.playerId));
+      const remainder = pot.amount % tied.length;
+      tied.forEach((hand, index) => {
+        const amount = share + (index < remainder ? 1 : 0);
+        const winner = winners.find(w => w.playerId === hand.playerId);
+        if (winner) winner.winAmount += amount;
+        else winners.push({ ...hand, winAmount: amount });
       });
-    });
-
+    }
     return winners;
   }
 
@@ -499,6 +404,7 @@ export class PokerGame implements IPokerGame {
     }
 
     this.gameState.pot = 0;
+    this.gameState.sidePots = [];
     this.gameState.phase = GamePhase.FINISHED;
   }
 }

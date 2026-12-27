@@ -27,12 +27,12 @@ describe('HandEvaluator Comprehensive Tests', () => {
         { suit: Suit.DIAMONDS, rank: Rank.KING },
         { suit: Suit.SPADES, rank: Rank.QUEEN },
         { suit: Suit.HEARTS, rank: Rank.JACK },
-        { suit: Suit.CLUBS, rank: Rank.TEN },
+        { suit: Suit.CLUBS, rank: Rank.FOUR },
         { suit: Suit.DIAMONDS, rank: Rank.NINE }
       ];
       
       const evaluation = Hand.evaluate(cards);
-      expect(evaluation.ranking).toBe(HandRanking.ONE_PAIR);
+      expect(evaluation.ranking).toBe(HandRanking.PAIR);
       expect(evaluation.cards.filter(c => c.rank === Rank.ACE)).toHaveLength(2);
     });
 
@@ -44,7 +44,7 @@ describe('HandEvaluator Comprehensive Tests', () => {
         { suit: Suit.SPADES, rank: Rank.KING },
         { suit: Suit.HEARTS, rank: Rank.QUEEN },
         { suit: Suit.CLUBS, rank: Rank.JACK },
-        { suit: Suit.DIAMONDS, rank: Rank.TEN }
+        { suit: Suit.DIAMONDS, rank: Rank.FOUR }
       ];
       
       const evaluation = Hand.evaluate(cards);
@@ -59,7 +59,7 @@ describe('HandEvaluator Comprehensive Tests', () => {
         { suit: Suit.SPADES, rank: Rank.KING },
         { suit: Suit.HEARTS, rank: Rank.QUEEN },
         { suit: Suit.CLUBS, rank: Rank.JACK },
-        { suit: Suit.DIAMONDS, rank: Rank.TEN }
+        { suit: Suit.DIAMONDS, rank: Rank.FOUR }
       ];
       
       const evaluation = Hand.evaluate(cards);
@@ -353,6 +353,8 @@ describe('HandEvaluator Comprehensive Tests', () => {
         { suit: Suit.DIAMONDS, rank: Rank.EIGHT }
       ];
       
+      // Warm up the evaluator before measuring the same 1,000 hands.
+      for (let i = 0; i < 200; i++) Hand.evaluate(cards);
       const start = Date.now();
       for (let i = 0; i < 1000; i++) {
         Hand.evaluate(cards);

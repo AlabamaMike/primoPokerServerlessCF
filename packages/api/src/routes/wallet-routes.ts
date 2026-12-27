@@ -29,7 +29,6 @@ import {
   TransferRequestSchema,
   TransactionQuerySchema,
   AuditLogQuerySchema,
-  validateRequestBody,
   validateQueryParams
 } from '../validation/wallet-schemas';
 import { 

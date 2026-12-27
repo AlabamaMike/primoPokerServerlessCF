@@ -70,7 +70,7 @@ for (const action of ['accept', 'reject', 'decline']) {
 }
 
 function list(kind: 'friends' | 'sent' | 'incoming') {
-  return authenticated(async (repo, userId, request, env) => {
+  return authenticated(async (repo, userId, _request, env) => {
     const rows =
       kind === 'friends'
         ? await repo.getFriends(userId)

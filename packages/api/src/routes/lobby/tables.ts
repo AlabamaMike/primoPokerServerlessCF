@@ -1,5 +1,5 @@
 import { IRequest } from 'itty-router';
-import { ApiResponse, WorkerEnvironment, ValidationUtils, RandomUtils } from '@primo-poker/shared';
+import { ApiResponse, WorkerEnvironment, RandomUtils } from '@primo-poker/shared';
 import { logger } from '@primo-poker/core';
 
 export interface LobbyTableFilter {
@@ -69,8 +69,8 @@ export class LobbyTablesRoute {
       const filters: LobbyTableFilter = {
         search: queryParams.get('search')?.trim().toLowerCase(),
         hasSeats: hasSeats === null ? undefined : ['true', '1'].includes(hasSeats),
-        minStakes: Number(queryParams.get('minStakes') ?? 0),
-        maxStakes: Number(queryParams.get('maxStakes') ?? Number.MAX_SAFE_INTEGER),
+        minStakes: queryParams.has('minStakes') ? Number(queryParams.get('minStakes')) : undefined,
+        maxStakes: queryParams.has('maxStakes') ? Number(queryParams.get('maxStakes')) : undefined,
         stakes: queryParams.get('stakes')?.split(','),
         seatsAvailable: queryParams.get('seats_available') || undefined,
         gameType: queryParams.get('game_type') || queryParams.get('gameType') || undefined,
@@ -92,17 +92,19 @@ export class LobbyTablesRoute {
       // Pagination
       const page = Number(queryParams.get('page') ?? 1);
       if (
-        ![filters.minStakes!, filters.maxStakes!, page].every(
+        ![filters.minStakes ?? 0, filters.maxStakes ?? 0, page].every(
           n => Number.isSafeInteger(n) && n >= 0
         ) ||
         page < 1 ||
-        filters.minStakes! > filters.maxStakes!
+        (filters.minStakes ?? 0) > (filters.maxStakes ?? Infinity)
       )
         return this.errorResponse('Invalid stakes or page', 400);
       const limit = Math.min(Number(queryParams.get('limit') || '50'), 100);
 
       const cursor =
-        queryParams.get('cursor') ?? queryParams.get('offset') ?? String((page - 1) * limit);
+        queryParams.get('cursor') ??
+        queryParams.get('offset') ??
+        (page > 1 ? String((page - 1) * limit) : undefined);
       logger.info('Fetching lobby tables', { filters, sort, cursor, limit });
 
       // Get tables from LobbyCoordinator

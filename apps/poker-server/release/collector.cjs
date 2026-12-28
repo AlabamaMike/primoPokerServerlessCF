@@ -240,7 +240,13 @@ if (require.main === module) {
     process.argv[3] || new Date(Date.now() - 86400000).toISOString().slice(0, 10),
     true
   )
-    .then(console.log)
+    .then(async usage => {
+      console.log(usage);
+      if (!process.argv[3]) {
+        await require('./mail-metrics.cjs').syncMail(request, account, target === 'stage');
+        console.log('Verified email aggregates');
+      }
+    })
     .catch(e => {
       console.error(e.message);
       process.exitCode = 1;

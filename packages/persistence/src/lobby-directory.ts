@@ -113,6 +113,14 @@ export class LobbyDirectory {
          (json_extract(summary,'$.status')='registering' AND json_extract(summary,'$.startsAt')>?)
          ORDER BY updated DESC,id LIMIT ? OFFSET ?`,Date.now()-86400000,Date.now(),limit,offset)
         .toArray().map(row=>({...JSON.parse(row.summary),updated:row.updated})))
+      if(kind==='reminders'){
+        const now=Date.now()
+        return Response.json(this.sql.exec(`SELECT events.id event, d.value player,
+          json_extract(events.data,'$.startsAt') starts FROM events,
+          json_each(events.data,'$.entrants') d WHERE events.status='registering'
+          AND COALESCE(json_extract(events.data,'$.paused'),0)=0 AND json_extract(events.data,'$.startsAt')>? AND json_extract(events.data,'$.startsAt')<=?
+          ORDER BY starts,event,player LIMIT 100 OFFSET ?`,now,now+900000,offset).toArray())
+      }
       if(kind==='integrity'){
         const hands=this.sql.exec<{data:string}>('SELECT data FROM hands WHERE played>=? ORDER BY played DESC LIMIT 1000',Date.now()-7*86400000)
         function* recent(){ for(const row of hands)yield JSON.parse(row.data) }

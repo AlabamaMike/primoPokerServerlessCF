@@ -1,3 +1,4 @@
+import { notify } from './mail';
 import { cases } from './cases';
 import { mfa } from './mfa';
 import { staffSession } from './staff-session';
@@ -7,6 +8,7 @@ import { z } from 'zod';
 import { checkpoint, report } from './operations';
 import { policySchema } from './costs';
 export interface StaffEnv {
+  EMAIL?: SendEmail;
   DATABASE_ENCRYPTION_KEY: string;
   VERSION?: string;
   DB: D1Database;
@@ -119,7 +121,11 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
   if (path === 'mfa') return mfa(request, db, actor, env.DATABASE_ENCRYPTION_KEY);
   if (/^cases(\/[^/]+)?$/.test(path)) {
     if (!['admin', 'moderator'].includes(role)) return denied('cases', filter);
-    return cases(db, request, '', session);
+    return cases(db, request, '', session, false, async (player, event) => {
+      await notify(env, player, 'support', event).catch(() =>
+        console.warn('Case notification unavailable')
+      );
+    });
   }
   if (get && path === 'me') return ok(session);
   if (write && path === 'operations/checkpoint') {

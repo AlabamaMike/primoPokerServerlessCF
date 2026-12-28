@@ -203,6 +203,8 @@ Use JSON under /api, the normal success/data or error envelope, and a player bea
 | GET /cases/{id} | Case details and chronological public events, including replies and resolution. |
 | POST /cases/{id} | Send current revision, action (reply or reopen) and message. On 409 reload first. Reopen applies to resolved cases only. |
 | POST /account/appeal | Without bearer, send username and password with subject and message. Retain the returned id. Send the same credentials plus id to read that appeal or add revision and message to reply. No login session is created. |
+| GET /account/notifications | Signed-in player preferences under data. Both support and tournaments default to false. |
+| POST /account/notifications | Send both booleans, e.g. `{"support":true,"tournaments":false}`. Returns the saved preferences. Verify the current email first (409). |
 | GET /account/sessions | Active sessions with current marker, emailVerified, recoveryKeySet and emailAvailable. |
 | POST /account/revoke | Send sessionId as a UUID, others or all. Revocation affects refresh and access tokens and the next authenticated socket input. |
 | POST /account/recovery-key | Send current password. Show recoveryKey once for secure offline storage. Issuance replaces any previous key. |
@@ -212,3 +214,7 @@ Use JSON under /api, the normal success/data or error envelope, and a player bea
 | POST /account/reset | Without bearer, send code (email code or offline recovery key) and a new strong password. All sessions and recovery codes are invalidated on success. Sign in again and issue a new recovery key. |
 
 Email codes last 15 minutes. Passwords for reset must have 8–128 characters with upper and lower case letters, a digit and punctuation. Avoid common passwords. Treat 429 as a cooldown and respect Retry-After. Show table socket errors Chat blocked and Chat muted without echoing blocked content.
+
+### Email preferences
+
+Offer separate, initially unchecked controls for public staff updates and scheduled tournament reminders. Fetch preferences again after any change to the account address. Security and verification mail is independent of these controls. Codes expire after 15 minutes. Wait at least 60 seconds before requesting another code. Keep forgot-password confirmation text identical for all addresses. After a reset, sign in again. See [the sender guide](email.md) for timings and delivery limits.

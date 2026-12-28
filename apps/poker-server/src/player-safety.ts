@@ -1,9 +1,10 @@
+import { type MailEnv, send, notify } from './mail';
 import { AuthenticationManager, PasswordManager, PasswordSchema } from '@primo-poker/security';
 import { z } from 'zod';
 import { cases, success, failure } from './cases';
 import { digest } from './mfa';
 import { loginLimit } from './auth-limit';
-type Env = { DB: D1Database; JWT_SECRET: string; RESEND_API_KEY?: string; MAIL_FROM?: string };
+type Env = MailEnv & { JWT_SECRET: string };
 const random = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, '0')).join(
     ''
@@ -39,7 +40,7 @@ export async function deliver(
   email: string,
   purpose: 'verify' | 'reset'
 ) {
-  if (!env.MAIL_FROM || !env.RESEND_API_KEY) return false;
+  if (!env.EMAIL) return false;
   const token = random();
   const inserted = await env.DB.prepare(
     `INSERT INTO security_codes VALUES(?,?,?,?,?)
@@ -49,29 +50,15 @@ export async function deliver(
     .bind(player, purpose, email, await digest(token), Date.now() + 900000, Date.now() + 840000)
     .run();
   if (!inserted.meta.changes) return true;
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
-    headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      from: env.MAIL_FROM,
-      to: [email],
-      subject:
-        purpose === 'verify' ? 'Verify your Primo Poker email' : 'Reset your Primo Poker password',
-      text:
-        'Enter this one-time code in Primo Poker within 15 minutes. Never share it with staff.\n\n' +
-        token +
-        '\n\nIf you did not request this, ignore this message.',
-    }),
-  });
-  if (!response.ok)
+  const accepted = await send(env, email, purpose, token);
+  if (!accepted)
     await env.DB.prepare('DELETE FROM security_codes WHERE player=? AND digest=?')
       .bind(player, await digest(token))
       .run();
-  return response.ok;
+  return accepted;
 }
-async function reset(db: D1Database, input: unknown) {
+async function reset(env: Env, ctx: ExecutionContext, input: unknown) {
+  const db = env.DB;
   const parsed = z
     .object({ code, password: PasswordSchema.refine(p => p.length <= 128) })
     .strict()
@@ -88,7 +75,7 @@ async function reset(db: D1Database, input: unknown) {
         `UPDATE players SET password_hash=?,password_salt=?,updated_at=datetime('now') WHERE id IN (
     SELECT player FROM player_security WHERE recovery_hash=? UNION ALL
     SELECT c.player FROM security_codes c JOIN player_security s ON c.player=s.player JOIN players p ON c.player=p.id
-    WHERE c.digest=? AND c.purpose='reset' AND c.expires>? AND c.email=s.verified_email AND c.email=p.email)`
+    WHERE c.digest=? AND c.purpose='reset' AND c.expires>? AND c.email=s.verified_email AND c.email=p.email) RETURNING id`
       )
       .bind(hash, salt, key, key, Date.now()),
     db.prepare('DELETE FROM sessions WHERE player_id IN ' + affected).bind(hash, salt),
@@ -97,7 +84,12 @@ async function reset(db: D1Database, input: unknown) {
       .prepare('UPDATE player_security SET recovery_hash=NULL WHERE player IN ' + affected)
       .bind(hash, salt),
   ]);
-  return result[0]?.meta.changes === 1 ? success({ reset: true }) : invalid();
+  const player = (result[0]?.results[0] as { id?: string } | undefined)?.id;
+  if (typeof player !== 'string') return invalid();
+  ctx.waitUntil(
+    notify(env, player, 'security').catch(() => console.warn('Security notification unavailable'))
+  );
+  return success({ reset: true });
 }
 export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext) {
   const db = env.DB,
@@ -128,15 +120,14 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
     const limited = await loginLimit(req, db, false);
     if (limited) return limited;
   }
-  if (post && path === 'account/reset') return reset(db, await read());
+  if (post && path === 'account/reset') return reset(env, ctx, await read());
   if (post && path === 'account/forgot') {
     const parsed = z
       .object({ email: z.string().email().max(254) })
       .strict()
       .safeParse(await read());
     if (!parsed.success) return invalid();
-    if (!env.MAIL_FROM || !env.RESEND_API_KEY)
-      return failure(503, 'Email delivery unavailable. Use a saved recovery key.');
+    if (!env.EMAIL) return failure(503, 'Email delivery unavailable. Use a saved recovery key.');
     ctx.waitUntil(
       (async () => {
         const player = await db
@@ -212,8 +203,33 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
       sessions: sessions.results.map(s => ({ ...s, current: s.id === payload.sessionId })),
       emailVerified: !!info?.verified,
       recoveryKeySet: !!info?.recovery,
-      emailAvailable: !!env.MAIL_FROM && !!env.RESEND_API_KEY,
+      emailAvailable: !!env.EMAIL,
     });
+  }
+  if (path === 'account/notifications') {
+    if (post) {
+      const values = z
+        .object({ support: z.boolean(), tournaments: z.boolean() })
+        .strict()
+        .safeParse(await read());
+      if (!values.success) return invalid();
+      const saved = await db
+        .prepare(
+          `INSERT INTO mail_preferences(player,address,support,tournaments)
+        SELECT p.id,p.email,?,? FROM players p JOIN player_security s ON s.player=p.id AND s.verified_email=p.email WHERE p.id=?
+        ON CONFLICT(player) DO UPDATE SET address=excluded.address,support=excluded.support,tournaments=excluded.tournaments`
+        )
+        .bind(Number(values.data.support), Number(values.data.tournaments), id)
+        .run();
+      if (!saved.meta.changes) return failure(409, 'Verify your email first');
+    }
+    const row = await db
+      .prepare(
+        'SELECT support,tournaments FROM mail_preferences JOIN players ON id=player AND address=email WHERE player=?'
+      )
+      .bind(id)
+      .first();
+    return success({ support: !!row?.support, tournaments: !!row?.tournaments });
   }
   if (post && path === 'account/revoke') {
     const data = z

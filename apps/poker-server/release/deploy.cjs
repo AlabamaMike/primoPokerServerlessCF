@@ -106,11 +106,15 @@ async function release() {
   const schedule = async stage => {
     const path = base + '/workers/scripts/' + name(stage) + '/schedules';
     const old = (await request({ method: 'GET', path })).result.schedules;
-    if (!old.some(s => s.cron === '7 * * * *'))
+    const needed = ['7 * * * *', '*/10 * * * *'].filter(cron => !old.some(s => s.cron === cron));
+    if (needed.length)
       await request({
         method: 'PUT',
         path,
-        body: JSON.stringify([...old.map(({ cron }) => ({ cron })), { cron: '7 * * * *' }]),
+        body: JSON.stringify([
+          ...old.map(({ cron }) => ({ cron })),
+          ...needed.map(cron => ({ cron })),
+        ]),
       });
   };
   const prod = await current(false);
@@ -150,6 +154,19 @@ async function release() {
     )
       return false;
     const config = await get(observer + '/settings');
+    const mail = player.bindings.find(b => b.type === 'send_email' && b.name === 'EMAIL');
+    if (
+      !mail ||
+      !['noreply', 'security', 'support', 'tournaments'].every(local =>
+        mail.allowed_sender_addresses?.includes(local + '@mail.primopoker.club')
+      ) ||
+      mail.allowed_sender_addresses.length !== 4 ||
+      !!mail.allowed_destination_addresses?.length !== staging ||
+      mail.destination_address
+    )
+      return false;
+    const schedules = (await get(name(staging) + '/schedules')).schedules;
+    if (!schedules.some(x => x.cron === '*/10 * * * *')) return false;
     const d1 = player.bindings.find(b => b.name === 'DB')?.id;
     if (
       !d1 ||

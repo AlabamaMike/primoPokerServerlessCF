@@ -1,3 +1,4 @@
+import { mailReport } from './mail-report';
 import { sendWallet } from '@primo-poker/persistence';
 import {
   costReport,
@@ -96,6 +97,7 @@ export async function report(
     recovery,
     freshness,
     previous,
+    mail,
   ] = await Promise.all([
     liveData(env, actor, scheduled ? undefined : month),
     db
@@ -144,6 +146,7 @@ export async function report(
           .prepare('SELECT json_extract(months,?) AS summary FROM ops_billing WHERE id=1')
           .bind('$."' + new Date(start - 1).toISOString().slice(0, 7) + '"')
           .first<{ summary: string | null }>(),
+    mailReport(db, start, to.getTime(), now),
   ]);
   const policy = settings ? policySchema.parse(JSON.parse(settings.settings)) : defaults(month);
   if (policy.month !== month) {
@@ -151,6 +154,22 @@ export async function report(
     policy.invoice = null;
   }
   const meters: Meter[] = provider.results.map(r => ({ ...r, usage: JSON.parse(r.usage) }));
+  // The allowance is shared across the account. Use one count per submitted
+  // message and combine daily estimates with the matching provider day.
+  const sends = new Map<string, number>();
+  for (const row of mail.local)
+    if (row.outcome === 'accepted') sends.set(row.day, (sends.get(row.day) ?? 0) + row.volume);
+  for (const day of new Set([...sends.keys(), ...mail.daily.map(x => x.day)])) {
+    let meter = meters.find(m => m.day === day);
+    if (!meter) {
+      meter = { day, collected: 0, usage: { project: {}, account: {} } };
+      meters.push(meter);
+    }
+    meter.usage.project.emails = sends.get(day) ?? 0;
+    const account = mail.daily.find(m => m.day === day)?.accountSent;
+    if (account !== undefined)
+      meter.usage.account.emails = Math.max(account, meter.usage.project.emails);
+  }
   const costs = costReport(
     now,
     policy,
@@ -161,6 +180,16 @@ export async function report(
     data.platform?.activePlayers
   );
   const alerts: string[] = [];
+  if (mail.recentFailures >= 3 || mail.providerFailures >= 3)
+    alerts.push('Email delivery failures');
+  if (
+    mail.accepted &&
+    month === new Date(now).toISOString().slice(0, 7) &&
+    (mail.collected
+      ? now - mail.collected > 36 * H
+      : mail.local.some(x => now - x.updated > 36 * H))
+  )
+    alerts.push('Email analytics stale');
   const billing = {
     collected: invoice?.collected ?? null,
     stale: !invoice || now - invoice.collected > 36 * H,
@@ -207,7 +236,7 @@ export async function report(
     version: env.VERSION ?? 'test',
     checkedAt: now,
     ...data,
-    costs: { ...costs, billing },
+    costs: { ...costs, billing, mail },
     alerts,
     recovery,
     trend,
@@ -242,14 +271,17 @@ export async function capture(env: StaffEnv, now = Date.now()) {
   );
   const batch = [
     stmt,
+    env.DB.prepare('DELETE FROM mail_guard WHERE expires<=?').bind(now),
     env.DB.prepare('DELETE FROM security_codes WHERE expires<=?').bind(now),
     env.DB.prepare('DELETE FROM auth_windows WHERE until_ms<=?').bind(now),
   ];
   if (hour % 24 === 0)
     batch.push(env.DB.prepare("DELETE FROM ops_recovery WHERE day<date('now','-30 days')"));
   if (hour % 24 === 0)
-    for (const table of ['ops_hour', 'ops_snapshot'])
+    for (const table of ['ops_hour', 'ops_snapshot', 'mail_events'])
       batch.push(env.DB.prepare('DELETE FROM ' + table + ' WHERE hour<?').bind(hour - 93 * 24));
+  if (hour % 24 === 0)
+    batch.push(env.DB.prepare("DELETE FROM mail_provider WHERE day<date('now','-13 months')"));
   await env.DB.batch(batch);
   if (r.alerts.length) console.warn('Operations alerts', r.alerts);
 }

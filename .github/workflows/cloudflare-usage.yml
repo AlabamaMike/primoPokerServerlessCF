@@ -16,7 +16,7 @@ jobs:
           const {ACCOUNT,BILLING}=process.env;
           if(!ACCOUNT||!BILLING) throw Error('Missing billing credentials');
           (async()=>{
-          for(const endpoint of ['billing/history?page=1&per_page=50','billing/usage?metrics=workersRequests,workersKVReads&time_delta=day','subscriptions']){
+          const ids=new Set(),inv=new Set();for(let page=1;page<=10;page++){ const endpoint='billing/history?page='+page+'&per_page=50';
             const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+ACCOUNT+'/'+endpoint,{headers:{Authorization:'Bearer '+BILLING},redirect:'error'});
             const b=await r.json().catch(()=>({}));
             console.log('Schema',endpoint.split('?')[0],r.status,b.success,Array.isArray(b.result),!!b.result_info);
@@ -24,7 +24,12 @@ jobs:
             const rows=b.result;
             const fields=['action','type','status','amount','occurred_at','amount_to_pay','id','invoice_id','currency','workersRequests','workersKVReads','ts','rate_plan','price'];
             console.log('Shape',fields.filter(k=>rows.some(x=>k in x)).map(k=>k+'='+typeof rows.find(x=>k in x)[k]).join(' '));
-            if(endpoint.includes('history')){
+            if(!rows.length) break;
+              const safe=v=>/^[a-zA-Z_ -]{1,24}$/.test(v)?v:'other';
+              console.log('Enums', [...new Set(rows.map(x=>safe(x.type)+'/'+safe(x.status)))].join(','),rows.some(x=>ids.has(x.id)),rows.some(x=>inv.has(x.invoice_id)),new Set(rows.map(x=>x.invoice_id)).size===rows.length,rows.every(x=>x.amount_to_pay===0),rows.every(x=>x.amount===x.amount_to_pay),rows.every(x=>Number.isSafeInteger(Math.round(x.amount*100))&&Math.abs(x.amount*100-Math.round(x.amount*100))<1e-6),rows.every(x=>Date.parse(x.occurred_at)<Date.now()-400*86400000));
+              for(const x of rows){ids.add(x.id);inv.add(x.invoice_id)}
+              if(rows.length<50||rows.every(x=>Date.parse(x.occurred_at)<Date.now()-400*86400000))break;
+              if(endpoint.includes('history')){
               const allowed=new Set(['charge','invoice','subscription','payment','refund','credit','credit_note','paid','open','completed','active','failed','pending','succeeded','success','void','voided','unpaid','past_due','refunded','canceled','cancelled','purchase','adjustment','debit','balance','renewal','other']);
               const kind=k=>allowed.has(String(k).toLowerCase())?String(k).toLowerCase():'unknown';
               console.log('Kinds',[...new Set(rows.map(x=>[kind(x.type),kind(x.action),kind(x.status)].join('/')))].join(' '));

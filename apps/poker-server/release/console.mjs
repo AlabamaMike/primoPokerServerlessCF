@@ -127,6 +127,24 @@ function settings(out,policy){
  })};
  box.append(form);out.append(box)
 }
+function accountBilling(out,billing){
+ out.append(node('h2','Cloudflare account invoices'));
+ if(!billing?.collected){out.append(node('p','Waiting for the first billing sync.'));return}
+ out.append(node('p','All services on this account, grouped by invoice date in UTC. Service periods can differ. Last billing sync '+when(billing.collected)+'.'));
+ if(!billing.summary){out.append(node('p','This month falls outside the 13-month billing history.'));return}
+ const {lines,excluded}=billing.summary;
+ if(excluded)out.append(node('p',excluded+' other billing records excluded from invoice totals.'));
+ if(!lines.length){out.append(node('p','No issued invoices found for this month.'));return}
+ const format=(n,d)=>(n/10**d).toFixed(d);
+ for(const currency of new Set(lines.map(x=>x.currency))){
+   const group=lines.filter(x=>x.currency===currency);
+   const total=k=>group.reduce((sum,x)=>sum+x[k],0);
+   const amount=k=>currency+' '+format(total(k),group[0].decimals);
+   cards(out,{'Invoiced':amount('amount'),'Remaining per Cloudflare':amount('remaining'),'Invoices':total('count')})
+ }
+ reportTable(out,'Invoice breakdown',['UTC month','Currency','Status','Invoices','Invoiced','Remaining'],
+   lines.map(x=>[month,x.currency,x.status,x.count,format(x.amount,x.decimals),format(x.remaining,x.decimals)]))
+}
 function operations(out,r){
  const {live:l,platform,finance:f,costs:c}=r,rooms=platform?.rooms;
  const bar=node('div','');bar.className='row';const date=node('input','');date.type='month';date.value=month;date.max=new Date().toISOString().slice(0,7);date.setAttribute('aria-label','Report month');
@@ -143,6 +161,9 @@ function operations(out,r){
    }
    reportTable(out,'Hourly health',['UTC','Build','Online','Tables','Hands','Events','Gross','Held','Alerts'],r.trend.map(t=>[new Date(t.created).toISOString().slice(0,16),t.release,t.online,t.tables,t.hands,t.tournaments,t.gross,t.held,t.alerts.join(' · ')]));
  }else{
+   accountBilling(out,c.billing);
+   out.append(node('hr',''));
+   out.append(node('h2','Poker hosting estimates'),node('p','Invoice share and variance use the amount you assign to poker for a closed month. Account invoices include other services.'));
    cards(out,{'Allocated estimate':money(c.base.allocated),'Marginal usage':money(c.base.marginal),'Monthly forecast':money(c.forecast),'Budget':money(c.policy.budget),'Fixed share':money(c.base.fee),'Invoice share':money(c.policy.invoice),'Estimate minus invoice':money(c.invoiceVariance),'Observed days':c.observedDays});
    out.append(node('p','Partial USD estimates · '+(c.policy.overrides&&Object.keys(c.policy.overrides).length?'Custom overrides applied':'Standard paid assumptions')+'. Last provider sync '+when(c.lastProvider)+'. Baseline '+c.activityDays+' active days'+(c.hasTournamentWindow?'':' · no completed tournament window')+'.'),
     node('p','Unmeasured · '+(c.unmeasured.join(', ')||'none')+'. Sampled traces fill request and CPU gaps. Unavailable shared usage assumes zero competing demand.'));

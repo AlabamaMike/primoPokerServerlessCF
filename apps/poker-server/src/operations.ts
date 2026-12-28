@@ -77,7 +77,7 @@ export async function report(env: StaffEnv, actor: string, month: string, now = 
   const to = new Date(start);
   to.setUTCMonth(to.getUTCMonth() + 1);
   const db = env.DB;
-  const [data, settings, provider, sampled, recent, snapshots] = await Promise.all([
+  const [data, settings, provider, sampled, recent, snapshots, invoice] = await Promise.all([
     liveData(env, actor),
     db
       .prepare(
@@ -103,6 +103,10 @@ export async function report(env: StaffEnv, actor: string, month: string, now = 
       .prepare('SELECT * FROM ops_snapshot WHERE hour>=? AND hour<? ORDER BY hour DESC LIMIT 744')
       .bind(start / H, to.getTime() / H)
       .all<{ created: number; release: string; summary: string; alerts: string }>(),
+    db
+      .prepare('SELECT collected,json_extract(months,?) AS summary FROM ops_billing WHERE id=1')
+      .bind('$."' + month + '"')
+      .first<{ collected: number; summary: string | null }>(),
   ]);
   const policy = settings ? policySchema.parse(JSON.parse(settings.settings)) : defaults(month);
   if (policy.month !== month) {
@@ -119,6 +123,12 @@ export async function report(env: StaffEnv, actor: string, month: string, now = 
     data.platform?.events ?? []
   );
   const alerts: string[] = [];
+  const billing = {
+    collected: invoice?.collected ?? null,
+    stale: !invoice || now - invoice.collected > 36 * H,
+    summary: invoice?.summary ? JSON.parse(invoice.summary) : null,
+  };
+  if (billing.stale) alerts.push('Cloudflare billing missing or stale');
   if (!data.live || !data.platform) alerts.push('Directory unavailable');
   if (!data.finance) alerts.push('Wallet unavailable');
   if (data.live?.staleTournaments) alerts.push('Tournament progression stalled');
@@ -155,7 +165,7 @@ export async function report(env: StaffEnv, actor: string, month: string, now = 
     version: env.VERSION ?? 'test',
     checkedAt: now,
     ...data,
-    costs,
+    costs: { ...costs, billing },
     alerts,
     trend,
     lastSampleHour: latest?.hour ?? null,

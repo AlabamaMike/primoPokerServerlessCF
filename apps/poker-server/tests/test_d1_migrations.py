@@ -43,6 +43,17 @@ class MigrationTest(unittest.TestCase):
                     VALUES ('m','a','test');
                 """)
 
+    def test_device_labels_are_optional_and_follow_revocation(self):
+        db = self.db
+        db.execute("INSERT INTO sessions(id,player_id,access_token,refresh_token,expires_at) VALUES('old','a','','','2099-01-01')")
+        self.upgrade()
+        db.executescript((MIGRATIONS / "0019_session_devices.sql").read_text())
+        self.assertEqual(db.execute("SELECT id,coalesce(browser,'Unknown') FROM sessions LEFT JOIN session_devices ON session_id=id").fetchall(), [('old','Unknown')])
+        db.execute("INSERT INTO session_devices VALUES('old','Mobile','Firefox')")
+        db.execute("DELETE FROM sessions WHERE id='old'")
+        self.assertEqual(db.execute("SELECT count(*) FROM session_devices").fetchone(), (0,))
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_staff_separation(self):
         self.upgrade()
         db = self.db

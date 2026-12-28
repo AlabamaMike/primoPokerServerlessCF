@@ -65,7 +65,7 @@ export function generateOpenAPISpec(): string {
       schema: z.object({
         username: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/),
         email: z.string().email(),
-        password: z.string().min(6)
+        password: z.string().min(8).max(128).describe('Use uppercase, lowercase, a digit and a supported special character. Same policy as password reset.')
       }),
       description: 'User registration data'
     },
@@ -128,7 +128,8 @@ export function generateOpenAPISpec(): string {
       '401': {
         description: 'Invalid credentials',
         schema: createApiResponseSchema(z.never())
-      }
+      },
+      '403': {description:'ACCOUNT_RESTRICTED after password proof. See error.restriction and error.appealPath.'}
     }
   });
 
@@ -693,7 +694,7 @@ export function generateOpenAPISpec(): string {
   });
   generator.addEndpoint('/api/tournaments/{id}','get',{
     operationId:'getTournament',summary:'Read tournament status, seats, blinds and winner',security:false,
-    parameters:[param('id')],responses:{200:{description:'Current tournament'}}
+    parameters:[param('id')],responses:{200:{description:'Current tournament with creatorUsername, registrationOpen and waitlistOpen'}}
   });
   generator.addEndpoint('/api/tournaments/{id}/registrations','get',{
     operationId:'getRegistrations',summary:'View entries and your position on the waitlist',
@@ -707,7 +708,8 @@ export function generateOpenAPISpec(): string {
     });
   }
   generator.addEndpoint('/api/players/me/hands','get',{
-    operationId:'myHands',summary:'My completed hands from the last 90 days',parameters:paging,
+    operationId:'myHands',summary:'My completed hands from the last 90 days',
+    parameters:[...paging,query('format',z.enum(['cash','tournament'])),query('gameType',z.enum(['texas_holdem','omaha'])),query('tableId')],
     responses:{200:{description:'Newest first with actions, board, showdown and payouts'}}
   });
   generator.addEndpoint('/api/games/{gameId}/history','get',{

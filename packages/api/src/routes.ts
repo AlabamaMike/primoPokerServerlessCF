@@ -11,7 +11,7 @@ import {
   WorkerEnvironment
 } from '@primo-poker/shared';
 import { TableManager, logger, LogLevel } from '@primo-poker/core';
-import { AuthenticationManager, TokenPayload, PasswordManager, UsernameSchema, EmailSchema } from '@primo-poker/security';
+import { AuthenticationManager, TokenPayload, PasswordManager, PasswordSchema, UsernameSchema, EmailSchema } from '@primo-poker/security';
 import { D1PlayerRepository, D1GameRepository, WalletManager } from '@primo-poker/persistence';
 import { HealthChecker } from './routes/health';
 import { LobbyTablesRoute } from './routes/lobby/tables';
@@ -158,7 +158,7 @@ export class PokerAPIRoutes {
     
     // Initialize auth manager with secret from env
     if (request.env?.JWT_SECRET) {
-      this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
+      this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB, request.headers.get('user-agent') ?? '');
     }
 
     const result = await this.authManager.verifyAccessToken(token);
@@ -186,9 +186,9 @@ export class PokerAPIRoutes {
       body.email = email.data;
 
       // Validate password strength
-      if (typeof body.password !== 'string' || body.password.length < 6) {
-        return this.errorResponse('Password must be at least 6 characters long', 400);
-      }
+      const password = PasswordSchema.safeParse(body.password);
+      if (!password.success) return Response.json({success:false,error:{code:'PASSWORD_POLICY',field:'password',
+        message:password.error.issues[0]!.message}}, {status:400});
 
       // Check if user already exists
       if (request.env?.DB) {
@@ -227,7 +227,7 @@ export class PokerAPIRoutes {
 
         // Initialize auth manager and generate tokens for the new user
         if (request.env?.JWT_SECRET) {
-          this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
+          this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB, request.headers.get('user-agent') ?? '');
         }
 
         // Generate tokens for the new user
@@ -284,7 +284,7 @@ export class PokerAPIRoutes {
 
       // Initialize auth manager
       if (request.env?.JWT_SECRET) {
-        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
+        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB, request.headers.get('user-agent') ?? '');
       }
 
       const result = await this.authManager.authenticate({
@@ -292,6 +292,9 @@ export class PokerAPIRoutes {
         password: body.password,
       }, request.env?.DB);
 
+      if (result.restriction) return Response.json({success:false,error:{
+        code:'ACCOUNT_RESTRICTED',message:'Account restricted',restriction:result.restriction,appealPath:'/api/account/appeal'
+      }}, {status:403,headers:{'Cache-Control':'private, no-store'}});
       if (!result.success) {
         logger.warn('Login failed - invalid credentials', { username: body.username });
         return this.errorResponse('Invalid username or password', 401);
@@ -324,7 +327,7 @@ export class PokerAPIRoutes {
       }
 
       if (request.env?.JWT_SECRET) {
-        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB);
+        this.authManager = new AuthenticationManager(request.env.JWT_SECRET, request.env.DB, request.headers.get('user-agent') ?? '');
       }
 
       const result = await this.authManager.refreshTokens(body.refreshToken);
@@ -747,6 +750,16 @@ export class PokerAPIRoutes {
     const limit = Number(params.get('limit') ?? 20);
     const offset = Number(params.get('offset') ?? 0);
     const status = params.get('status');
+    const format=params.get('format'),gameType=params.get('gameType'),tableId=params.get('tableId');
+    if(kind==='history'){
+      let invalid=false;
+      params.forEach((_,key)=>{
+        if(!['limit','offset','format','gameType','tableId'].includes(key)||params.getAll(key).length!==1) invalid=true;
+      });
+      if(invalid || (format!==null && !['cash','tournament'].includes(format)) ||
+        (gameType!==null && !['texas_holdem','omaha'].includes(gameType)) ||
+        (tableId!==null && !/^[a-zA-Z0-9_-]{1,96}$/.test(tableId))) return this.errorResponse('Invalid activity query',400);
+    }
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
         !Number.isSafeInteger(offset) || offset < 0 || offset > 1000000 ||
         (game && !z.string().uuid().safeParse(game).success) ||
@@ -755,7 +768,7 @@ export class PokerAPIRoutes {
     try {
       const response = await lobby.get(lobby.idFromName('main-lobby')).fetch('https://internal/' + kind, {
         method: 'POST',
-        body: JSON.stringify({ player: req.user?.userId, game, limit, offset, status })
+        body: JSON.stringify({ player: req.user?.userId, game, limit, offset, status,format,gameType,tableId })
       });
       if (!response.ok) throw Error('Directory unavailable');
       const data = await response.json<{ history?: {players?: {id:string;username?:string}[]}[]; tournaments?:EventNames[] }>();

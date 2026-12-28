@@ -31,11 +31,13 @@ import { jwtVerify } from 'jose';
 // Mock database for testing
 class MockDatabase {
   private users = new Map<string, any>();
+  restriction: {expires_at: number|null}|null = null;
 
   prepare(query: string) {
     return {
       bind: (...params: any[]) => ({
         first: async () => {
+          if (query.includes('SELECT expires_at FROM account_restrictions')) return this.restriction;
           if (query.includes('SELECT * FROM players')) {
             const [usernameOrEmail] = params;
             for (const user of this.users.values()) {
@@ -173,6 +175,35 @@ describe('AuthenticationManager', () => {
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       });
+    });
+
+    it.each([null, Date.now()+60000])('requires password proof before disclosing a restriction (%s)',async expiresAt=>{
+      mockDb.restriction={expires_at:expiresAt};
+      const denied=await authManager.authenticate({username:'testuser',password:'incorrect'},mockDb);
+      expect(denied.restriction).toBeUndefined();
+      expect(denied.tokens).toBeUndefined();
+      const restricted=await authManager.authenticate({username:'testuser',password:'TestPassword123!'},mockDb);
+      expect(restricted.success).toBe(false);
+      expect(restricted.tokens).toBeUndefined();
+      expect(restricted.user).toBeUndefined();
+      expect(restricted.restriction).toEqual({type:expiresAt===null?'ban':'suspension',expiresAt});
+    });
+
+    it.each([
+      ['iPad Mobile Safari','Tablet','Safari'],
+      ['Android Mobile Chrome','Mobile','Chrome'],
+      ['Windows NT Edg/1','Desktop','Edge'],
+      ['X11 Firefox','Desktop','Firefox'],
+      ['Custom client','Unknown','Unknown'],
+      ['',null,null]
+    ])('stores only coarse labels for %s',async (ua,device,browser)=>{
+      const labels:unknown[][]=[];
+      const db={prepare:(sql:string)=>({bind:(...values:unknown[])=>({
+        run:async()=>{if(sql.includes('session_devices')) labels.push(values)}
+      })})};
+      const manager=new AuthenticationManager('test-secret',db as unknown as D1Database,ua!);
+      await manager.createTokensForUser({userId:'user-123',username:'alice',email:'alice@example.invalid'});
+      expect(labels).toEqual(device?[[device,browser,expect.any(String)]]:[]);
     });
 
     it('should authenticate valid credentials', async () => {

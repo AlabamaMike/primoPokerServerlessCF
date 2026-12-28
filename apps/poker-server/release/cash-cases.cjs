@@ -18,6 +18,54 @@ module.exports = function register(test, engine) {
       rank: c.slice(0, -1),
       suit: { s: 'spades', c: 'clubs', h: 'hearts', d: 'diamonds' }[c.at(-1)],
     }));
+  test('unique assignments and minimal movements through successive uneven eliminations',()=>{
+    // The legacy deck emits one identical deprecation notice for each deal.
+    const warn=console.warn;
+    console.warn=(...args)=>{
+      if(!String(args[0]).startsWith('DeckManager.shuffle() is deprecated'))warn(...args);
+    };
+    try {
+      const {prepareTournamentHand}=engine.exports;
+      for(let capacity=3;capacity<=9;capacity++){
+        for(let initial=capacity+1;initial<=4*capacity;initial++){
+          const t=table(...Array(initial).fill(1000));
+          Object.assign(t.config,{minBuyIn:1000,maxPlayers:initial});
+          const event=t.tournament={status:'registering',seatsPerTable:capacity,
+            handsPerLevel:100,initialBlind:2,field:[],eliminated:[]};
+          let previous=[];
+          while(t.players.size>=2){
+            assert(prepareTournamentHand(t));
+            const boards=event.boards;
+            assert.equal(boards.length,Math.ceil(t.players.size/capacity));
+            const ids=boards.flatMap(b=>b.ids);
+            assert.equal(ids.length,t.players.size);
+            assert.deepEqual(new Set(ids),new Set(t.players.keys()));
+            const sizes=boards.map(b=>b.ids.length);
+            assert(Math.max(...sizes)-Math.min(...sizes)<=1);
+            for(const b of boards){
+              assert(b.ids.includes(b.game.dealerId));
+              assert(b.ids.includes(b.game.activePlayerId));
+              b.ids.forEach((id,i)=>{
+                assert.equal(t.players.get(id).holdId,'seat'+id);
+                assert.equal(t.players.get(id).position.seat,i);
+              });
+            }
+            if(previous.length===boards.length){
+              const retained=previous.map(ids=>ids.filter(id=>t.players.has(id)));
+              const counts=retained.map(ids=>ids.length);
+              if(Math.max(...counts)-Math.min(...counts)<=1)
+                assert.deepEqual(boards.map(b=>b.ids),retained);
+            }
+            assert.equal(prepareTournamentHand(t),false);
+            previous=boards.map(b=>b.ids.slice());
+            for(const b of boards)b.game.phase='finished';
+            event.roundSettled=true;
+            t.players.delete(ids[(initial+t.players.size*3)%ids.length]);
+          }
+        }
+      }
+    } finally { console.warn=warn; }
+  });
   test('short blind payments and dealt seat order survive settlement', () => {
     const t=table(100,1);
     t.players.get('0').username='Alice';
@@ -643,7 +691,7 @@ module.exports = function register(test, engine) {
     for (const b of (await read()).tournament.boards) assert.equal(b.actions[0].automatic,true);
   });
 
-  test('host starts a partial field and an uneven elimination moves one surviving seat with its hold', async () => {
+  test('a balanced partial field preserves every surviving seat and wallet hold', async () => {
     const {ids,call,create,read,save,table} = eventFixture(7);
     const [a,b] = ids;
     assert((await create({seatsPerTable:3,minPlayers:4})).ok);
@@ -672,9 +720,9 @@ module.exports = function register(test, engine) {
     await table().alarm();
     const next = await read();
     const [left,right] = next.tournament.boards;
-    assert.equal(left.ids.length,3);
-    assert.equal(right.ids.length,2);
-    assert.equal(left.ids.filter(id=>second.ids.includes(id)).length,1);
+    assert.equal(left.ids.length,2);
+    assert.deepEqual(right.ids,second.ids);
+    assert.equal(left.ids.filter(id=>second.ids.includes(id)).length,0);
     assert.equal(new Set([...left.ids,...right.ids]).size,5);
     for (const [id,player] of next.players) assert.equal(player.holdId,before.get(id).holdId);
   });

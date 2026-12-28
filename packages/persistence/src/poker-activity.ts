@@ -111,16 +111,19 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
       now-day,now-5*60000,now-10*60000,now-3600000).toArray()[0]!
     return Response.json({ ...counts, checkedAt: now, status: counts.staleTournaments ? 'degraded' : 'healthy' })
   }
-  const { player, game, limit, offset, status } = await req.json<{
-    player: string; game?: string; limit: number; offset: number; status?: string
+  const { player, game, limit, offset, status,format,gameType,tableId } = await req.json<{
+    player: string; game?: string; limit: number; offset: number; status?: string; format?:string; gameType?:string; tableId?:string
   }>()
   const rows = path === '/events'
     ? sql.exec<{data: string}>(`SELECT data FROM events WHERE (? IS NULL OR status=?)
         ORDER BY created DESC, id LIMIT ? OFFSET ?`,status ?? null,status ?? null,limit+1,offset).toArray()
     : sql.exec<{data: string}>(`SELECT h.data FROM dealt d JOIN hands h ON h.game=d.game
         WHERE d.player=? AND d.played>=? AND (? IS NULL OR d.game=?)
+        AND (? IS NULL OR json_extract(h.data,'$.format')=?)
+        AND (? IS NULL OR json_extract(h.data,'$.gameType')=?)
+        AND (? IS NULL OR json_extract(h.data,'$.tableId')=?)
         ORDER BY d.played DESC,d.game DESC LIMIT ? OFFSET ?`,
-        player,now-retention,game ?? null,game ?? null,limit+1,offset).toArray()
+        player,now-retention,game ?? null,game ?? null,format??null,format??null,gameType??null,gameType??null,tableId??null,tableId??null,limit+1,offset).toArray()
   const values = rows.slice(0,limit).map(r => JSON.parse(r.data))
   const hasMore = rows.length > limit
   return Response.json({

@@ -92,6 +92,7 @@ interface Identity {
   chats?: number
   syncs?: number
   synced?: number
+  tableNumber?:number
 }
 const grace = 30_000
 const idle = 120_000
@@ -104,6 +105,7 @@ export class GameTableDurableObject {
     private durableObjectState: DurableObjectState,
     private env: {
       DB?: D1Database
+      ENVIRONMENT?: string
       WALLET_DO: DurableObjectNamespace
       WALLET_HMAC_SECRET: string
       LOBBY_COORDINATOR: DurableObjectNamespace
@@ -355,6 +357,12 @@ export class GameTableDurableObject {
       available: true,
       reserved: false,
     })
+    const finish=t.tournament?.finishes?.find(f=>f.playerId===p.id && f.place>1)
+    if(finish) for(const {ws,info} of this.sockets()) {
+      if(info.playerId===p.id) this.send(ws,'tournament_eliminated',{
+        eventId:t.tableId,round:t.handNumber,tableNumber:tableNumber??1,...finish
+      })
+    }
     this.broadcast('player_stood_up', {
       playerId: p.id,
       seatIndex: p.position!.seat,
@@ -601,9 +609,15 @@ export class GameTableDurableObject {
     }
   }
 
-  private async tournamentRound(started: boolean) {
+  private async tournamentRound(started: boolean, previous:Map<string,number>) {
     const t = this.state, e = t.tournament!, boards = e.boards!
     await this.save()
+    if(started && previous.size) for(const {ws,info} of this.sockets()){
+      const from=previous.get(info.playerId), to=this.assigned(info.playerId)?.number
+      if(from && to && from!==to)this.send(ws,'tournament_moved',{
+        eventId:t.tableId,round:t.handNumber,fromTable:from,toTable:to
+      })
+    }
     for (const b of boards) {
       const board = boardState(t, b)
       if (started) this.broadcast('game_started', { ...b.game, players: this.players(board) }, b.number)
@@ -618,7 +632,7 @@ export class GameTableDurableObject {
     }
     await this.save()
     await this.publishActivity()
-    for (const {ws, info} of this.sockets()) this.send(ws, 'table_state_update', this.view(info.playerId))
+    for (const {ws, info} of this.sockets()) this.send(ws, 'table_state_update', this.view(info.playerId,this.selection(info)))
   }
 
   // A single durable alarm drives the hand clock, reconnect grace and wallet retries.
@@ -635,8 +649,11 @@ export class GameTableDurableObject {
       await this.publishActivity()
       if (t.retryActivity) t.nextHand = Date.now() + 15000
     }
+    const previous=new Map<string,number>()
+    if(t.tournament?.roundSettled && !t.nextHand) for(const b of t.tournament.boards??[])
+      for(const id of b.ids) previous.set(id,b.number)
     const canDeal = !t.tournament || prepareTournamentHand(t)
-    if (t.tournament?.boards) return this.tournamentRound(canDeal)
+    if (t.tournament?.boards) return this.tournamentRound(canDeal,previous)
     const started = canDeal && !t.nextHand && startHand(t)
     await this.save()
     if (started) {
@@ -800,9 +817,9 @@ export class GameTableDurableObject {
           handNumber: t.handNumber, tables, tournament: t.tournament && tournamentView(t) })
       }
       if (path === '/staff/disconnect' && request.method === 'POST') {
-        const {playerId} = await request.json<{playerId:string}>()
+        const {playerId,expiresAt} = await request.json<{playerId:string;expiresAt:number|null}>()
         for (const ws of this.durableObjectState.getWebSockets()) {
-          if (ws.deserializeAttachment()?.playerId === playerId) ws.close(4003, 'Account restricted')
+          if (ws.deserializeAttachment()?.playerId === playerId) this.restrict(ws,expiresAt)
         }
         return Response.json({success:true})
       }
@@ -856,7 +873,7 @@ export class GameTableDurableObject {
         }
         if (event) {
           this.state.tournament = {
-            creatorId: creatorId!, handsPerLevel: handsPerLevel!, initialBlind: config.bigBlind,
+            creatorId: creatorId!, ...(request.headers.has('X-Username') && {creatorUsername:request.headers.get('X-Username')!}), handsPerLevel: handsPerLevel!, initialBlind: config.bigBlind,
             ...settings, expiresAt: settings.startsAt ?? Date.now() + 1800000, status: 'registering', field: [], eliminated: [],
           }
         }
@@ -874,7 +891,7 @@ export class GameTableDurableObject {
       await this.due()
       const id = request.headers.get('X-Player-ID')!
       const username = request.headers.get('X-Username')!
-      if (request.headers.get('Upgrade') === 'websocket') return this.connect(id, username, request.headers.get('X-Session-ID') ?? undefined)
+      if (request.headers.get('Upgrade') === 'websocket') return this.connect(id, username, request.headers.get('X-Session-ID') ?? undefined,Number(request.headers.get('X-Spectator-Table')??1),request.headers.get('X-Browser-Close')==='1')
       if (path.startsWith('/tournament')) {
         const t = this.state
         const event = t.tournament
@@ -894,7 +911,7 @@ export class GameTableDurableObject {
           const result = await this.join(id, username, t.config.minBuyIn, undefined, undefined, true)
           if (!result.ok) return result
         } else if (path === '/tournament/waitlist') {
-          if (!event.startsAt || event.paused || t.players.size < t.config.maxPlayers ||
+          if (!tournamentView(t).waitlistOpen ||
               t.players.has(id) || queue.some(w => w.id === id) || queue.length >= t.config.maxPlayers)
             return failure('Waitlist unavailable', 409)
           queue.push({id, username})
@@ -1035,16 +1052,27 @@ export class GameTableDurableObject {
     try {
       ws.send(
         JSON.stringify(
-          createWebSocketMessage(type, { ...payload, stateVersion: this.state.lobbyRevision })
+          createWebSocketMessage(type, { ...payload, stateVersion: this.state?.lobbyRevision })
         )
       )
     } catch {
       /* the close handler starts durable recovery */
     }
   }
+  private restrict(ws:WebSocket,expiresAt:number|null) {
+    this.send(ws,'account_restricted',{code:'ACCOUNT_RESTRICTED',appealPath:'/api/account/appeal',
+      restriction:{type:expiresAt==null?'ban':'suspension',expiresAt}})
+    ws.close(4003,'Account restricted')
+  }
+
+  private selection(info:Identity) {
+    const board=info.tableNumber??1
+    return this.assigned(info.playerId)?.number ?? this.state.tournament?.boards?.[board-1]?.number ?? 1
+  }
+
   private broadcast(type: string, payload: object, tableNumber?: number) {
     for (const { ws, info } of this.sockets()) {
-      if (tableNumber && (this.assigned(info.playerId)?.number ?? 1) !== tableNumber) continue
+      if (tableNumber && this.selection(info) !== tableNumber) continue
       this.send(ws, type, tableNumber ? { ...payload, tableNumber } : payload)
     }
   }
@@ -1054,7 +1082,7 @@ export class GameTableDurableObject {
     if (cards?.length && game) this.send(ws, 'hole_cards', { cards, gameId: game.gameId })
   }
 
-  private async connect(playerId: string, username: string, sessionId?: string) {
+  private async connect(playerId: string, username: string, sessionId?: string, tableNumber=1,browser=false) {
     const t = this.state,
       p = t.players.get(playerId)
     if (!playerId || !username || p?.leaving) return failure('Invalid player', 403)
@@ -1065,9 +1093,19 @@ export class GameTableDurableObject {
     const pair = new WebSocketPair()
     const ws = pair[1]
     const existing = this.sockets().filter(s => s.info.playerId === playerId)
-    if (existing.length >= 4) return failure('Too many connections for this seat', 429)
+    if (existing.length >= 4) {
+      const message='Too many connections for this seat', code='CONNECTION_LIMIT'
+      if(!browser)return Response.json({success:false,error:{code,message,retryAfter:10}},
+        {status:429,headers:{'Retry-After':'10'}})
+      // A browser cannot inspect a failed handshake. Never register the excess
+      // connection as a seat or send any table state to it.
+      ws.accept()
+      this.send(ws,'error',{error:message,code,retryAfter:10})
+      ws.close(4008,message)
+      return new Response(null,{status:101,webSocket:pair[0]})
+    }
     const socketId = crypto.randomUUID()
-    ws.serializeAttachment({ playerId, username, socketId, sessionId })
+    ws.serializeAttachment({ playerId, username, socketId, sessionId,tableNumber })
     this.durableObjectState.acceptWebSocket(ws)
     if (p) {
       p.socketIds = [...existing.map(s => s.info.socketId), socketId]
@@ -1122,10 +1160,17 @@ export class GameTableDurableObject {
   }
 
   async webSocketMessage(ws: WebSocket, message: string) {
+    const receivedAt=Date.now()
+    const rejectFrame=(code:number, reason:string)=>{
+      if(this.env.ENVIRONMENT==='staging')
+        this.send(ws,'policy_close',{code,receivedAt,closingAt:Date.now()})
+      ws.close(code,reason)
+    }
+    if(typeof message!=='string'||message.length>8192||new TextEncoder().encode(message).length>8192)
+      return rejectFrame(1009,'Message too large')
     await this.durableObjectState.blockConcurrencyWhile(async () => {
       const info = ws.deserializeAttachment() as Identity
       if (!info) return ws.close(1008,'Seat expired')
-      if (typeof message !== 'string' || message.length > 8192) return ws.close(1009,'Message too large')
       const now=Date.now()
       if(!info.windowStart || now-info.windowStart>=10000) {
         info.windowStart=now
@@ -1134,7 +1179,7 @@ export class GameTableDurableObject {
         info.chats=0
       }
       info.messages=(info.messages ?? 0)+1
-      if(info.messages>60)return ws.close(1008,'Message rate exceeded')
+      if(info.messages>60)return rejectFrame(1008,'Message rate exceeded')
       ws.serializeAttachment(info)
       let event
       try {
@@ -1146,7 +1191,7 @@ export class GameTableDurableObject {
       const sync=event?.type==='request_state_sync'||event?.type==='sync_state'
       if (sync) {
         info.syncs=(info.syncs??0)+1
-        if(info.syncs>10)return ws.close(1008,'Sync rate exceeded')
+        if(info.syncs>10)return rejectFrame(1008,'Sync rate exceeded')
         ws.serializeAttachment(info)
       }
       if (!(await this.load())) return
@@ -1160,13 +1205,14 @@ export class GameTableDurableObject {
         const restriction = await this.env.DB.prepare(`SELECT
           CASE WHEN ? IS NOT NULL AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=? AND player_id=?
             AND expires_at>datetime('now')) THEN 'EXPIRED'
-          ELSE (SELECT type FROM account_restrictions WHERE player_id=? AND status='ACTIVE'
-          AND (expires_at IS NULL OR expires_at>?) AND (type='BAN' OR (type='MUTE' AND ?=1))
-          ORDER BY type LIMIT 1) END AS type`)
-          .bind(info.sessionId??null,info.sessionId??null,id,id,Date.now(), Number(event?.type === 'chat_message')).first<{type:string}>()
+          ELSE m.type END AS type,m.expires_at expiresAt FROM (SELECT 1)
+          LEFT JOIN account_restrictions m ON m.player_id=? AND m.status='ACTIVE'
+          AND (m.expires_at IS NULL OR m.expires_at>?) AND (m.type='BAN' OR (m.type='MUTE' AND ?=1))
+          ORDER BY m.type,m.expires_at IS NULL DESC,m.expires_at DESC LIMIT 1`)
+          .bind(info.sessionId??null,info.sessionId??null,id,id,Date.now(), Number(event?.type === 'chat_message')).first<{type:string;expiresAt:number|null}>()
         if (restriction?.type === 'EXPIRED') return ws.close(4003,'Session expired')
-        if (restriction?.type === 'BAN') return ws.close(4003, 'Account restricted')
-        if (restriction?.type === 'MUTE') return this.send(ws,'error',{error:'Chat muted'})
+        if (restriction?.type === 'BAN') return this.restrict(ws,restriction.expiresAt)
+        if (restriction?.type === 'MUTE') return this.send(ws,'error',{error:'Chat muted',code:'CHAT_MUTED',expiresAt:restriction.expiresAt})
       }
       const data = event?.payload ?? {}
       // Never select a seat, sender or private cards from a client-supplied user ID.
@@ -1208,9 +1254,9 @@ export class GameTableDurableObject {
               syncResult:{type:'unchanged'}})
           info.synced=t.lobbyRevision
           ws.serializeAttachment(info)
-          const view = this.view(id)
+          const view = this.view(id,this.selection(info))
           this.privateCards(ws, id)
-          this.send(ws, 'seat_availability_bulk', { seats: this.seats(boardState(t, this.assigned(id) ?? t.tournament?.boards?.[0])) })
+          this.send(ws, 'seat_availability_bulk', { seats: this.seats(boardState(t, t.tournament?.boards?.[this.selection(info)-1])) })
           return this.send(ws, 'state_sync_response', {
             tableState: view,
             isPlayer: t.players.has(id),
@@ -1224,18 +1270,29 @@ export class GameTableDurableObject {
           if (typeof data.message === 'string' && data.message.length <= 200) {
             info.chats=(info.chats??0)+1
             ws.serializeAttachment(info)
-            if(info.chats>5||!chatAllowed(data.message))return this.send(ws,'error',{error:'Chat blocked'})
+            if(info.chats>5)return this.send(ws,'error',{error:'Chat blocked',code:'CHAT_RATE_LIMITED',
+              retryAfter:Math.max(1,Math.ceil((info.windowStart+10000-now)/1000))})
+            if(!chatAllowed(data.message))return this.send(ws,'error',{error:'Chat blocked',code:'CHAT_FILTERED'})
+            if(!t.players.has(id) && (running(t) || t.tournament?.status==='running'))
+              return this.send(ws,'error',{error:'Chat blocked',code:'SPECTATOR_CHAT_DISABLED'})
             this.broadcast('chat_message', {
               playerId: id,
               username,
               message: data.message,
               timestamp: Date.now(),
-            }, this.assigned(id)?.number ?? t.tournament?.boards?.[0]?.number)
+            }, t.tournament?.boards ? this.selection(info) : undefined)
           }
           return
         case 'spectate_table':
           if (t.players.has(id)) return this.send(ws, 'error', { error: 'Stand up first' })
-          return this.send(ws, 'spectator_joined', { tableState: this.view(id), tableId: t.tableId })
+          if(data.tableNumber!==undefined){
+            if(!Number.isInteger(data.tableNumber) || data.tableNumber<1 || data.tableNumber>(t.tournament?.boards?.length??1))
+              return this.send(ws,'error',{error:'Unknown board',code:'INVALID_TABLE_NUMBER'})
+            info.tableNumber=data.tableNumber
+            delete info.synced
+            ws.serializeAttachment(info)
+          }
+          return this.send(ws, 'spectator_joined', { tableState: this.view(id,this.selection(info)), tableId: t.tableId })
         case 'leave_spectator':
           if (!t.players.has(id)) ws.close(1000)
           return

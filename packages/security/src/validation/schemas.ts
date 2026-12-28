@@ -7,6 +7,7 @@ import { z } from 'zod';
 
 // Password validation with security requirements
 export const PasswordSchema = z.string()
+  .max(128, 'Password must be at most 128 characters')
   .min(8, 'Password must be at least 8 characters')
   .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
   .regex(/[a-z]/, 'Password must contain at least one lowercase letter')

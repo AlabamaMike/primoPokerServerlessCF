@@ -27,6 +27,8 @@ async function notes(req: IRequest, env: WorkerEnvironment) {
   try {
     if (req.method === 'POST' || req.method === 'PUT') {
       const body = await req.json<Record<string, unknown>>().catch(() => null);
+      if(typeof body?.note==='string' && body.note.length>1000)
+        return Response.json({success:false,error:{code:'NOTE_TOO_LONG',field:'note',limit:1000,message:'Note must be at most 1000 characters'}},{status:400});
       const data = CreatePlayerNoteSchema.safeParse({
         ...body,
         subjectId: subjectId ?? body?.subjectId ?? body?.playerId,

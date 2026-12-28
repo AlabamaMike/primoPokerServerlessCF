@@ -170,6 +170,15 @@ module.exports = async function adminCases(
     const opsReport = await staff('operations', admin);
     assert(opsReport.live && opsReport.platform && opsReport.finance && opsReport.costs);
     assert(!JSON.stringify(opsReport).includes(a.id));
+    const { billing } = opsReport.costs;
+    assert.equal(typeof billing.stale, 'boolean');
+    if (billing.collected === null) {
+      assert.equal(billing.summary, null);
+      assert(opsReport.alerts.includes('Cloudflare billing missing or stale'));
+    } else if (billing.summary) {
+      assert(Array.isArray(billing.summary.lines));
+      assert(!/invoice_id|hosted_invoice|receipt_id|description/.test(JSON.stringify(billing)));
+    }
     const policy = opsReport.costs.policy;
     assert.deepEqual(await staff('operations/policy', admin, policy), policy);
     console.log(

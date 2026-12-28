@@ -67,7 +67,7 @@ export function chipReport(state: WalletManagerState) {
 
 // Only aggregates cross this boundary. A completed hand is counted after the
 // lobby's replay guard. Event IDs already have a single versioned row.
-export function platformReport(sql: SqlStorage, now = Date.now()) {
+export function platformReport(sql: SqlStorage, now = Date.now(), month?: string) {
   const since = Math.floor(now / 86400000) - 92;
   const rooms = sql
     .exec(
@@ -94,5 +94,17 @@ export function platformReport(sql: SqlStorage, now = Date.now()) {
       since
     )
     .toArray();
-  return { rooms, hands, events };
+  let activePlayers = null;
+  if (month && /^20\d\d-(0[1-9]|1[0-2])$/.test(month)) {
+    const first = Date.parse(month + '-01T00:00:00Z');
+    const next = new Date(first);
+    next.setUTCMonth(next.getUTCMonth() + 1);
+    if (first / 86400000 >= since)
+      activePlayers = sql
+        .exec<{
+          n: number;
+        }>('SELECT count(DISTINCT player) n FROM breakdown WHERE day>=? AND day<?', first / 86400000, next.getTime() / 86400000)
+        .one().n;
+  }
+  return { rooms, hands, events, activePlayers };
 }

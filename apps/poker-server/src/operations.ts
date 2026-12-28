@@ -19,6 +19,7 @@ type Live = {
   lastHandAt: number | null;
 };
 type Platform = {
+  activePlayers?: number;
   rooms: {
     runningTables: number;
     waitingRooms: number;
@@ -39,7 +40,7 @@ type Finance = {
   flows: Record<string, Record<string, number>>;
 };
 
-async function liveData(env: StaffEnv, actor: string) {
+async function liveData(env: StaffEnv, actor: string, month?: string) {
   const directory = env.LOBBY_COORDINATOR.get(env.LOBBY_COORDINATOR.idFromName('main-lobby'));
   const wallet = env.WALLET_DO.get(env.WALLET_DO.idFromName('global-wallet'));
   const read = async <T>(res: Promise<Response>) => {
@@ -52,7 +53,7 @@ async function liveData(env: StaffEnv, actor: string) {
     read<Platform>(
       directory.fetch('https://internal/staff', {
         method: 'POST',
-        body: JSON.stringify({ kind: 'operations' }),
+        body: JSON.stringify({ kind: 'operations', month }),
       })
     ).catch(() => null),
     read<{ data: Finance }>(
@@ -72,42 +73,61 @@ async function liveData(env: StaffEnv, actor: string) {
   return { live, platform, finance: chips?.data ?? null, pending };
 }
 
-export async function report(env: StaffEnv, actor: string, month: string, now = Date.now()) {
+export async function report(
+  env: StaffEnv,
+  actor: string,
+  month: string,
+  now = Date.now(),
+  scheduled = false
+) {
   const start = Date.parse(month + '-01T00:00:00Z');
   const to = new Date(start);
   to.setUTCMonth(to.getUTCMonth() + 1);
   const db = env.DB;
-  const [data, settings, provider, sampled, recent, snapshots, invoice] = await Promise.all([
-    liveData(env, actor),
-    db
-      .prepare(
-        'SELECT effective,settings FROM ops_policy WHERE effective<=? ORDER BY effective DESC LIMIT 1'
-      )
-      .bind(month)
-      .first<{ effective: string; settings: string }>(),
-    db
-      .prepare('SELECT * FROM ops_meter WHERE day>=? AND day<? ORDER BY day')
-      .bind(month + '-01', to.toISOString().slice(0, 10))
-      .all<{ day: string; collected: number; usage: string }>(),
-    db
-      .prepare('SELECT * FROM ops_hour WHERE hour>=? AND hour<? ORDER BY hour')
-      .bind(start / H, to.getTime() / H)
-      .all<Hour>(),
-    db
-      .prepare(
-        `SELECT hour,sum(calls) calls,sum(errors) errors FROM ops_hour WHERE hour>=? GROUP BY hour ORDER BY hour DESC`
-      )
-      .bind(Math.floor(now / H) - 25)
-      .all<{ hour: number; calls: number; errors: number }>(),
-    db
-      .prepare('SELECT * FROM ops_snapshot WHERE hour>=? AND hour<? ORDER BY hour DESC LIMIT 744')
-      .bind(start / H, to.getTime() / H)
-      .all<{ created: number; release: string; summary: string; alerts: string }>(),
-    db
-      .prepare('SELECT collected,json_extract(months,?) AS summary FROM ops_billing WHERE id=1')
-      .bind('$."' + month + '"')
-      .first<{ collected: number; summary: string | null }>(),
-  ]);
+  const [data, settings, provider, sampled, recent, snapshots, invoice, recovery, freshness] =
+    await Promise.all([
+      liveData(env, actor, scheduled ? undefined : month),
+      db
+        .prepare(
+          'SELECT effective,settings FROM ops_policy WHERE effective<=? ORDER BY effective DESC LIMIT 1'
+        )
+        .bind(month)
+        .first<{ effective: string; settings: string }>(),
+      db
+        .prepare('SELECT * FROM ops_meter WHERE day>=? AND day<? ORDER BY day')
+        .bind(month + '-01', to.toISOString().slice(0, 10))
+        .all<{ day: string; collected: number; usage: string }>(),
+      db
+        .prepare('SELECT * FROM ops_hour WHERE hour>=? AND hour<? ORDER BY hour')
+        .bind(start / H, to.getTime() / H)
+        .all<Hour>(),
+      db
+        .prepare(
+          `SELECT hour,sum(calls) calls,sum(errors) errors FROM ops_hour WHERE hour>=? GROUP BY hour ORDER BY hour DESC`
+        )
+        .bind(Math.floor(now / H) - 25)
+        .all<{ hour: number; calls: number; errors: number }>(),
+      scheduled
+        ? Promise.resolve({ results: [] })
+        : db
+            .prepare(
+              'SELECT * FROM ops_snapshot WHERE hour>=? AND hour<? ORDER BY hour DESC LIMIT 744'
+            )
+            .bind(start / H, to.getTime() / H)
+            .all<{ created: number; release: string; summary: string; alerts: string }>(),
+      db
+        .prepare('SELECT collected,json_extract(months,?) AS summary FROM ops_billing WHERE id=1')
+        .bind('$."' + month + '"')
+        .first<{ collected: number; summary: string | null }>(),
+      db
+        .prepare(
+          `SELECT max(checked) checked,max(objects_checked) objectsChecked FROM ops_recovery WHERE verified=1 OR objects_checked IS NOT NULL`
+        )
+        .first<{ checked: number | null; objectsChecked: number | null }>(),
+      db
+        .prepare('SELECT collected FROM ops_meter ORDER BY day DESC LIMIT 1')
+        .first<number>('collected'),
+    ]);
   const policy = settings ? policySchema.parse(JSON.parse(settings.settings)) : defaults(month);
   if (policy.month !== month) {
     policy.month = month;
@@ -120,7 +140,8 @@ export async function report(env: StaffEnv, actor: string, month: string, now = 
     meters,
     sampled.results,
     data.platform?.hands ?? [],
-    data.platform?.events ?? []
+    data.platform?.events ?? [],
+    data.platform?.activePlayers
   );
   const alerts: string[] = [];
   const billing = {
@@ -150,8 +171,11 @@ export async function report(env: StaffEnv, actor: string, month: string, now = 
     prev.calls > (policy.spike * history.reduce((s, r) => s + r.calls, 0)) / history.length
   )
     alerts.push('Invocation volume spike');
-  if (!costs.lastProvider || now - costs.lastProvider > 36 * H)
-    alerts.push('Provider usage missing or stale');
+  if (!recovery?.checked || now - recovery.checked > 36 * H)
+    alerts.push('D1 recovery check missing or stale');
+  if (!recovery?.objectsChecked || now - recovery.objectsChecked > 36 * H)
+    alerts.push('Wallet and directory checkpoints missing or stale');
+  if (!freshness || now - freshness > 36 * H) alerts.push('Provider usage missing or stale');
   if (policy.budget !== null && costs.forecast !== null && costs.forecast > policy.budget)
     alerts.push('Projected budget exceeded');
   const trend = snapshots.results.map(r => ({
@@ -167,6 +191,7 @@ export async function report(env: StaffEnv, actor: string, month: string, now = 
     ...data,
     costs: { ...costs, billing },
     alerts,
+    recovery,
     trend,
     lastSampleHour: latest?.hour ?? null,
   };
@@ -175,7 +200,8 @@ export async function report(env: StaffEnv, actor: string, month: string, now = 
 export async function capture(env: StaffEnv, now = Date.now()) {
   const hour = Math.floor(now / H);
   const month = new Date(now).toISOString().slice(0, 7);
-  const r = await report(env, 'scheduled-reconciliation', month, now);
+  await checkpoint(env, now).catch(() => console.warn('Object checkpoint unavailable'));
+  const r = await report(env, 'scheduled-reconciliation', month, now, true);
   const summary = {
     online: r.live?.onlinePlayers,
     hands: r.live?.handsLastHour,
@@ -183,6 +209,9 @@ export async function capture(env: StaffEnv, now = Date.now()) {
     tournaments: r.live?.runningTournaments,
     gross: r.finance?.gross,
     held: r.finance?.held,
+    sockets: r.platform?.rooms.sockets,
+    seats: r.platform?.rooms.activeSeats,
+    notifications: r.costs.policy.notifications,
     forecast: r.costs.forecast,
   };
   const stmt = env.DB.prepare('INSERT OR REPLACE INTO ops_snapshot VALUES(?,?,?,?,?)').bind(
@@ -192,10 +221,54 @@ export async function capture(env: StaffEnv, now = Date.now()) {
     JSON.stringify(summary),
     JSON.stringify(r.alerts)
   );
-  const batch = [stmt];
+  const batch = [stmt, env.DB.prepare('DELETE FROM auth_windows WHERE until_ms<=?').bind(now)];
+  if (hour % 24 === 0)
+    batch.push(env.DB.prepare("DELETE FROM ops_recovery WHERE day<date('now','-30 days')"));
   if (hour % 24 === 0)
     for (const table of ['ops_hour', 'ops_snapshot'])
       batch.push(env.DB.prepare('DELETE FROM ' + table + ' WHERE hour<?').bind(hour - 93 * 24));
   await env.DB.batch(batch);
   if (r.alerts.length) console.warn('Operations alerts', r.alerts);
+}
+
+// The D1 job and the Worker update separate fields of the same daily row.
+// These bookmarks represent independent stores, not a distributed transaction.
+export async function checkpoint(env: StaffEnv, now: number) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  if (
+    await env.DB.prepare('SELECT objects_checked FROM ops_recovery WHERE day=?')
+      .bind(day)
+      .first<number>('objects_checked')
+  )
+    return;
+  const wallet = env.WALLET_DO.get(env.WALLET_DO.idFromName('global-wallet'));
+  const directory = env.LOBBY_COORDINATOR.get(env.LOBBY_COORDINATOR.idFromName('main-lobby'));
+  const [w, d] = await Promise.all([
+    sendWallet(
+      wallet,
+      new Request('https://wallet/wallet/staff', {
+        method: 'POST',
+        body: JSON.stringify({
+          actor: 'scheduled-reconciliation',
+          id: crypto.randomUUID(),
+          action: 'checkpoint',
+        }),
+      }),
+      env
+    ),
+    directory.fetch('https://internal/staff', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'checkpoint' }),
+    }),
+  ]);
+  if (!w.ok || !d.ok) throw Error('Checkpoint rejected');
+  const a = (await w.json<{ data: { bookmark: string } }>()).data.bookmark;
+  const b = (await d.json<{ bookmark: string }>()).bookmark;
+  if (!a || !b) throw Error('No checkpoint');
+  await env.DB.prepare(
+    `INSERT INTO ops_recovery(day,wallet,directory,objects_checked) VALUES(?,?,?,?)
+ ON CONFLICT(day) DO UPDATE SET wallet=excluded.wallet,directory=excluded.directory,objects_checked=excluded.objects_checked`
+  )
+    .bind(day, a, b, now)
+    .run();
 }

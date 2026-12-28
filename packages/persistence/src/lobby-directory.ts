@@ -100,10 +100,11 @@ export class LobbyDirectory {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
     if (path === '/staff') {
-      const {kind, id, limit, offset} = await request.json<{
-        kind:string; id:string; limit:number; offset:number
+      const {kind, id, limit, offset, month} = await request.json<{
+        kind:string; id:string; limit:number; offset:number; month?:string
       }>()
-      if (kind === 'operations') return Response.json(platformReport(this.sql))
+      if (kind === 'checkpoint') return Response.json({bookmark:await this.state.storage.getCurrentBookmark()})
+      if (kind === 'operations') return Response.json(platformReport(this.sql,Date.now(),month))
       if (kind === 'connections') return Response.json(this.sql.exec(
         'SELECT room FROM online WHERE player=? LIMIT 40',id).toArray())
       if (kind === 'rooms') return Response.json(this.sql.exec<{summary:string;updated:number}>(

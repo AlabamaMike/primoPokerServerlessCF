@@ -1,0 +1,314 @@
+// Opt-in staging benchmark. All identities are synthetic. No configurable host,
+// production credentials or financial details. Bound setup and stop on failure.
+const WebSocket = require('ws');
+const { HttpsProxyAgent } = require('https-proxy-agent');
+const { setTimeout: wait } = require('node:timers/promises');
+const { randomUUID } = require('node:crypto');
+const origin = 'https://primo-poker-server-staging.alabamamike.workers.dev';
+const proxy = process.env.HTTPS_PROXY;
+const agent = proxy ? new HttpsProxyAgent(proxy) : undefined;
+const clients = [],
+  rooms = [];
+const totals = {};
+const losses = {};
+async function recoverRamp() {
+  const lost = clients.filter(u => u.ws.readyState !== WebSocket.OPEN);
+  if (!lost.length) return;
+  console.log('Ramp socket losses', lost.length, JSON.stringify(losses));
+  check(lost.length <= Math.ceil(clients.length * 0.05), 'Excessive losses');
+  await parallel(lost, 4, async u => {
+    await wait(250 + Math.floor(Math.random() * 500));
+    await connect(u, true);
+    check((await sync(u, true)).p.syncResult.type === 'full', 'Lost state');
+  });
+}
+
+function check(ok, why) {
+  if (!ok) throw Error(why);
+}
+async function parallel(items, limit, fn) {
+  let cursor = 0,
+    error;
+  await Promise.all(
+    Array.from({ length: Math.min(items.length, limit) }, async () => {
+      while (cursor < items.length && !error) {
+        const i = cursor++;
+        try {
+          await fn(items[i], i);
+        } catch (e) {
+          error = e;
+        }
+      }
+    })
+  );
+  if (error) throw error;
+}
+async function api(path, user, body) {
+  const r = await fetch(origin + '/api/' + path, {
+    method: body ? 'POST' : 'GET',
+    redirect: 'error',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(user ? { Authorization: 'Bearer ' + user.token } : {}),
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25000),
+  });
+  check(r.ok, 'HTTP ' + r.status + ' ' + path.split('/')[0]);
+  const result = await r.json();
+  check(result.success, 'Response rejected');
+  return result.data;
+}
+function collect(key, start) {
+  (totals[key] ??= []).push(Date.now() - start);
+}
+function metrics() {
+  return Object.fromEntries(
+    Object.entries(totals).map(([name, a]) => {
+      const sorted = a.slice().sort((a, b) => a - b);
+      return [
+        name,
+        {
+          n: a.length,
+          p50: sorted[Math.floor(a.length * 0.5)],
+          p95: sorted[Math.floor(a.length * 0.95)],
+        },
+      ];
+    })
+  );
+}
+function expect(user, type, send) {
+  return new Promise((resolve, reject) => {
+    const socket = user.ws;
+    function stop() {
+      clearTimeout(timer);
+      socket.off('message', read);
+      socket.off('close', closed);
+    }
+    function closed() {
+      stop();
+      reject(Error('Closed during ' + type));
+    }
+    function read(raw) {
+      const m = raw.toString() === 'pong' ? { type: 'pong' } : JSON.parse(raw);
+      if (m.type === 'error') {
+        stop();
+        reject(Error('Rejected ' + type));
+        return;
+      }
+      if (m.type !== type) return;
+      stop();
+      resolve({ payload: m.payload, bytes: raw.length });
+    }
+    const timer = setTimeout(() => {
+      stop();
+      reject(Error('Timeout ' + type));
+    }, 20000);
+    socket.on('message', read);
+    socket.once('close', closed);
+    if (send) socket.send(typeof send === 'string' ? send : JSON.stringify(send));
+  });
+}
+async function connect(user, reconnect = false) {
+  const start = Date.now(),
+    room = user.room;
+  const ws = (user.ws = new WebSocket(
+    origin.replace('https', 'wss') + '/?tableId=' + room.id + '&token=' + user.token,
+    { agent, handshakeTimeout: 18000 }
+  ));
+  ws.on('error', () => {});
+  ws.on('close', code => {
+    if (!ws.expectedClose && user.ws === ws) losses[code] = (losses[code] ?? 0) + 1;
+  });
+  ws.on('message', raw => {
+    if (raw.toString() === 'pong') return;
+    const m = JSON.parse(raw);
+    if (m.type === 'hole_cards' && !user.seated) user.leak = true;
+  });
+  const { payload } = await expect(user, 'connection_established');
+  check(payload.playerId === user.id, 'Identity');
+  collect(reconnect ? 'reconnect' : 'connect', start);
+}
+async function sync(user, compact = false, knownVersion) {
+  const start = Date.now();
+  const { payload: p, bytes } = await expect(user, 'state_sync_response', {
+    type: 'request_state_sync',
+    payload: { compact, knownVersion },
+  });
+  check(
+    p.syncResult.type === 'unchanged' ||
+      (p.tableState && !JSON.stringify(p.tableState).includes('holeCards')),
+    'State privacy'
+  );
+  collect(compact ? 'compact' : 'sync', start);
+  return { p, bytes };
+}
+async function addRoom() {
+  const group = [];
+  await parallel(Array.from({ length: 20 }), 5, async () => {
+    const username = 'perf' + randomUUID().replaceAll('-', '').slice(0, 13);
+    const reg = await api('auth/register', null, {
+      username,
+      email: username + '@example.invalid',
+      password: randomUUID() + 'aA1!',
+    });
+    const u = { id: reg.user.id, token: reg.tokens.accessToken };
+    group.push(u);
+    clients.push(u);
+  });
+  const table = await api('tables', group[0], {
+    name: 'Staging capacity ' + randomUUID().slice(0, 8),
+    gameType: 'texas_holdem',
+    bettingStructure: 'no_limit',
+    gameFormat: 'cash',
+    maxPlayers: 2,
+    minBuyIn: 20,
+    maxBuyIn: 200,
+    smallBlind: 1,
+    bigBlind: 2,
+    timeBank: 90,
+  });
+  const room = { id: table.tableId, group };
+  rooms.push(room);
+  await parallel(group, 4, async u => {
+    u.room = room;
+    await connect(u);
+  });
+}
+async function exercise(room) {
+  const pair = room.group.slice(0, 2);
+  const path = 'tables/' + room.id;
+  for (const u of pair) {
+    u.seated = true;
+    await api(path + '/join', u, { buyIn: 100 });
+    u.joined = true;
+  }
+  const { p } = await sync(pair[0], true);
+  const actor = pair.find(u => u.id === p.tableState.activePlayerId);
+  check(actor, 'No actor');
+  const start = Date.now();
+  await expect(actor, 'hand_complete', {
+    type: 'player_action',
+    payload: { action: 'fold', expectedGameId: p.tableState.gameState.gameId },
+  });
+  collect('foldToPayout', start);
+  await settle(room);
+  for (const u of pair) {
+    u.ws.expectedClose = true;
+    u.ws.close();
+    await connect(u, true);
+  }
+}
+async function settle(room) {
+  const pair = room.group.slice(0, 2);
+  for (const u of pair)
+    if (u.joined) {
+      await api('tables/' + room.id + '/leave', u, {});
+      u.joined = false;
+    }
+  const wallets = await Promise.all(pair.map(u => api('wallet/balance', u)));
+  check(
+    wallets.every(w => w.pending === 0) && wallets.reduce((n, w) => n + w.balance, 0) === 20000,
+    'Wallet conservation'
+  );
+  room.done = true;
+}
+async function main() {
+  const max = Number(process.argv[2]);
+  check([100, 500, 1000].includes(max), 'Choose 100, 500 or 1000');
+  const health = await api('health?probe=' + randomUUID());
+  check(health.environment === 'staging' && health.status === 'healthy', 'Staging unavailable');
+  console.log('Staging build', health.version);
+  let full = 0,
+    delta = 0;
+  const pulse = setInterval(() => {
+    for (const u of clients) if (u.ws?.readyState === 1) u.ws.send('ping');
+  }, 18000);
+  try {
+    for (const target of [100, 500, 1000].filter(n => n <= max)) {
+      await parallel(Array.from({ length: (target - clients.length) / 20 }), 4, addRoom);
+      await recoverRamp();
+      check(
+        clients.length === target && clients.every(u => u.ws.readyState === 1),
+        'Unexpected disconnect during ramp'
+      );
+      console.log('Connected', target);
+      // Interleave rooms to model independent tables under load.
+      const users = Array.from({ length: 20 }, (_, i) => rooms.map(r => r.group[i])).flat();
+      await parallel(users, 32, async u => {
+        const first = await sync(u);
+        const next = await sync(u, true, first.p.currentVersion);
+        check(next.p.syncResult.type === 'unchanged', 'Unexpected version');
+        full += first.bytes;
+        delta += next.bytes;
+      });
+      await parallel(rooms, 10, async r => {
+        const u = r.group.at(-1);
+        u.ws.expectedClose = true;
+        u.ws.terminate();
+        await connect(u, true);
+        const { p } = await sync(u, true);
+        check(p.syncResult.type === 'full' && p.isSpectator, 'Reconnect snapshot');
+      });
+      await wait(5000);
+      check(
+        clients.every(u => u.ws.readyState === 1 && !u.leak),
+        'Unhealthy socket'
+      );
+      console.log('PASS tier', target, 'aggregate ms', JSON.stringify(metrics()));
+    }
+    const hold = Date.now();
+    await parallel(rooms, 4, exercise);
+    await wait(Math.max(0, 30000 - (Date.now() - hold)));
+    check(
+      clients.every(u => u.ws.readyState === 1 && !u.leak),
+      'Disconnect or privacy regression'
+    );
+    await parallel(clients, 32, u => expect(u, 'heartbeat_ack', { type: 'heartbeat' }));
+    console.log(
+      'PASS authenticated sockets',
+      max,
+      'funded seats',
+      rooms.length * 2,
+      'conserved hands',
+      rooms.length,
+      'sync byte reduction %',
+      Math.round(100 * (1 - delta / full)),
+      JSON.stringify(metrics())
+    );
+  } finally {
+    clearInterval(pulse);
+    console.log('Unplanned closes by code', JSON.stringify(losses));
+    for (const u of clients)
+      if (u.ws) {
+        u.ws.expectedClose = true;
+        u.ws.close();
+      }
+    await parallel(
+      rooms.filter(r => r.group.some(u => u.joined)),
+      3,
+      settle
+    );
+    let failed = 0;
+    await parallel(clients, 12, async u => {
+      try {
+        await api('auth/logout', u, {});
+      } catch {
+        failed++;
+      }
+    });
+    console.log('Closed sessions', clients.length - failed, 'of', clients.length);
+    check(!failed, 'Logout failure');
+  }
+}
+main()
+  .then(() => process.exit(0))
+  .catch(e => {
+    console.error(
+      'FAIL at',
+      clients.length,
+      'clients',
+      e.message.replace(/[^a-zA-Z0-9 .]/g, ' ').slice(0, 80)
+    );
+    process.exitCode = 1;
+  });

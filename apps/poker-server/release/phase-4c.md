@@ -1,0 +1,25 @@
+# Phase 4C operations and recovery
+
+## Capacity
+
+Run the **Production poker health** workflow manually with capacity 100, 500 or 1000 to run only the isolated staging workload. The default and scheduled runs check production health. The capacity job has no production credentials. It creates synthetic accounts and staging listings that remain for test history. Avoid overlapping deployments. Run from the release directory locally with Node 24 and `node --use-env-proxy capacity.cjs 1000` if a proxy is required. The origin is fixed in code.
+
+The benchmark ramps authenticated table connections in groups of 20 per table. Each client requests full and compact state, and one per room deliberately reconnects at every tier. After reaching the target each room exercises two funded players with a fold and payout. Up to four rooms perform funded transactions concurrently. Each pair must recover exactly 20,000 play chips with no frozen balance. The remaining connections watch the table. Report actual socket counts, funded hands, reconnects, unplanned closes, response times and the duration of the hold. These figures do not establish throughput for 1,000 simultaneous bettors or a maximum user limit.
+
+The admin console shows hourly samples of sockets and seats, incidents, estimated CPU by build, per-player and per-hand costs, variable overages and forecasts. Hourly samples can miss short peaks. An active player is a distinct participant dealt into a recorded hand during the month. Very old months have incomplete participation data. Averages are workload-dependent. Recheck the same traffic mix after seven complete provider days including tournament traffic. An included allowance can absorb a reduction without lowering the invoice.
+
+## Monitoring
+
+At minute 7 each hour the Worker stores a snapshot. The independent GitHub health workflow runs at minute 23. The recovery job checks for a snapshot no more than 90 minutes old, compares the enabled incident groups, and fails for a new or ongoing matching incident. The public workflow contains no alert text from D1. Open the private Operations console for incident details. Enable GitHub Actions failed-run notifications on the operator's GitHub account. Delivery depends on GitHub's recipient settings. No contacts or webhooks are stored in the application. The health probe and snapshot freshness checks cannot be silenced by the incident preferences.
+
+The login limiter uses independent five-minute windows for staff (12) and players (60). Counters contain digests of a rotating network bucket and expire through hourly cleanup. Keep the console origin isolated. WebSocket action and chat checks include the session and moderation state. Only an authenticated upgrade attaches a session. Old sockets resume with their prior attachment until reconnected.
+
+## Backup and restore
+
+Cloudflare Time Travel continuously protects D1. The scheduled job verifies database identity and foreign keys and records a daily bookmark. Once a day the Worker records independent SQLite Durable Object bookmarks for the wallet and lobby directory. Admins can retry an absent object checkpoint through Operations. The dashboard shows times only. These references have provider retention limits and are not an independent off-site archive. D1 restore alone cannot recover wallet funds, hand state or tournament progress. Treat application versions and active tables separately. See [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) and [SQLite object recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/).
+
+Run `node restore-drill.cjs` in a trusted shell with CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_D1_API_TOKEN authorized for disposable databases. The drill creates a new scratch D1, verifies identity, writes a synthetic row, obtains a bookmark, mutates the row, restores it, checks the original value and foreign keys and removes that scratch database. It accepts no existing database ID. If cleanup fails, verify the generated scratch name and ID against the create event before cleanup.
+
+For a regression, stop promotion, record current versions, and roll the affected console, server and observer back to the last tested compatible versions in Workers Deployments. Retain migration 0015 and all journals. A code rollback does not require data restoration. Confirm health, player/admin isolation and chip reconciliation.
+
+For suspected data loss, stop new play and money movement, preserve current restore points and capture incident times. Identify the affected stores and test recovery in isolation first. Coordinate the cutover across the directory, wallet, live table journals and D1. Require explicit operator approval before rewinding any live store. Revoke stale sessions, verify ledger totals, pending operations, held balances, hand receipts, player identity counts and foreign keys before resuming play. Never independently rewind a live wallet to resolve a single failed transaction.

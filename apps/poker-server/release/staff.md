@@ -63,3 +63,7 @@ Admins can open **Operations** for the live connection, table, tournament and ch
 - Rates default to a Workers Paid Standard approximation with USD 5 assigned to this project. Confirm the account plan, billing dates, shared fee allocation and effective rates before relying on these figures. The [Cloudflare pricing guide](https://developers.cloudflare.com/workers/platform/pricing/) describes plan-specific limits. An unavailable meter is excluded. Missing competing usage assumes no other demand. Use the provider sync time and observed days to assess completeness.
 
 The [Phase 4B runbook](phase-4b.md) covers counters, sampling, recovery and usage imports.
+
+## Recovery and alert preferences
+
+Admins can review incident history, hourly capacity and backup checks in Operations. The Costs settings select which incident categories trigger the hourly GitHub workflow. Save with the current UTC month to apply preferences now. The dashboard retains every warning. See the [recovery runbook](phase-4c.md).

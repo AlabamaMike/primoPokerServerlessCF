@@ -119,11 +119,18 @@ function settings(out,policy){
  for(const [key,title] of Object.entries({budget:'Monthly budget USD',fee:'Assigned fixed fee USD',invoice:'Closed month invoice share USD',spike:'Volume spike multiplier',silenceHours:'Silence threshold in hours'})){
    const l=node('label',title),input=node('input','');input.type='number';input.name=key;input.step='any';input.min='0';input.value=policy[key]??'';input.placeholder='Unset';l.append(input);form.append(l)
  }
+ const channels=node('fieldset','');channels.append(node('legend','Notify via the hourly GitHub health workflow'));
+ for(const key of ['service','games','wallet','budget','telemetry','recovery']){
+   const label=node('label',''),check=node('input','');check.type='checkbox';check.value=key;
+   check.style.display='inline';check.checked=!policy.notifications||policy.notifications.includes(key);
+   label.append(check,' '+key);channels.append(label)
+ }
+ form.append(channels,node('small','The dashboard always shows all warnings. Health probe failures and missing snapshots always trigger the workflow.'));
  const rates=node('textarea','');rates.name='overrides';rates.value=JSON.stringify(policy.overrides,null,2);rates.rows=5;
  const label=node('label','Rate overrides (JSON)');label.append(rates);form.append(label,node('button','Save settings'));
  form.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries(new FormData(form));run(async()=>{
    for(const key of Object.keys(data))data[key]=key==='overrides'?JSON.parse(data[key]):data[key]===''?null:Number(data[key]);
-   await api('admin/operations/policy',{...data,month:policy.month});await refresh();$('notice').textContent='Settings saved.'
+   await api('admin/operations/policy',{...data,month:policy.month,notifications:[...channels.querySelectorAll('input:checked')].map(x=>x.value)});await refresh();$('notice').textContent='Settings saved.'
  })};
  box.append(form);out.append(box)
 }
@@ -153,6 +160,11 @@ function operations(out,r){
  if(r.alerts.length){const msg=node('p',r.alerts.join(' · '));msg.className='alert';out.append(msg)}
  if(tab==='Operations'){
    cards(out,{'Online players':l?.onlinePlayers,'Active seats':rooms?.activeSeats,'Sockets':rooms?.sockets,'Spectators':rooms?.spectators,'Running tables':rooms?.runningTables,'Waiting rooms':rooms?.waitingRooms,'Tournaments':l?.runningTournaments,'Hands last hour':l?.handsLastHour});
+   out.append(node('h2','Recovery and incident history'),node('p','Latest Cloudflare recovery checks. Separate restore points require reconciliation before resuming play.'));
+   cards(out,{'D1 integrity and bookmark':when(r.recovery?.checked),'Wallet and directory bookmarks':when(r.recovery?.objectsChecked)});
+   out.append(button('Check object backups',()=>run(async()=>{await api('admin/operations/checkpoint',{});await refresh()})));
+   reportTable(out,'Incident history',['UTC','Build','Alerts'],r.trend.filter(x=>x.alerts.length).map(x=>[new Date(x.created).toISOString().slice(0,16),x.release,x.alerts.join(' · ')]));
+   reportTable(out,'Hourly capacity',['UTC','Online','Sockets','Active seats','Tables','Events'],r.trend.map(x=>[new Date(x.created).toISOString().slice(0,16),x.online,x.sockets,x.seats,x.tables,x.tournaments]));
    out.append(node('h2','Play chips'),node('p','Latest wallet ledger rows compared with current balances and holds. Unverified wallets predate full ledger detail.'));
    if(f){
      cards(out,{'Gross':count(f.gross),'Available':count(f.available),'Held':count(f.held),'Open holds':f.holds,'Ledger differences':f.discrepancies,'Invalid balances':f.invalid,'Unverified':f.unverified,'Pending over 5 min':r.pending});
@@ -168,12 +180,17 @@ function operations(out,r){
    out.append(node('p','Partial USD estimates · '+(c.policy.overrides&&Object.keys(c.policy.overrides).length?'Custom overrides applied':'Standard paid assumptions')+'. Last provider sync '+when(c.lastProvider)+'. Baseline '+c.activityDays+' active days'+(c.hasTournamentWindow?'':' · no completed tournament window')+'.'),
     node('p','Unmeasured · '+(c.unmeasured.join(', ')||'none')+'. Sampled traces fill request and CPU gaps. Unavailable shared usage assumes zero competing demand.'));
    settings(out,c.policy);
+   reportTable(out,'Largest variable costs',['Resource','Allocated USD','Marginal USD'],(c.topCosts||[]).map(x=>[x.metric,x.allocation,x.cost]));
+   if(!c.topCosts?.length)out.append(node('p','No measured variable overages for this period.'));
+   reportTable(out,'Highest CPU usage',['Workload','Estimated CPU ms'],c.topCpu||[]);
+   out.append(node('p','Active players are distinct participants dealt into a hand this month. Per-player costs are unavailable outside the activity window.'));
    reportTable(out,'Resource costs',['Meter','Poker units','Other usage','Included','Rate','Marginal USD','Allocated USD'],c.base.lines.map(x=>[x.metric,x.units,x.other,x.included,x.rate,x.cost,x.allocation]));
    out.append(node('p','Blended ratios use all measured hosting costs. Active time counts dealt seats and tables during completed hands. Projections assume linear traffic, constant storage and unchanged other workloads. Low confidence until representative traffic is measured.'));
    reportTable(out,'Unit economics',['Unit','Quantity','Marginal USD','Allocated USD'],c.units.map(x=>[x.unit,x.quantity,x.marginal,x.allocated]));
    reportTable(out,'Concurrency scenarios',['Players','Monthly USD','First allowance'],c.scenarios.map(x=>[x.players,x.usd,x.firstLimit]));
    reportTable(out,'Tournament fields',['UTC day','Field size','Completed','Entrants'],c.events.map(x=>[new Date(x.day*86400000).toISOString().slice(0,10),x.field,x.tournaments,x.entries]));
  }
+ reportTable(out,'Release comparison',['Build','Samples','Est. calls','CPU ms per 1,000','Mean wall ms','Over 500 ms','Errors'],(c.releases||[]).map(x=>[x.release,x.samples,x.calls,count(x.cpuPerThousand),count(x.meanWall),x.slow,x.errors]));
  reportTable(out,'Workload profile',['Workload','Build','Samples','Est. calls','CPU ms','Average wall ms','Peak ms','Over 500 ms','Errors','Rollup writes'],c.workloads.map(w=>[w.workload,w.release,w.samples,w.calls,w.cpu,Math.round(w.elapsed/w.calls),w.peak,w.slow,w.errors,w.updates]));
  reportTable(out,'D1 operations',['UTC day','Operation','Queries','Rows read','Rows written','Time ms'],c.queries.map(q=>[q.day,q.name,q.count,q.rowsRead,q.rowsWritten,q.queryDurationMs]));
  reportTable(out,'Weekly totals',['From Monday','Requests','Hands','Events','Errors'],c.weeks.map(w=>[w.week,w.calls,w.hands,w.tournaments,w.errors]));

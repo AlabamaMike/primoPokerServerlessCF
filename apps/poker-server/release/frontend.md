@@ -175,3 +175,19 @@ Older records may omit names, seat indices and actual blind posts. The participa
 `GET /api/monitoring/summary` reports aggregate counts and Unix timestamps in milliseconds. The hourly Production poker health workflow checks the production health endpoint, tournament listing, directory freshness and anonymous access denial for history and wallets. It retries twice before reporting failure in GitHub Actions. Run `node apps/poker-server/release/monitor.cjs` for the same read-only check.
 
 A stale tournament has exceeded the registration deadline by five minutes or has had no progress for ten minutes during play or settlement. Inspect table alarms and pending wallet receipts before intervention. Never issue a manual credit in response to a timeout. The table retries the original hold ID. Drain active tournaments before rolling back to a Worker that does not understand tournament seats.
+
+## Phase 4C mobile recovery
+
+Connect with the normal player access token and table ID. A table accepts at most four open sockets per player. Keep the refresh token out of URLs. An inactive tab may send the literal text frame `ping` and receive `pong` without waking the table. Handle this frame before JSON parsing. The existing JSON heartbeat still works.
+
+On resume, request the current state once. Ask for a compact snapshot with this example.
+
+```json
+{"type":"request_state_sync","payload":{"compact":true,"knownVersion":42}}
+```
+
+A full response carries `tableState`, `currentVersion`, and `syncResult.type` equal to `full`. Compact mode omits the repeated copy under `syncResult.snapshot`. The first sync after opening a socket is always full. A repeat on that socket with the exact previously synced revision can return `unchanged` with only the current revision and sync metadata. Use the existing state only when a local snapshot for that table, session and revision still exists. Otherwise omit knownVersion. Keep handling separate private hole cards. Older clients retain the full response.
+
+Include `expectedGameId` and `expectedVersion` in a player_action payload using the latest game and stateVersion. On RESYNC_REQUIRED, discard the pending action, sync and prompt again. Never replay a bet silently. A lost response might represent a committed action.
+
+Reconnect with jittered backoff starting near 500 ms and capped at 8 s within the 30 s cash grace period. Recheck credentials on close 4003. Stop on revocation or a restriction. Close 1008 can indicate an expired seat or message limit. Each socket permits 60 application messages including at most 10 syncs per 10 seconds. Binary and oversized messages close with 1009. Avoid polling. Refresh REST access tokens normally. Password sign-in is limited to 60 attempts per five-minute network window. Honor HTTP 429 and Retry-After.

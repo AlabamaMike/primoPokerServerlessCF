@@ -300,8 +300,9 @@ export class WalletManagerDurableObject {
         case '/wallet/spendable': {
           const id = url.searchParams.get('playerId')
           if (!id) return this.createErrorResponse('Player ID required')
-          const wallet = await this.getOrCreateWallet(id)
-          return Response.json({balance: wallet.balance - this.calculateFrozenAmount(id)})
+          // Viewing a profile must not mint chips or rewrite the wallet ledger.
+          const balance = this.state.wallets.get(id)?.balance ?? this.config.defaultInitialBalance
+          return Response.json({balance: balance - this.calculateFrozenAmount(id)})
         }
         case '/wallet':
           response = await this.handleGetWallet(request)
@@ -650,6 +651,8 @@ export class WalletManagerDurableObject {
     const { playerId, actor, action, amount, transactionId, id } = await request.json<{
       playerId: string; actor: string; action: string; amount?: number; transactionId?: string; id: string
     }>()
+    if (action === 'checkpoint' && actor && id && !playerId)
+      return this.createSuccessResponse({ bookmark:await this.durableObjectState.storage.getCurrentBookmark() })
     if (action === 'reconcile' && actor && id && !playerId)
       return this.createSuccessResponse(chipReport(this.state))
     if (!playerId || !actor || !id || actor === playerId) return this.createErrorResponse('Invalid target', 400)

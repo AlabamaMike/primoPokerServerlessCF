@@ -36,6 +36,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     '0012_staff_identity.sql',
     '0013_operations_telemetry.sql',
     '0014_cloudflare_billing.sql',
+    '0015_reliability.sql',
   ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
@@ -52,6 +53,8 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
   }
   for (const table of ['ops_hour', 'ops_meter', 'ops_snapshot', 'ops_policy'])
     await query('SELECT * FROM ' + table + ' LIMIT 0');
+  await query('SELECT checked,bookmark,verified,wallet,directory FROM ops_recovery LIMIT 0');
+  await query('SELECT bucket,attempts,until_ms FROM auth_windows LIMIT 0');
   await query('SELECT collected,months FROM ops_billing LIMIT 0');
   await query('SELECT id,role,key_hash,expires_at FROM staff_accounts LIMIT 0');
   await query('SELECT token_hash,staff_id,expires_at FROM staff_sessions LIMIT 0');

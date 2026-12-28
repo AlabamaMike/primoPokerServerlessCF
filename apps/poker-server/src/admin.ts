@@ -2,7 +2,7 @@ import { staffSession } from './staff-session';
 import { sendWallet } from '@primo-poker/persistence';
 import { z } from 'zod';
 
-import { report } from './operations';
+import { checkpoint, report } from './operations';
 import { policySchema } from './costs';
 export interface StaffEnv {
   VERSION?: string;
@@ -113,6 +113,12 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
   };
   const table = (id: string) => env.GAME_TABLES.get(env.GAME_TABLES.idFromName(id));
   if (get && path === 'me') return ok(session);
+  if (write && path==='operations/checkpoint') {
+    if(role!=='admin')return denied(path,'');
+    await log(path,'').run();
+    await checkpoint(env,now);
+    return ok({checked:true});
+  }
   if (path === 'operations' || path === 'operations/policy') {
     if (role !== 'admin') return denied(path, '');
     const current = new Date(now).toISOString().slice(0, 7);

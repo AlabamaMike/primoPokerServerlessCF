@@ -20,6 +20,7 @@ export function initializeActivity(sql: SqlStorage) {
     player TEXT, day INTEGER, format TEXT, hands INTEGER, wins INTEGER, paid INTEGER, net INTEGER,
     bb REAL, played INTEGER, voluntary INTEGER, raises INTEGER, showdowns INTEGER, showdownWins INTEGER,
     PRIMARY KEY(player,day,format))`)
+  sql.exec('CREATE INDEX IF NOT EXISTS breakdown_month ON breakdown(day,player)')
   sql.exec(`CREATE TABLE IF NOT EXISTS finishes (
     event TEXT, player TEXT, day INTEGER, prize INTEGER, PRIMARY KEY(event,player))`)
 }

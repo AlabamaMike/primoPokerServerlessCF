@@ -163,11 +163,16 @@ module.exports = async function adminCases(
     await staff('audit', finance, null, 403);
     for (const member of [finance, moderator, auditor]) {
       await staff('operations', member, null, 403);
+      await staff('operations/checkpoint',member,{},403);
       await staff('operations/policy', member, {}, 403);
     }
     await staff('operations?month=not-a-month', admin, null, 400);
     await staff('operations/policy', admin, { budget: -1 }, 400);
+    if(ops.hostname!=='127.0.0.1')assert((await staff('operations/checkpoint',admin,{})).checked);
     const opsReport = await staff('operations', admin);
+    if(ops.hostname!=='127.0.0.1')assert(opsReport.recovery.objectsChecked);
+    assert(Array.isArray(opsReport.costs.releases));
+    assert(!JSON.stringify(opsReport).includes('"bookmark"'));
     assert(opsReport.live && opsReport.platform && opsReport.finance && opsReport.costs);
     assert(!JSON.stringify(opsReport).includes(a.id));
     const { billing } = opsReport.costs;

@@ -17,6 +17,6 @@ Run the migration tests, build and release suite, then the isolated staff and pl
 
 Run `node capacity.cjs active 12` from the release directory. Ten staging tables concurrently buy in, raise, fold, settle, check 20,000 combined chips with zero pending chips and reconnect after each round. Choose 2–40 rounds. This exercises the funded path separately from spectator capacity. CI runs 12 rounds before production promotion and rechecks the staged modules. A failed post-upload verification restores previously recorded versions in reverse order when the deployed versions and module digests still match the candidate. A competing deployment, unknown module or unsafe downgrade to 4C after MFA enrollment requires operator review. Do not roll back migrations or rewind game and wallet stores. Recheck health, roles, player counts, ledger and foreign keys after recovery.
 
-## Optional email transport
+## Email delivery
 
-The player Worker reads RESEND_API_KEY and MAIL_FROM from per-environment secret bindings. Use a verified sender, separate staging credential and controlled test recipient. Verify delivery, expiry, address change, replay and session revocation on staging before configuring production. Never set these on the console or observer. Without both settings, email delivery returns 503 and offline recovery keys continue to work. The adapter sends only to the account address and stores only the code digest. Credential changes and verifications must use HTTPS.
+See [Cloudflare Email Sending](email.md) for sender restrictions, verification, monitoring and recovery.

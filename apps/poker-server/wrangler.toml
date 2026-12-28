@@ -155,6 +155,8 @@ dataset = "primo-poker-metrics"
 # Cron triggers for scheduled jobs
 [triggers]
 crons = [
+  "7 * * * *",         # Hourly operations snapshot
+  "*/10 * * * *",      # Scheduled tournament reminders
   "*/15 * * * *",     # Every 15 minutes - cleanup stale connections
   "0 */6 * * *",      # Every 6 hours - cleanup old hand history
   "0 2 * * *",        # Daily at 2 AM - daily maintenance
@@ -201,3 +203,8 @@ expression = "(http.request.uri.path.extension in {\"png\" \"jpg\" \"jpeg\" \"sv
 ttl = 604800  # 7 days
 cache_control = "public, max-age=604800"
 # Let wrangler handle the build with esbuild
+
+# Native transactional email. The release uploader also restricts staging recipients.
+[[send_email]]
+name = "EMAIL"
+allowed_sender_addresses = ["noreply@mail.primopoker.club","security@mail.primopoker.club","support@mail.primopoker.club","tournaments@mail.primopoker.club"]

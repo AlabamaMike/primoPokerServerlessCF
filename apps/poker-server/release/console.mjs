@@ -158,6 +158,16 @@ function accountBilling(out,billing){
  reportTable(out,'Invoice breakdown',['UTC month','Currency','Status','Invoices','Invoiced','Remaining'],
    lines.map(x=>[month,x.currency,x.status,x.count,format(x.amount,x.decimals),format(x.remaining,x.decimals)]))
 }
+function mailPanel(out,c){
+ const m=c.mail;if(!m)return;
+ const line=c.base.lines.find(x=>x.metric==='emails');
+ const sum=k=>m.daily.length?count(m.daily.reduce((n,r)=>n+r[k],0)):null;
+ out.append(node('h2','Email delivery'),node('p','Worker activity covers this environment. Cloudflare delivery for mail.primopoker.club includes both environments. Delivery means the receiving server accepted the message. Last sync '+when(m.collected)+'.'));
+ cards(out,{'Worker accepted':count(m.accepted),'Domain delivered':sum('delivered'),'Domain delivery failures':sum('deliveryFailed'),'Estimated remaining emails':count(line?.remaining),'Marginal email cost':money(line?.cost)});
+ out.append(node('p','UTC month estimate using accepted messages and shared account usage. The billing cycle, free destinations and delayed provider events can change the final charge.'));
+ reportTable(out,'Email activity',['UTC day','Template','Result','Messages'],m.local.map(x=>[x.day,x.kind,x.outcome,x.volume]));
+ reportTable(out,'Cloudflare delivery',['UTC day','Delivered','Failed','Rejected','Spam rejected','Other','Account volume estimate'],m.daily.map(x=>[x.day,x.delivered,x.deliveryFailed,x.rejected,x.spamRejected,x.other,x.accountSent]));
+}
 function operations(out,r){
  const {live:l,platform,finance:f,costs:c}=r,rooms=platform?.rooms;
  const bar=node('div','');bar.className='row';const date=node('input','');date.type='month';date.value=month;date.max=new Date().toISOString().slice(0,7);date.setAttribute('aria-label','Report month');
@@ -196,6 +206,7 @@ function operations(out,r){
    reportTable(out,'Concurrency scenarios',['Players','Monthly USD','First allowance'],c.scenarios.map(x=>[x.players,x.usd,x.firstLimit]));
    reportTable(out,'Tournament fields',['UTC day','Field size','Completed','Entrants'],c.events.map(x=>[new Date(x.day*86400000).toISOString().slice(0,10),x.field,x.tournaments,x.entries]));
  }
+ mailPanel(out,c);
  reportTable(out,'Release comparison',['Build','Samples','Est. calls','CPU ms per 1,000','Mean wall ms','Over 500 ms','Errors'],(c.releases||[]).map(x=>[x.release,x.samples,x.calls,count(x.cpuPerThousand),count(x.meanWall),x.slow,x.errors]));
  reportTable(out,'Workload profile',['Workload','Build','Samples','Est. calls','CPU ms','Average wall ms','Peak ms','Over 500 ms','Errors','Rollup writes'],c.workloads.map(w=>[w.workload,w.release,w.samples,w.calls,w.cpu,Math.round(w.elapsed/w.calls),w.peak,w.slow,w.errors,w.updates]));
  reportTable(out,'D1 operations',['UTC day','Operation','Queries','Rows read','Rows written','Time ms'],c.queries.map(q=>[q.day,q.name,q.count,q.rowsRead,q.rowsWritten,q.queryDurationMs]));

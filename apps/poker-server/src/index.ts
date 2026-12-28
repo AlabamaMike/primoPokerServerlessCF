@@ -1,3 +1,4 @@
+import { reminders } from './mail';
 import { playerSafety } from './player-safety'
 import { loginLimit } from './auth-limit'
 import { capture } from './operations'
@@ -32,6 +33,7 @@ export {
 
 // Environment interface
 interface Env {
+  EMAIL?: SendEmail;
   DB: D1Database;
   SESSION_STORE: KVNamespace;
   METRICS_NAMESPACE: KVNamespace; // For metrics storage
@@ -236,6 +238,9 @@ export default {
     switch (event.cron) {
       case '7 * * * *':
         ctx.waitUntil(capture(env));
+        break;
+      case '*/10 * * * *':
+        ctx.waitUntil(reminders(env));
         break;
       case '*/15 * * * *': // Every 15 minutes
         ctx.waitUntil(cleanupStaleConnections(env));

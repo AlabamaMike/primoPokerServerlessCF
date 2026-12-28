@@ -119,10 +119,20 @@ module.exports = async function safety({ request, staff, roles, register, query,
     return token;
   };
   if (!sessions.emailAvailable) await request('account/verify', fresh, { password }, 503);
+  const prefs = { support: true, tournaments: false };
+  await request('account/notifications', null, null, 401);
+  await request('account/notifications', fresh, prefs, 409);
   const code = await seed('verify');
   await request('account/confirm', fresh, { code });
   await request('account/confirm', fresh, { code }, 400);
   assert((await request('account/sessions', fresh)).emailVerified);
+  assert.deepEqual(await request('account/notifications', fresh), {
+    support: false,
+    tournaments: false,
+  });
+  await request('account/notifications', fresh, { support: true }, 400);
+  assert.deepEqual(await request('account/notifications', fresh, prefs), prefs);
+  assert.deepEqual(await request('account/notifications', fresh), prefs);
   const mailKey = await seed('reset');
   await request('account/reset', null, { code: mailKey, password: user.password });
   await request('account/sessions', fresh, null, 401);

@@ -3,6 +3,7 @@ import { z } from 'zod';
 // Standard paid assumptions. Included units are shared across an account.
 // Price is USD per million units except storage (GB-month).
 export const rates = {
+  emails: [3000, 350],
   requests: [10e6, 0.3],
   cpuMs: [30e6, 0.02],
   objectRequests: [1e6, 0.15],
@@ -181,7 +182,7 @@ export function costReport(
     }
     daily.push({
       day,
-      source: meter ? 'Cloudflare' : 'Sample',
+      source: meter?.collected ? 'Cloudflare' : 'Sample',
       requests: observed.requests ?? null,
       cpuMs: observed.cpuMs ?? null,
       estimatedCalls: api.length ? sum(api, h => h.calls) : null,
@@ -301,7 +302,7 @@ export function costReport(
     .sort((a, b) => b.allocation! - a.allocation!)
     .slice(0, 3);
   const first = meters
-    .filter(m => m.day.startsWith(p.month))
+    .filter(m => m.collected && m.day.startsWith(p.month))
     .sort((a, b) => b.collected - a.collected)[0];
   const weeks = new Map<
     string,

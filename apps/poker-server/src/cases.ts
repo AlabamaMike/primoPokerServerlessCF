@@ -49,7 +49,8 @@ export async function cases(
   req: Request,
   owner: string,
   agent?: Agent,
-  restricted = false
+  restricted = false,
+  onPublicUpdate?: (player: string, event: string) => Promise<void>
 ) {
   const url = new URL(req.url),
     id = url.pathname.split('/')[agent ? 4 : 3];
@@ -178,6 +179,8 @@ export async function cases(
     )
     .bind(id, revision + 1, now, staff, assignee, next, text ?? action, Number(internal))
     .run();
+  if (inserted.meta.changes && agent && !internal)
+    await onPublicUpdate?.(row.owner, id + ':' + (revision + 1));
   return inserted.meta.changes
     ? success({ id, revision: revision + 1, state: next })
     : failure(409, 'Refresh this case');

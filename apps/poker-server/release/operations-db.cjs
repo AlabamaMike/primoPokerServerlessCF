@@ -38,6 +38,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     '0014_cloudflare_billing.sql',
     '0015_reliability.sql',
     '0016_player_safety.sql',
+    '0017_email.sql',
   ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
@@ -62,6 +63,10 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     'staff_mfa',
     'security_codes',
     'player_security',
+    'mail_events',
+    'mail_preferences',
+    'mail_guard',
+    'mail_provider',
   ])
     await query('SELECT * FROM ' + table + ' LIMIT 0');
   await query('SELECT checked,bookmark,verified,wallet,directory FROM ops_recovery LIMIT 0');

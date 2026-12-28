@@ -1,6 +1,6 @@
 // Single upload implementation for automation and the connected Cloudflare API.
 // Bindings belong to the target. Never copy a staging resource into production.
-async function upload(request, base, stage, js, sha, expectedVersion) {
+async function upload(request, base, stage, js, sha, expectedVersion, testRecipient) {
   const id = 'primo-poker-server' + (stage ? '-staging' : '');
   const target = base + '/workers/scripts/' + id;
   const get = async path => (await request({ method: 'GET', path })).result;
@@ -38,12 +38,39 @@ async function upload(request, base, stage, js, sha, expectedVersion) {
   const foreign = new Set(other.bindings.map(b => b.id || b.namespace_id).filter(Boolean));
   if (old.bindings.some(b => foreign.has(b.id || b.namespace_id)))
     throw Error('Shared state across environments');
-  if (find('VERSION')?.text === sha.slice(0, 12)) return { id, sha, unchanged: true };
-  const bindings = [];
+  const currentMail = find('EMAIL');
+  if (currentMail && currentMail.type !== 'send_email') throw Error('Unexpected email binding');
+  const allowed_sender_addresses = ['noreply', 'security', 'support', 'tournaments'].map(
+    local => local + '@mail.primopoker.club'
+  );
+  const recipients = stage
+    ? testRecipient
+      ? [testRecipient]
+      : currentMail?.allowed_destination_addresses
+    : undefined;
+  if (stage && (!Array.isArray(recipients) || !recipients.length))
+    throw Error('Set a controlled staging inbox before release');
+  if (
+    find('VERSION')?.text === sha.slice(0, 12) &&
+    currentMail &&
+    JSON.stringify(currentMail.allowed_sender_addresses?.slice().sort()) ===
+      JSON.stringify(allowed_sender_addresses.slice().sort()) &&
+    JSON.stringify(currentMail.allowed_destination_addresses ?? []) ===
+      JSON.stringify(recipients ?? [])
+  )
+    return { id, sha, unchanged: true };
+  const bindings = [
+    {
+      name: 'EMAIL',
+      type: 'send_email',
+      allowed_sender_addresses,
+      ...(stage ? { allowed_destination_addresses: recipients } : {}),
+    },
+  ];
   const keep_bindings = ['secret_text', 'r2_bucket', 'analytics_engine', 'queue'];
   for (const b of old.bindings) {
     const { type, name } = b;
-    if (keep_bindings.includes(type)) continue;
+    if (keep_bindings.includes(type) || name === 'EMAIL') continue;
     if (type === 'plain_text')
       bindings.push({ name, type, text: name === 'VERSION' ? sha.slice(0, 12) : b.text });
     else if (type === 'durable_object_namespace' && !b.script_name)
@@ -53,7 +80,7 @@ async function upload(request, base, stage, js, sha, expectedVersion) {
     else throw Error('Review binding before deployment ' + name);
   }
   const md = {
-    tail_consumers: [{service:'primo-poker-observer'+(stage?'-staging':'')}],
+    tail_consumers: [{ service: 'primo-poker-observer' + (stage ? '-staging' : '') }],
     main_module: 'backend.mjs',
     compatibility_date: old.compatibility_date,
     compatibility_flags: old.compatibility_flags,

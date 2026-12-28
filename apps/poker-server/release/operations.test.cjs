@@ -394,54 +394,123 @@ test('review signals exclude tournaments and avoid assigning multi-way losses', 
   assert.equal(chatAllowed('hTTPs://example.invalid'), false);
   assert.equal(chatAllowed('s\u200bhit'), false);
 });
-test('account mail adapter sends an expiring secret to a mocked recipient and persists only a digest', async t => {
-  const { buildSync } = require('esbuild');
+function mailModule(path) {
   const file = buildSync({
-    entryPoints: ['../src/player-safety.ts'],
+    entryPoints: [path],
     bundle: true,
     write: false,
     format: 'cjs',
     platform: 'node',
     alias: { zod: require.resolve('zod') },
-    external: ['@primo-poker/security'],
+    external: ['@primo-poker/security', 'cloudflare:email'],
   }).outputFiles[0];
   const target = { exports: {} };
+  class EmailMessage {
+    constructor(from, to, raw) {
+      Object.assign(this, { from, to, raw });
+    }
+  }
   new Function('module', 'require', file.text)(target, name =>
-    name === '@primo-poker/security' ? {} : require(name)
+    name === 'cloudflare:email'
+      ? { EmailMessage }
+      : name === '@primo-poker/security'
+        ? {}
+        : require(name)
   );
-  const { deliver } = target.exports;
+  return target.exports;
+}
+test('branded mail is multipart, restricts dynamic content, stores only a code digest, and removes failed codes', async () => {
+  const { deliver } = mailModule('../src/player-safety.ts');
+  const { mime, template, send, notify } = mailModule('../src/mail.ts');
   const db = new DatabaseSync(':memory:');
   db.exec(
-    "CREATE TABLE players(id TEXT PRIMARY KEY); INSERT INTO players VALUES ('test'); CREATE TABLE sessions(player_id,expires_at); CREATE TABLE staff_restrictions(player_id,applied_at);"
+    "CREATE TABLE players(id TEXT PRIMARY KEY,email TEXT); INSERT INTO players VALUES ('test','player@example.com'); CREATE TABLE sessions(player_id,expires_at); CREATE TABLE staff_restrictions(player_id,applied_at);"
   );
-  db.exec(require('node:fs').readFileSync('../migrations/0016_player_safety.sql', 'utf8'));
+  for (const file of ['0016_player_safety', '0017_email'])
+    db.exec(require('node:fs').readFileSync('../migrations/' + file + '.sql', 'utf8'));
+  const messages = [];
   const env = {
+    ENVIRONMENT: 'staging',
     DB: {
       prepare: sql => ({
-        bind: (...args) => ({ run: () => ({ meta: db.prepare(sql).run(...args) }) }),
+        bind: (...args) => ({
+          run: () => ({ meta: db.prepare(sql).run(...args) }),
+          first: key => db.prepare(sql).get(...args)?.[key],
+        }),
       }),
     },
-    MAIL_FROM: 'staff@example.invalid',
-    RESEND_API_KEY: 'mock',
+    EMAIL: {
+      send: async m => {
+        messages.push(m);
+      },
+    },
   };
-  let sent = 0;
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    sent++;
-    assert.equal(url, 'https://api.resend.com/emails');
-    const { to, text } = JSON.parse(options.body);
-    assert.deepEqual(to, ['player@example.invalid']);
-    const key = text.match(/[a-f0-9]{48}/)[0];
-    const row = db
-      .prepare("SELECT digest,expires FROM security_codes WHERE player='test' AND purpose=?")
-      .get(sent === 1 ? 'verify' : 'reset');
-    assert.equal(row.digest, require('node:crypto').createHash('sha256').update(key).digest('hex'));
-    assert(row.expires > Date.now() && row.expires <= Date.now() + 900000);
-    return new Response(null, { status: sent === 1 ? 200 : 403 });
-  });
-  assert(await deliver(env, 'test', 'player@example.invalid', 'verify'));
-  assert(await deliver(env, 'test', 'player@example.invalid', 'verify'));
-  assert.equal(sent, 1);
-  assert.equal(await deliver(env, 'test', 'player@example.invalid', 'reset'), false);
+  const to = 'player@example.com';
+  assert(await deliver(env, 'test', to, 'verify'));
+  assert(await deliver(env, 'test', to, 'verify'));
+  assert.equal(messages.length, 1);
+  const [{ from, raw }] = messages;
+  assert.equal(from, 'noreply@mail.primopoker.club');
+  assert(raw.includes('Subject: [Staging] Primo Poker | Verify your email'));
+  const [plain, html] = raw
+    .split('Content-Transfer-Encoding: base64\r\n\r\n')
+    .slice(1)
+    .map(x => Buffer.from(x.split('\r\n--')[0], 'base64').toString());
+  const key = plain.match(/[a-f0-9]{48}/)[0];
+  assert(html.includes(key) && html.includes('♠') && html.includes('15 minutes'));
+  assert.throws(() => mime(to + '\r\nBcc: x@example.com', template('security', false)));
+  assert.throws(() => template('reset', false, '<script>'));
+  assert(!template('tournament', false).subject.includes('Staging'));
+  const row = db.prepare('SELECT digest,expires FROM security_codes').get();
+  assert.equal(row.digest, require('node:crypto').createHash('sha256').update(key).digest('hex'));
+  assert(row.expires > Date.now() && row.expires <= Date.now() + 900000);
+  db.exec('INSERT INTO player_security(player,verified_email) SELECT id,email FROM players');
+  await notify(env, 'test', 'support', 'a');
+  assert.equal(messages.length, 1);
+  db.exec('INSERT INTO mail_preferences SELECT id,email,1,1 FROM players');
+  for (const kind of ['tournament', 'support']) {
+    await notify(env, 'test', kind, 'b');
+    await notify(env, 'test', kind, 'b');
+  }
+  assert.equal(messages.length, 3);
+  db.exec("UPDATE players SET email='other@example.com'");
+  await notify(env, 'test', 'support', 'c');
+  assert.equal(messages.length, 3);
+  for (let n = 0; n < 6; n++) assert.equal(await send(env, to, 'security'), n < 5);
+  env.EMAIL.send = async () => {
+    throw Object.assign(Error('hidden'), { code: 'E_RECIPIENT_SUPPRESSED' });
+  };
+  assert.equal(await deliver(env, 'test', to, 'reset'), false);
   assert.equal(db.prepare('SELECT count(*) n FROM security_codes').get().n, 1);
+  assert.equal(
+    db.prepare("SELECT SUM(volume) n FROM mail_events WHERE outcome IN ('blocked','limited')").get()
+      .n,
+    2
+  );
+  assert(!JSON.stringify(db.prepare('SELECT * FROM mail_guard').all()).includes(to));
   db.close();
+});
+test('mail cost shares the allowance and delivery reports exclude other domains and avoid duplicate counts', () => {
+  const { summarize } = require('./mail-metrics.cjs');
+  const date = '2026-05-06';
+  const row = (status, count, sendingDomain = 'mail.primopoker.club') => ({
+    count,
+    dimensions: { date, status, sendingDomain },
+  });
+  const summary = summarize(
+    [
+      row('delivered', 3),
+      row('sent', 4),
+      row('deliveryFailed', 1),
+      row('delivered', 2, 'elsewhere.example'),
+    ],
+    date,
+    date
+  )[date];
+  assert.equal(summary.accountSent, 6);
+  assert.equal(summary.delivered, 3);
+  assert.equal(summary.deliveryFailed, 1);
+  assert.throws(() => summarize([row('delivered', -1)], date, date));
+  assert.equal(price({ emails: 3000 }, {}, policy).marginal, 0);
+  assert.equal(price({ emails: 1000 }, { emails: 4000 }, policy).marginal, 0.35);
 });

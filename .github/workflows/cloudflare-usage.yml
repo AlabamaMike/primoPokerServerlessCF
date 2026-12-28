@@ -18,14 +18,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Import yesterday's aggregates for each environment
-        working-directory: apps/poker-server/release
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_ANALYTICS_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_API_TOKEN }}
-          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
-        run: |
-          node collector.cjs stage
       - name: Verify account invoices in staging only
         if: ${{ !cancelled() }}
         working-directory: apps/poker-server/release
@@ -34,4 +26,43 @@ jobs:
           CLOUDFLARE_ANALYTICS_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_API_TOKEN }}
           CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
           CLOUDFLARE_BILLING_API_TOKEN: ${{ secrets.CLOUDFLARE_BILLING_API_TOKEN }}
-        run: node billing.cjs stage
+        run: |
+          node <<'NODE'
+          const e=process.env;
+          async function call(path,token,sql){
+            const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+e.CLOUDFLARE_ACCOUNT_ID+path,{
+              method: sql?'POST':'GET',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+              body:sql?JSON.stringify({sql}):undefined});
+            if (!r.ok) throw Error();
+            const json=await r.json();
+            if(!json.success)throw Error();
+            return json.result;
+          }
+          (async()=>{
+            const server=await call('/workers/scripts/primo-poker-server-staging/settings',e.CLOUDFLARE_ANALYTICS_API_TOKEN);
+            const db=server.bindings.find(x=>x.name==='DB').id;
+            if(server.bindings.find(x=>x.name==='ENVIRONMENT').text!=='staging')throw Error();
+            const r=await call('/d1/database/'+db+'/query',e.CLOUDFLARE_D1_API_TOKEN,'SELECT months FROM ops_billing WHERE id=1');
+            const months=JSON.parse(r[0].results[0].months);
+            let records=[];
+            for(let i=1;i<=250;i++){
+              const rows=await call('/billing/history?per_page=20&page='+i,e.CLOUDFLARE_BILLING_API_TOKEN);
+              records.push(...rows);
+              if(rows.length<20)break;
+              if(i===250)throw Error();
+            }
+            let count=0;
+            for(const [month,summary] of Object.entries(months)){
+              const rows=records.filter(x=>new Date(x.occurred_at).toISOString().startsWith(month));
+              if(rows.length!==summary.lines.reduce((n,x)=>n+x.count,0))throw Error();
+              for(const line of summary.lines){
+                const part=rows.filter(x=>x.type.toLowerCase()==='invoice' && x.status.toLowerCase()===line.status && x.currency.toUpperCase()===line.currency);
+                const value=key=>Math.round(part.reduce((n,x)=>n+x[key],0)*10**line.decimals);
+                if(value('amount')!==line.amount||value('amount_to_pay')!==line.remaining||part.length!==line.count)throw Error();
+                count+=part.length;
+              }
+            }
+            if(!count||Object.keys(months).length!==13)throw Error();
+            console.log('Verified Cloudflare totals independently for all 13 staging months');
+          })().catch(()=>{console.error('Cross-check failed');process.exitCode=1})
+          NODE

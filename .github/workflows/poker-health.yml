@@ -30,7 +30,7 @@ jobs:
         run: node apps/poker-server/release/monitor.cjs
 
   recovery:
-    if: github.ref == 'refs/heads/feature/phase-4c' && github.event_name == 'workflow_dispatch' && inputs.capacity == 'off'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.capacity == 'off')
     environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 4
@@ -46,7 +46,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ANALYTICS_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_API_TOKEN }}
           CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
-        run: node apps/poker-server/release/recovery.cjs stage
+        run: node apps/poker-server/release/recovery.cjs production
 
   capacity:
     if: github.event_name == 'workflow_dispatch' && inputs.capacity != 'off'

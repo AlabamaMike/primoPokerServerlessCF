@@ -1,40 +1,37 @@
 name: Reconcile Cloudflare usage
-on: workflow_dispatch
-permissions: {}
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
-  schema:
+  reconcile:
     if: github.ref == 'refs/heads/test/billing-response-shape'
-    runs-on: ubuntu-latest
     environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Read billing schema only
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Import yesterday's aggregates for each environment
+        working-directory: apps/poker-server/release
         env:
-          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          BILLING: ${{ secrets.CLOUDFLARE_BILLING_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ANALYTICS_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_API_TOKEN }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
         run: |
-          node <<'NODE'
-          const {ACCOUNT,BILLING}=process.env;
-          if(!ACCOUNT||!BILLING) throw Error('Missing billing credentials');
-          (async()=>{
-          const ids=new Set(),inv=new Set();for(let page=1;page<=10;page++){ const endpoint='billing/history?page='+page+'&per_page=50';
-            const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+ACCOUNT+'/'+endpoint,{headers:{Authorization:'Bearer '+BILLING},redirect:'error'});
-            const b=await r.json().catch(()=>({}));
-            console.log('Schema',endpoint.split('?')[0],r.status,b.success,Array.isArray(b.result),!!b.result_info);
-            if(!Array.isArray(b.result))continue;
-            const rows=b.result;
-            const fields=['action','type','status','amount','occurred_at','amount_to_pay','id','invoice_id','currency','workersRequests','workersKVReads','ts','rate_plan','price'];
-            console.log('Shape',fields.filter(k=>rows.some(x=>k in x)).map(k=>k+'='+typeof rows.find(x=>k in x)[k]).join(' '));
-            if(!rows.length) break;
-              const safe=v=>/^[a-zA-Z_ -]{1,24}$/.test(v)?v:'other';
-              console.log('Enums', [...new Set(rows.map(x=>safe(x.type)+'/'+safe(x.status)))].join(','),rows.some(x=>ids.has(x.id)),rows.some(x=>inv.has(x.invoice_id)),new Set(rows.map(x=>x.invoice_id)).size===rows.length,rows.every(x=>x.amount_to_pay===0),rows.every(x=>x.amount===x.amount_to_pay),rows.every(x=>Number.isSafeInteger(Math.round(x.amount*100))&&Math.abs(x.amount*100-Math.round(x.amount*100))<1e-6),rows.every(x=>Date.parse(x.occurred_at)<Date.now()-400*86400000));
-              for(const x of rows){ids.add(x.id);inv.add(x.invoice_id)}
-              if(rows.length<50||rows.every(x=>Date.parse(x.occurred_at)<Date.now()-400*86400000))break;
-              if(endpoint.includes('history')){
-              const allowed=new Set(['charge','invoice','subscription','payment','refund','credit','credit_note','paid','open','completed','active','failed','pending','succeeded','success','void','voided','unpaid','past_due','refunded','canceled','cancelled','purchase','adjustment','debit','balance','renewal','other']);
-              const kind=k=>allowed.has(String(k).toLowerCase())?String(k).toLowerCase():'unknown';
-              console.log('Kinds',[...new Set(rows.map(x=>[kind(x.type),kind(x.action),kind(x.status)].join('/')))].join(' '));
-              console.log('Pagination',Object.keys(b.result_info??{}).filter(k=>['page','count','per_page','total_count','total_pages'].includes(k)).join(' '));
-              console.log('History checks',JSON.stringify({allIds:rows.every(x=>!!x.id),invoiceIds:rows.every(x=>!!x.invoice_id),allDates:rows.every(x=>Number.isFinite(Date.parse(x.occurred_at))),allCurrency:rows.every(x=>/^[a-zA-Z]{3}$/.test(x.currency)),signedCredits:rows.some(x=>x.amount<0),more:rows.length>=50}));
-            }
-          }})().catch(()=>{process.exitCode=1});
-          NODE
+          node collector.cjs stage
+      - name: Verify account invoices in staging only
+        if: ${{ !cancelled() }}
+        working-directory: apps/poker-server/release
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ANALYTICS_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_API_TOKEN }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+          CLOUDFLARE_BILLING_API_TOKEN: ${{ secrets.CLOUDFLARE_BILLING_API_TOKEN }}
+        run: node billing.cjs stage

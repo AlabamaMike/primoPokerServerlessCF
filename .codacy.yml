@@ -1,0 +1,6 @@
+---
+engines:
+  # Cloudflare D1 uses SQLite. TSQLLint requires SQL Server-only SET statements.
+  tsqllint:
+    exclude_paths:
+      - "apps/poker-server/migrations/*.sql"

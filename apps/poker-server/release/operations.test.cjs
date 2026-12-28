@@ -226,3 +226,122 @@ test('collector isolates stage usage, collapses unrelated usage, preserves missi
   assert(stored.missing.includes('queue'));
   assert(!JSON.stringify(stored).includes('private-other'));
 });
+
+test('release summaries normalize activity and price a distinct dealt player once', () => {
+  const now = Date.parse('2026-05-10T12:00:00Z');
+  const hour = now / 3600000;
+  const samples = [
+    {
+      hour,
+      release: 'a',
+      workload: 'api.tables',
+      samples: 1,
+      calls: 8,
+      cpu: 10,
+      elapsed: 80,
+      errors: 0,
+      slow: 0,
+    },
+    {
+      hour,
+      release: 'b',
+      workload: 'api.tables',
+      samples: 2,
+      calls: 16,
+      cpu: 10,
+      elapsed: 160,
+      errors: 1,
+      slow: 0,
+    },
+  ];
+  const result = costReport(now, policy, [], samples, [], [], 2);
+  assert.equal(result.releases.length, 2);
+  assert.equal(result.releases.find(x => x.release === 'b').cpuPerThousand, 625);
+  assert.deepEqual(result.topCpu, [['api.tables', 20]]);
+  assert.equal(result.units.find(x => x.unit === 'activePlayer').allocated, 2.5);
+  assert(!policySchema.safeParse({ ...policy, notifications: ['custom-url'] }).success);
+});
+
+test('staff and player sign-in windows are isolated, bounded and reset without storing network addresses', async t => {
+  const { loginLimit } = load('../src/auth-limit.ts');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(
+    'CREATE TABLE players(username,email);CREATE TABLE sessions(expires_at);CREATE TABLE staff_audit(outcome,created)'
+  );
+  const sql = require('node:fs').readFileSync('../migrations/0015_reliability.sql', 'utf8');
+  db.exec(sql);
+  db.exec(sql);
+  const adapter = {
+    prepare: sql => ({ bind: (...args) => ({ first: () => db.prepare(sql).get(...args) }) }),
+  };
+  const req = new Request('https://example.invalid', {
+    headers: { 'CF-Connecting-IP': '192.0.2.5' },
+  });
+  for (let i = 0; i < 12; i++) assert.equal(await loginLimit(req, adapter, true, 10), undefined);
+  const limit = await loginLimit(req, adapter, true, 11);
+  assert.equal(limit.status, 429);
+  assert.equal(limit.headers.get('Retry-After'), '300');
+  assert.equal(await loginLimit(req, adapter, false, 12), undefined);
+  assert.equal(await loginLimit(req, adapter, true, 300000), undefined);
+  const rows = db.prepare('SELECT bucket,attempts FROM auth_windows').all();
+  assert.equal(rows.length, 3);
+  assert(rows.every(x => /^[0-9a-f]{64}$/.test(x.bucket)));
+  const plan = db
+    .prepare(
+      'EXPLAIN QUERY PLAN ' +
+        require('node:fs')
+          .readFileSync('../../../packages/api/src/routes.ts', 'utf8')
+          .match(
+            /SELECT 1 FROM players WHERE username = \? COLLATE NOCASE\s+UNION ALL SELECT 1 FROM players WHERE email = \? COLLATE NOCASE/
+          )[0]
+    )
+    .all('a', 'b');
+  assert(
+    plan.some(x => x.detail.includes('player_name_nocase')) &&
+      plan.some(x => x.detail.includes('player_email_nocase'))
+  );
+});
+
+test('incident preferences apply to operations alerts, never to a lost heartbeat', () => {
+  const { incidents } = require('./recovery.cjs');
+  const row = {
+    created: 100,
+    summary: JSON.stringify({ notifications: ['budget'] }),
+    alerts: JSON.stringify([
+      'Wallet unavailable',
+      'Projected budget exceeded',
+      'Projected budget exceeded',
+    ]),
+  };
+  assert.deepEqual(incidents(row, 200), ['budget']);
+  assert.deepEqual(incidents({ ...row, summary: '{}' }, 200), ['service', 'budget']);
+  assert.deepEqual(incidents(row, 6000000), ['snapshot']);
+  assert.deepEqual(incidents(null, 200), ['snapshot']);
+});
+test('a failed integrity check cannot record a healthy daily D1 backup or touch production', async () => {
+  const { inspect } = require('./recovery.cjs');
+  let writes = 0;
+  const req = async (path, body) => {
+    if (path.endsWith('settings')) {
+      const name = path.includes('-staging') ? 'staging' : 'production';
+      return {
+        result: {
+          bindings: [
+            { name: 'DB', type: 'd1', id: name },
+            { name: 'ENVIRONMENT', text: name },
+          ],
+        },
+      };
+    }
+    assert(path.startsWith('/d1/database/staging/'));
+    if (path.endsWith('bookmark')) return { success: true, result: { bookmark: 'private' } };
+    if (body.sql.startsWith('INSERT')) writes++;
+    return {
+      success: true,
+      result: [{ success: true, results: body.sql.startsWith('PRAGMA') ? [{}] : [] }],
+    };
+  };
+  await assert.rejects(inspect(req, true), /Foreign key/);
+  assert.equal(writes, 0);
+});

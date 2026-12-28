@@ -85,6 +85,11 @@ interface Identity {
   playerId: string
   username: string
   socketId: string
+  sessionId?: string
+  windowStart?: number
+  messages?: number
+  syncs?: number
+  synced?: number
 }
 const grace = 30_000
 const idle = 120_000
@@ -101,7 +106,11 @@ export class GameTableDurableObject {
       WALLET_HMAC_SECRET: string
       LOBBY_COORDINATOR: DurableObjectNamespace
     }
-  ) {}
+  ) {
+    // Opt-in liveness frames are answered by Cloudflare during hibernation.
+    if (typeof WebSocketRequestResponsePair !== 'undefined')
+      durableObjectState.setWebSocketAutoResponse?.(new WebSocketRequestResponsePair('ping','pong'))
+  }
 
   private lastOnline?: string
 
@@ -863,7 +872,7 @@ export class GameTableDurableObject {
       await this.due()
       const id = request.headers.get('X-Player-ID')!
       const username = request.headers.get('X-Username')!
-      if (request.headers.get('Upgrade') === 'websocket') return this.connect(id, username)
+      if (request.headers.get('Upgrade') === 'websocket') return this.connect(id, username, request.headers.get('X-Session-ID') ?? undefined)
       if (path.startsWith('/tournament')) {
         const t = this.state
         const event = t.tournament
@@ -1043,7 +1052,7 @@ export class GameTableDurableObject {
     if (cards?.length && game) this.send(ws, 'hole_cards', { cards, gameId: game.gameId })
   }
 
-  private async connect(playerId: string, username: string) {
+  private async connect(playerId: string, username: string, sessionId?: string) {
     const t = this.state,
       p = t.players.get(playerId)
     if (!playerId || !username || p?.leaving) return failure('Invalid player', 403)
@@ -1054,8 +1063,9 @@ export class GameTableDurableObject {
     const pair = new WebSocketPair()
     const ws = pair[1]
     const existing = this.sockets().filter(s => s.info.playerId === playerId)
+    if (existing.length >= 4) return failure('Too many connections for this seat', 429)
     const socketId = crypto.randomUUID()
-    ws.serializeAttachment({ playerId, username, socketId })
+    ws.serializeAttachment({ playerId, username, socketId, sessionId })
     this.durableObjectState.acceptWebSocket(ws)
     if (p) {
       p.socketIds = [...existing.map(s => s.info.socketId), socketId]
@@ -1112,24 +1122,46 @@ export class GameTableDurableObject {
   async webSocketMessage(ws: WebSocket, message: string) {
     await this.durableObjectState.blockConcurrencyWhile(async () => {
       const info = ws.deserializeAttachment() as Identity
-      if (!info || !(await this.load())) return
-      await this.due()
-      if (!this.authorized(info)) return ws.close(1008, 'Seat expired')
-      const { playerId: id, username } = info
-      const t = this.state
+      if (!info) return ws.close(1008,'Seat expired')
+      if (typeof message !== 'string' || message.length > 8192) return ws.close(1009,'Message too large')
+      const now=Date.now()
+      if(!info.windowStart || now-info.windowStart>=10000) {
+        info.windowStart=now
+        info.messages=0
+        info.syncs=0
+      }
+      info.messages=(info.messages ?? 0)+1
+      if(info.messages>60)return ws.close(1008,'Message rate exceeded')
+      ws.serializeAttachment(info)
       let event
       try {
         event = JSON.parse(message)
       } catch {
-        return this.send(ws, 'error', { error: 'Invalid JSON' })
+        if(await this.load()) this.send(ws,'error',{error:'Invalid JSON'})
+        return
       }
+      const sync=event?.type==='request_state_sync'||event?.type==='sync_state'
+      if (sync) {
+        info.syncs=(info.syncs??0)+1
+        if(info.syncs>10)return ws.close(1008,'Sync rate exceeded')
+        ws.serializeAttachment(info)
+      }
+      if (!(await this.load())) return
+      await this.due()
+      if (!this.authorized(info)) return ws.close(1008, 'Seat expired')
+      const { playerId: id, username } = info
+      const t = this.state
       // Recheck existing connections even when the presence index missed
       // a tab. Reject restricted inputs before any player action or chat.
       if (this.env.DB) {
-        const restriction = await this.env.DB.prepare(`SELECT type FROM account_restrictions
-          WHERE player_id=? AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>?)
-          AND (type='BAN' OR (type='MUTE' AND ?=1)) ORDER BY type LIMIT 1`)
-          .bind(id, Date.now(), Number(event?.type === 'chat_message')).first<{type:string}>()
+        const restriction = await this.env.DB.prepare(`SELECT
+          CASE WHEN ? IS NOT NULL AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=? AND player_id=?
+            AND expires_at>datetime('now')) THEN 'EXPIRED'
+          ELSE (SELECT type FROM account_restrictions WHERE player_id=? AND status='ACTIVE'
+          AND (expires_at IS NULL OR expires_at>?) AND (type='BAN' OR (type='MUTE' AND ?=1))
+          ORDER BY type LIMIT 1) END AS type`)
+          .bind(info.sessionId??null,info.sessionId??null,id,id,Date.now(), Number(event?.type === 'chat_message')).first<{type:string}>()
+        if (restriction?.type === 'EXPIRED') return ws.close(4003,'Session expired')
         if (restriction?.type === 'BAN') return ws.close(4003, 'Account restricted')
         if (restriction?.type === 'MUTE') return this.send(ws,'error',{error:'Chat muted'})
       }
@@ -1140,6 +1172,9 @@ export class GameTableDurableObject {
       let result: Response
       switch (event?.type) {
         case 'player_action':
+          if ((data.expectedVersion !== undefined && data.expectedVersion !== t.lobbyRevision) ||
+              (data.expectedGameId !== undefined && data.expectedGameId !== (this.assigned(id)?.game ?? t.game)?.gameId))
+            return this.send(ws,'error',{error:'Stale action',code:'RESYNC_REQUIRED'})
           result = await this.action(id, data.action, data.amount, ws)
           break
         case 'join_table':
@@ -1162,6 +1197,14 @@ export class GameTableDurableObject {
           return this.send(ws, 'heartbeat_ack', { timestamp: Date.now() })
         case 'sync_state':
         case 'request_state_sync': {
+          // A fresh connection always gets its own full snapshot and private
+          // cards. Only the same socket can confirm an unchanged snapshot.
+          if (data.compact === true && info.synced !== undefined &&
+              info.synced === t.lobbyRevision && data.knownVersion === t.lobbyRevision)
+            return this.send(ws,'state_sync_response',{currentVersion:t.lobbyRevision,
+              syncResult:{type:'unchanged'}})
+          info.synced=t.lobbyRevision
+          ws.serializeAttachment(info)
           const view = this.view(id)
           this.privateCards(ws, id)
           this.send(ws, 'seat_availability_bulk', { seats: this.seats(boardState(t, this.assigned(id) ?? t.tournament?.boards?.[0])) })
@@ -1170,7 +1213,7 @@ export class GameTableDurableObject {
             isPlayer: t.players.has(id),
             isSpectator: t.spectators.has(id),
             currentVersion: t.lobbyRevision,
-            syncResult: { type: 'full', snapshot: view },
+            syncResult: data.compact === true ? {type:'full'} : { type: 'full', snapshot: view },
             playerData: view.players.find(p => p.id === id),
           })
         }

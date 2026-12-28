@@ -203,7 +203,8 @@ export class PokerAPIRoutes {
           INSERT INTO players (id, username, email, password_hash, password_salt, chip_count, status, is_dealer, time_bank, created_at, updated_at)
           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (
-            SELECT 1 FROM players WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+            SELECT 1 FROM players WHERE username = ? COLLATE NOCASE
+            UNION ALL SELECT 1 FROM players WHERE email = ? COLLATE NOCASE
           )
         `);
         
@@ -388,10 +389,10 @@ export class PokerAPIRoutes {
       const db = request.env.DB;
       const changed = await db.prepare(
         'UPDATE players SET username=COALESCE(?,username), email=COALESCE(?,email), updated_at=? ' +
-        'WHERE id=? AND NOT EXISTS (SELECT 1 FROM players WHERE id<>? AND ' +
-        '(username=? COLLATE NOCASE OR email=? COLLATE NOCASE))'
+        'WHERE id=? AND NOT EXISTS (SELECT 1 FROM players WHERE id<>? AND username=? COLLATE NOCASE ' +
+        'UNION ALL SELECT 1 FROM players WHERE id<>? AND email=? COLLATE NOCASE)'
       ).bind(name.data ?? null, email.data ?? null, new Date().toISOString(), id, id,
-        name.data ?? null, email.data ?? null).run();
+        name.data ?? null, id, email.data ?? null).run();
       const player = await new D1PlayerRepository(db).findById(id);
       if (!player) return this.errorResponse('Player not found', 404);
       if (!changed.meta.changes) return this.errorResponse('Username or email already exists', 409);

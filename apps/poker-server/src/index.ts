@@ -1,3 +1,4 @@
+import { loginLimit } from './auth-limit'
 import { capture } from './operations'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { admin } from './admin'
@@ -112,6 +113,10 @@ export default {
         return handleWebSocketUpgrade(request, env);
       }
 
+      if (request.method==='POST' && /^\/api\/auth\/login\/?$/i.test(url.pathname)) {
+        const limited = await loginLimit(request,env.DB,false)
+        if (limited) return limited
+      }
       // Handle API routes
       if (url.pathname.startsWith('/api/')) {
         // Apply global request size limit for POST/PUT/PATCH requests
@@ -165,7 +170,7 @@ export default {
         const response = await apiRoutes.getRouter().handle(extendedRequest, env, ctx);
         
         // Keep live occupancy, friendships and changes to profile visibility out of caches.
-        if (response.status !== 101 && /^\/api\/(tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
+        if (response.status !== 101 && /^\/api\/(auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
           const live = new Response(response.body, response);
           live.headers.set('Cache-Control', 'private, no-store');
           live.headers.set('Access-Control-Allow-Origin', '*');
@@ -260,99 +265,27 @@ async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Respo
   const token = url.searchParams.get('token') || undefined;
   const tableId = url.searchParams.get('tableId') || undefined;
 
-  logger.info('[WS] Upgrade request received', {
-    path: url.pathname,
-    hasToken: !!token,
-    tokenLength: token?.length || 0,
-    tableId: tableId || '',
-    origin: request.headers.get('origin') || '',
-    upgrade: request.headers.get('upgrade') || ''
-  });
-
-  // Validate required parameters
-  if (!token) {
-    logger.error('[WS] Missing token parameter');
-    return new Response('Missing token parameter', { status: 400 });
-  }
-
-  if (!tableId) {
-    logger.error('[WS] Missing tableId parameter');
-    return new Response('Missing tableId parameter', { status: 400 });
-  }
-
-  // Validate tableId is not a special route
-  if (tableId === 'lobby' || tableId === 'undefined' || tableId === 'null') {
-    logger.error('[WS] Invalid tableId', undefined, { tableId });
-    return new Response(`Invalid tableId: ${tableId}. WebSocket connections are only supported for game tables.`, { status: 400 });
-  }
-
-  // Validate JWT token using AuthenticationManager
-  let decodedPayload: any;
-  
+  if (!token || token.length > 4096 || !tableId || !/^[a-zA-Z0-9_-]{1,96}$/.test(tableId) ||
+      ['lobby','undefined','null'].includes(tableId)) return new Response('Invalid connection parameters',{status:400})
   try {
-    logger.info('[WS] Validating token for table', { tableId });
-    
-    // Initialize authentication manager
-    const authManager = new (await import('@primo-poker/security')).AuthenticationManager(env.JWT_SECRET, env.DB);
-    
-    // Verify the JWT token
-    const verifyResult = await authManager.verifyAccessToken(token);
-    
-    if (!verifyResult.valid || !verifyResult.payload) {
-      logger.error('[WS] Token verification failed', undefined, { error: verifyResult.error });
-      return new Response(verifyResult.error || 'Invalid token', { status: 401 });
-    }
-    
-    decodedPayload = verifyResult.payload;
-    logger.info('[WS] Token verified for user', { userId: decodedPayload.userId, username: decodedPayload.username });
-
-    // Get or create GameTable Durable Object
-    const gameTableId = env.GAME_TABLES.idFromName(tableId);
-    const gameTable = env.GAME_TABLES.get(gameTableId);
-
-    logger.info('[WS] Forwarding to GameTable Durable Object', { gameTableId: gameTableId.toString() });
-
-    // Forward WebSocket upgrade request to the GameTable Durable Object
-    // We need to preserve the WebSocket upgrade headers and add authentication info
+    const auth = new (await import('@primo-poker/security')).AuthenticationManager(env.JWT_SECRET, env.DB)
+    const {valid,payload}=await auth.verifyAccessToken(token)
+    if(!valid || !payload) return new Response('Authentication failed',{status:401})
     const headers = new Headers(request.headers)
-    headers.set('X-Player-ID', decodedPayload.userId)
-    headers.set('X-Username', decodedPayload.username)
-    headers.set('X-Table-ID', tableId)
-    headers.set('X-Roles', decodedPayload.roles?.join(',') || 'player')
-    headers.set('Upgrade', 'websocket')
-    headers.set('Connection', 'Upgrade')
-    
-    // Add CORS headers for WebSocket
-    headers.set('Access-Control-Allow-Origin', env.ALLOWED_ORIGINS || '*')
-    headers.set('Access-Control-Allow-Credentials', 'true')
-    
-    url.searchParams.delete("token");
-    const websocketRequest = new Request(url, {
-      method: 'GET',
-      headers
-    });
-
-    logger.info('[WS] Forwarding request to Durable Object with headers', {
-      playerId: decodedPayload.userId,
-      username: decodedPayload.username,
-      tableId
-    });
-
-    // Forward to Durable Object - it will handle the WebSocket upgrade
-    const response = await gameTable.fetch(websocketRequest);
-    
-    logger.info('[WS] Durable Object response status', { status: response.status });
-    
-    // Return the response from the Durable Object
-    return response;
-
-  } catch (error) {
-    logger.error('[WS] WebSocket upgrade error', error as Error);
-    return new Response('Authentication failed', { status: 401 });
+    headers.delete('Cookie')
+    headers.delete('Authorization')
+    headers.set('X-Player-ID',payload.userId)
+    headers.set('X-Username',payload.username)
+    headers.set('X-Table-ID',tableId)
+    headers.set('X-Session-ID',payload.sessionId)
+    headers.set('X-Roles','player')
+    const table=env.GAME_TABLES.get(env.GAME_TABLES.idFromName(tableId))
+    return await table.fetch('https://internal/socket',{headers})
+  } catch {
+    return new Response('Socket temporarily unavailable',{status:503})
   }
 }
 
-// Tournament message processing
 async function processTournamentMessage(message: any, env: Env): Promise<void> {
   switch (message.type) {
     case 'start_tournament':

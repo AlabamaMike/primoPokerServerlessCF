@@ -38,6 +38,10 @@ export const policySchema = z
     invoice: value.nullable(),
     spike: z.number().min(1.1).max(100),
     silenceHours: z.number().int().min(1).max(48),
+    notifications: z
+      .array(z.enum(['service', 'games', 'wallet', 'budget', 'telemetry', 'recovery']))
+      .max(6)
+      .optional(),
     overrides: z.record(
       z.enum(metrics as [keyof typeof rates, ...(keyof typeof rates)[]]),
       z.tuple([value, value])
@@ -136,7 +140,8 @@ export function costReport(
   meters: Meter[],
   hours: Hour[],
   hands: HandDay[],
-  events: EventDay[]
+  events: EventDay[],
+  activePlayers: number | null = null
 ) {
   const start = Date.parse(p.month + '-01T00:00:00Z');
   const next = new Date(start);
@@ -148,10 +153,17 @@ export function costReport(
   const daily = [];
   const counts = new Map<string, number>();
   const matched = (stamp: number) => stamp >= start && stamp < end;
+  const byDay = new Map<number, Hour[]>();
+  for (const h of hours) {
+    const day = Math.floor(h.hour / 24);
+    const rows = byDay.get(day) ?? [];
+    rows.push(h);
+    byDay.set(day, rows);
+  }
   for (let t = start; t < end; t += dayMs) {
     const day = iso(t);
     const meter = meters.find(m => m.day === day);
-    const samples = hours.filter(h => iso(h.hour * 3600000) === day);
+    const samples = byDay.get(t / dayMs) ?? [];
     const worker = samples.filter(h => !h.workload.startsWith('object.'));
     const api = worker.filter(h => h.workload.startsWith('api.') || h.workload === 'staff.console');
     const observed: Counts = { ...meter?.usage.project };
@@ -224,6 +236,8 @@ export function costReport(
     occupiedPlayerHour: seats,
     activeTableHour: tables,
     tournament: tournaments,
+    activePlayer: activePlayers ?? 0,
+    completedHand: sum(tracked, h => h.hands),
   }).map(([unit, n]) => ({
     unit,
     quantity: n,
@@ -243,6 +257,49 @@ export function costReport(
     previous.peak = Math.max(row.peak, previous.peak);
   }
   const byCpu = [...workloads.values()].sort((a, b) => b.cpu - a.cpu);
+  const builds = new Map<
+    string,
+    {
+      release: string;
+      samples: number;
+      calls: number;
+      cpu: number;
+      elapsed: number;
+      errors: number;
+      slow: number;
+      last: number;
+    }
+  >();
+  const drivers = new Map<string, number>();
+  for (const row of hours) {
+    const item = builds.get(row.release) ?? {
+      release: row.release,
+      samples: 0,
+      calls: 0,
+      cpu: 0,
+      elapsed: 0,
+      errors: 0,
+      slow: 0,
+      last: 0,
+    };
+    for (const k of ['samples', 'calls', 'cpu', 'elapsed', 'errors', 'slow'] as const)
+      item[k] += row[k];
+    item.last = Math.max(item.last, row.hour);
+    builds.set(row.release, item);
+    drivers.set(row.workload, (drivers.get(row.workload) ?? 0) + row.cpu);
+  }
+  const releases = [...builds.values()]
+    .sort((a, b) => b.last - a.last)
+    .map(x => ({
+      ...x,
+      cpuPerThousand: x.calls ? (x.cpu * 1000) / x.calls : null,
+      meanWall: x.calls ? x.elapsed / x.calls : null,
+    }));
+  const topCpu = [...drivers].sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const topCosts = base.lines
+    .filter(l => (l.allocation ?? 0) > 0)
+    .sort((a, b) => b.allocation! - a.allocation!)
+    .slice(0, 3);
   const first = meters
     .filter(m => m.day.startsWith(p.month))
     .sort((a, b) => b.collected - a.collected)[0];
@@ -263,6 +320,10 @@ export function costReport(
   }
   const queries = meters.flatMap(m => (m.usage.queries ?? []).map(q => ({ day: m.day, ...q })));
   return {
+    releases,
+    topCpu,
+    topCosts,
+    activePlayers,
     weeks: [...weeks.values()],
     queries,
     policy: p,

@@ -1,3 +1,4 @@
+import { loginLimit } from './auth-limit';
 import { z } from 'zod';
 
 const login = z
@@ -70,6 +71,10 @@ export async function staffSession(
   )?.[1];
   const now = Date.now();
   if (post && url.pathname === '/api/admin/login') {
+    if (Number(req.headers.get('Content-Length') ?? Infinity) > 2048)
+      return reply(413, 'Login too large');
+    const limited = await loginLimit(req, db, true, now);
+    if (limited) return limited;
     const input = login.safeParse(await req.json().catch(() => null));
     if (!input.success) return reply(401, 'Invalid staff credentials');
     const account = await db

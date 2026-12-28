@@ -225,35 +225,13 @@ export class HealthChecker {
         };
       }
 
-      // Perform a test write and read
-      const testKey = 'health-check:' + crypto.randomUUID();
-      const testValue = Date.now().toString();
-      
-      await this.env.SESSION_STORE.put(testKey, testValue, {
-        expirationTtl: 60, // 1 minute
-      });
-      
-      const retrieved = await this.env.SESSION_STORE.get(testKey);
-      const responseTime = Date.now() - startTime;
-      
-      if (retrieved === testValue) {
-        // Clean up test key
-        await this.env.SESSION_STORE.delete(testKey);
-        
-        return {
-          status: 'healthy',
-          responseTime,
-          details: {
-            type: 'KV',
-            operation: 'write/read/delete',
-          },
-        };
-      }
-
+      // A health read must never create a billable write/delete pair. KV
+      // returns null for an absent key and throws on a failed read.
+      await this.env.SESSION_STORE.get('health-check:readiness');
       return {
-        status: 'degraded',
-        responseTime,
-        error: 'Value mismatch in session store',
+        status: 'healthy',
+        responseTime: Date.now() - startTime,
+        details: { type: 'KV', operation: 'read' },
       };
     } catch (error) {
       return {

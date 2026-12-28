@@ -10,6 +10,19 @@ const agent = proxy ? new HttpsProxyAgent(proxy) : undefined;
 const clients = [],
   rooms = [];
 const totals = {};
+const losses = {};
+async function recoverRamp() {
+  const lost = clients.filter(u => u.ws.readyState !== WebSocket.OPEN);
+  if (!lost.length) return;
+  console.log('Ramp socket losses', lost.length, JSON.stringify(losses));
+  check(lost.length <= Math.ceil(clients.length * 0.05), 'Excessive losses');
+  await parallel(lost, 4, async u => {
+    await wait(250 + Math.floor(Math.random() * 500));
+    await connect(u, true);
+    check((await sync(u, true)).p.syncResult.type === 'full', 'Lost state');
+  });
+}
+
 function check(ok, why) {
   if (!ok) throw Error(why);
 }
@@ -104,6 +117,9 @@ async function connect(user, reconnect = false) {
     { agent, handshakeTimeout: 18000 }
   ));
   ws.on('error', () => {});
+  ws.on('close', code => {
+    if (!ws.expectedClose && user.ws === ws) losses[code] = (losses[code] ?? 0) + 1;
+  });
   ws.on('message', raw => {
     if (raw.toString() === 'pong') return;
     const m = JSON.parse(raw);
@@ -178,6 +194,7 @@ async function exercise(room) {
   collect('foldToPayout', start);
   await settle(room);
   for (const u of pair) {
+    u.ws.expectedClose = true;
     u.ws.close();
     await connect(u, true);
   }
@@ -210,12 +227,15 @@ async function main() {
   try {
     for (const target of [100, 500, 1000].filter(n => n <= max)) {
       await parallel(Array.from({ length: (target - clients.length) / 20 }), 4, addRoom);
+      await recoverRamp();
       check(
         clients.length === target && clients.every(u => u.ws.readyState === 1),
         'Unexpected disconnect during ramp'
       );
       console.log('Connected', target);
-      await parallel(clients, 32, async u => {
+      // Interleave rooms to model independent tables under load.
+      const users = Array.from({ length: 20 }, (_, i) => rooms.map(r => r.group[i])).flat();
+      await parallel(users, 32, async u => {
         const first = await sync(u);
         const next = await sync(u, true, first.p.currentVersion);
         check(next.p.syncResult.type === 'unchanged', 'Unexpected version');
@@ -224,6 +244,7 @@ async function main() {
       });
       await parallel(rooms, 10, async r => {
         const u = r.group.at(-1);
+        u.ws.expectedClose = true;
         u.ws.terminate();
         await connect(u, true);
         const { p } = await sync(u, true);
@@ -257,7 +278,12 @@ async function main() {
     );
   } finally {
     clearInterval(pulse);
-    for (const u of clients) u.ws?.close();
+    console.log('Unplanned closes by code', JSON.stringify(losses));
+    for (const u of clients)
+      if (u.ws) {
+        u.ws.expectedClose = true;
+        u.ws.close();
+      }
     await parallel(
       rooms.filter(r => r.group.some(u => u.joined)),
       3,

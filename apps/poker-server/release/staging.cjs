@@ -362,6 +362,15 @@ async function play(players, table) {
       assert.equal(sync.tableState.spectatorCount,1);
       assert(!viewer.messages.some(m => m.type === 'hole_cards'));
       assert(!JSON.stringify(sync).includes('holeCards'));
+      viewer.messages=[];
+      viewer.socket.send(JSON.stringify({type:'request_state_sync',payload:{compact:true,knownVersion:sync.currentVersion}}));
+      const compact=await wait(viewer,'state_sync_response');
+      assert.equal(compact.syncResult.type,'unchanged');
+      assert(!compact.tableState);
+      viewer.messages=[];
+      viewer.socket.send(JSON.stringify({type:'player_action',payload:{action:'fold',expectedVersion:-1}}));
+      assert.equal((await wait(viewer,'error')).code,'RESYNC_REQUIRED');
+      console.log('PASS compact sync and stale action rejection');
       console.log('PASS public spectator sync without private cards');
     } finally { viewer.socket.close(); }
     for (const u of players) await connect(u, table);

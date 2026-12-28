@@ -350,9 +350,11 @@ module.exports = function register(test, engine) {
     t.deck = cards('2h 3d 6s 4d 7h 9c Js 5h').reverse();
     assert.equal(act(t, '0', 'all_in'), undefined);
     const received = [];
+    let attachment={ playerId:'1',socketId:'one',username:'short' };
     const ws = {
       readyState: 1,
-      deserializeAttachment: () => ({ playerId: '1', socketId: 'one', username: 'short' }),
+      serializeAttachment: data=>{attachment=structuredClone(data)},
+      deserializeAttachment: () => structuredClone(attachment),
       send: message => received.push(JSON.parse(message)),
     };
     state.getWebSockets = () => [ws];
@@ -395,6 +397,14 @@ module.exports = function register(test, engine) {
     assert.equal(received.at(-1).type, 'state_sync_response');
     assert.equal(received.at(-1).payload.isSpectator, true);
     assert.equal(received.at(-1).payload.isPlayer, false);
+    const knownVersion=received.at(-1).payload.currentVersion;
+    await restart().webSocketMessage(ws,JSON.stringify({type:'request_state_sync',payload:{compact:true,knownVersion}}));
+    assert.equal(received.at(-1).payload.syncResult.type,'unchanged');
+    assert(!received.at(-1).payload.tableState);
+    let closed;
+    ws.close=code=>{closed=code};
+    for(let i=0;i<9;i++)await restart().webSocketMessage(ws,JSON.stringify({type:'sync_state'}));
+    assert.equal(closed,1008);
   });
 
   test('registration expiry and interrupted tournament payouts recover through durable alarms', async () => {

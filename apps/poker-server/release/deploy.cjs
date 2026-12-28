@@ -1,6 +1,6 @@
 const { readFileSync } = require('node:fs');
 const { createHash } = require('node:crypto');
-const { execFileSync, fork } = require('node:child_process');
+const { spawn, fork } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const upload = require('./upload.cjs');
 const uploadObserver = require('./upload-observer.cjs');
@@ -13,6 +13,23 @@ const name = stage => 'primo-poker-server' + (stage ? '-staging' : '');
 const consoleName = stage => 'primo-poker-admin' + (stage ? '-staging' : '');
 const consoleUrl = stage => 'https://' + consoleName(stage) + '.alabamamike.workers.dev';
 const url = stage => 'https://' + name(stage) + '.alabamamike.workers.dev/api/';
+// Keep the event loop running while the test process exercises the Worker.
+// Blocking here prevents idle Cloudflare management connections expiring.
+function runProbe(args, timeout) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, {
+      cwd: __dirname,
+      stdio: 'inherit',
+      timeout,
+      env: { PATH: process.env.PATH },
+    });
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      if (code === 0) resolve();
+      else reject(Error(args[0] + ' failed with ' + (signal || code)));
+    });
+  });
+}
 async function request({ method, path, body }) {
   const credential = path.startsWith(base + '/d1/database/') ? d1Token : token;
   if (!credential) throw Error('Missing database credential');
@@ -239,12 +256,7 @@ async function release() {
   const testedConsole = await current(true, true);
   const tested = await current(true);
   if (!(await matches(true))) throw Error('Unexpected staging artifact');
-  execFileSync(process.execPath, ['staging.cjs', 'stage'], {
-    cwd: __dirname,
-    stdio: 'inherit',
-    timeout: 480000,
-    env: { PATH: process.env.PATH },
-  });
+  await runProbe(['staging.cjs', 'stage'], 480000);
   if (testedConsole !== (await current(true, true)) || tested !== (await current(true)))
     throw Error('Staging changed during tests');
   await ready(true, sha);
@@ -252,12 +264,7 @@ async function release() {
     throw Error('Staging changed after verification');
   if (!(await matches(true))) throw Error('Staging settings changed');
   if (!alreadyLive) {
-    execFileSync(process.execPath, ['capacity.cjs', 'active', '12'], {
-      cwd: __dirname,
-      stdio: 'inherit',
-      timeout: 360000,
-      env: { PATH: process.env.PATH },
-    });
+    await runProbe(['capacity.cjs', 'active', '12'], 360000);
     if (
       testedConsole !== (await current(true, true)) ||
       tested !== (await current(true)) ||

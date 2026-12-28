@@ -354,8 +354,11 @@ async function policyCloses(table, busy) {
     const url=host.replace(/^http/,'ws')+'/?tableId='+table+'&token='+token;
     await new Promise((resolve,reject)=>{
       const fifth=new WebSocket(url,{agent,handshakeTimeout:9000});
-      fifth.once('unexpected-response',(_,res)=>{
-        res.resume();
+      fifth.once('unexpected-response',(req,res)=>{
+        // A custom ws rejection handler owns the failed upgrade. Closing it
+        // here avoids waiting on the edge keep-alive after the last test.
+        res.destroy();
+        req.destroy();
         if(res.statusCode===429 && Number(res.headers['retry-after'])>0)resolve();
         else reject(Error('Unexpected connection cap response'));
       });

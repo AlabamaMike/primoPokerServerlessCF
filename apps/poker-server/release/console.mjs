@@ -158,6 +158,40 @@ function accountBilling(out,billing){
  reportTable(out,'Invoice breakdown',['UTC month','Currency','Status','Invoices','Invoiced','Remaining'],
    lines.map(x=>[month,x.currency,x.status,x.count,format(x.amount,x.decimals),format(x.remaining,x.decimals)]))
 }
+function inboxPanel(out,c){
+ const m=c.inbox;if(!m)return;
+ out.append(node('h2','Player notifications'));
+ const v=m.volumes;
+ cards(out,{'Inbox items':count(m.inserted),'Socket updates':count((v.frames||0)+(v.presence_frames||0)),'Push failures':count(v.push_failed||0),'Quiet updates':count(v.quiet||0),'Inbox inserts':money(m.insertUSD),'Socket requests':money(m.socketUSD)});
+ out.append(node('p','Socket updates count sends to devices. Offline players sync on reconnect. Cost estimates use one D1 row per item and Durable Object requests for connections and incoming syncs before allowances. Other database work, CPU and duration are included in overall hosting metrics.'));
+ reportTable(out,'Notification activity',['Event','Volume'],Object.entries(v));
+ if(tab!=='Operations')return;
+ const box=node('details','');box.append(node('summary','Send a player notice'));
+ const kind=node('select','');
+ for(const [value,label] of [['announcement','Announcement'],['service','Service notice']]){
+   const option=node('option',label);option.value=value;kind.append(option)
+ }
+ const target=node('input','');target.placeholder='Player ID';target.setAttribute('aria-label','Player ID');
+ const all=node('input','');all.type='checkbox';all.style.display='inline';
+ const label=node('label','');label.append(all,' All players with announcements enabled');
+ all.onchange=()=>{target.disabled=all.checked};
+ const message=node('textarea','');message.maxLength=400;message.rows=3;message.placeholder='Plain text, up to 400 characters';message.setAttribute('aria-label','Player notice');
+ let key=crypto.randomUUID(),busy=false;
+ for(const field of [all,kind,target,message])field.oninput=()=>{key=crypto.randomUUID()};
+ const send=button('Review and send',async()=>{
+   const id=target.value.trim(),text=message.value.trim();
+   if(busy)return;
+   if(!all.checked&&!id)throw Error('Enter a player ID or select all players.');
+   if(text.length<3)throw Error('Enter a notice with at least three characters.');
+   if(!confirm('Send to '+(all.checked?'all eligible players':id)+'?'+String.fromCharCode(10)+text))return;
+   busy=true;send.disabled=true;
+   try{
+     const r=await api('admin/announcements',{kind:kind.value,message:text,requestId:key,...(all.checked?{}:{playerId:id})});
+     await refresh();$('notice').textContent='Notice saved to '+r.queued+' inboxes.';
+   } finally{busy=false;send.disabled=false}
+ });
+ box.append(kind,target,label,message,send);out.append(box)
+}
 function mailPanel(out,c){
  const m=c.mail;if(!m)return;
  const line=c.base.lines.find(x=>x.metric==='emails');
@@ -206,6 +240,7 @@ function operations(out,r){
    reportTable(out,'Concurrency scenarios',['Players','Monthly USD','First allowance'],c.scenarios.map(x=>[x.players,x.usd,x.firstLimit]));
    reportTable(out,'Tournament fields',['UTC day','Field size','Completed','Entrants'],c.events.map(x=>[new Date(x.day*86400000).toISOString().slice(0,10),x.field,x.tournaments,x.entries]));
  }
+ inboxPanel(out,c);
  mailPanel(out,c);
  reportTable(out,'Release comparison',['Build','Samples','Est. calls','CPU ms per 1,000','Mean wall ms','Over 500 ms','Errors'],(c.releases||[]).map(x=>[x.release,x.samples,x.calls,count(x.cpuPerThousand),count(x.meanWall),x.slow,x.errors]));
  reportTable(out,'Workload profile',['Workload','Build','Samples','Est. calls','CPU ms','Average wall ms','Peak ms','Over 500 ms','Errors','Rollup writes'],c.workloads.map(w=>[w.workload,w.release,w.samples,w.calls,w.cpu,Math.round(w.elapsed/w.calls),w.peak,w.slow,w.errors,w.updates]));

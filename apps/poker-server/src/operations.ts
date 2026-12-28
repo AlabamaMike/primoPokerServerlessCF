@@ -98,6 +98,7 @@ export async function report(
     freshness,
     previous,
     mail,
+    inbox,
   ] = await Promise.all([
     liveData(env, actor, scheduled ? undefined : month),
     db
@@ -147,6 +148,12 @@ export async function report(
           .bind('$."' + new Date(start - 1).toISOString().slice(0, 7) + '"')
           .first<{ summary: string | null }>(),
     mailReport(db, start, to.getTime(), now),
+    db
+      .prepare(
+        'SELECT outcome,sum(volume) n FROM inbox_meter WHERE hour>=? AND hour<? GROUP BY outcome ORDER BY outcome'
+      )
+      .bind(start / H, to.getTime() / H)
+      .all<{ outcome: string; n: number }>(),
   ]);
   const policy = settings ? policySchema.parse(JSON.parse(settings.settings)) : defaults(month);
   if (policy.month !== month) {
@@ -179,7 +186,41 @@ export async function report(
     data.platform?.events ?? [],
     data.platform?.activePlayers
   );
+  const volumes: Record<string, number> = Object.fromEntries(
+    inbox.results.map(r => [r.outcome, r.n])
+  );
+  const inserted = inbox.results
+    .filter(
+      r =>
+        ![
+          'connections',
+          'frames',
+          'quiet',
+          'presence_frames',
+          'sync_requests',
+          'push_failed',
+        ].includes(r.outcome)
+    )
+    .reduce((n, row) => n + row.n, 0);
+  const unitRate = (metric: string) =>
+    costs.base.lines.find(line => line.metric === metric)?.rate ?? 0;
+  const inboxUsage = {
+    volumes,
+    inserted,
+    insertUSD: (inserted * unitRate('d1Writes')) / 1e6,
+    socketUSD:
+      (((volumes.connections ?? 0) + (volumes.sync_requests ?? 0) / 20) *
+        unitRate('objectRequests')) /
+      1e6,
+  };
   const alerts: string[] = [];
+  if (
+    ((await db
+      .prepare("SELECT sum(volume) n FROM inbox_meter WHERE hour>=? AND outcome='push_failed'")
+      .bind(Math.floor(now / H) - 1)
+      .first<number>('n')) ?? 0) >= 3
+  )
+    alerts.push('Inbox delivery failures');
   if (mail.recentFailures >= 3 || mail.providerFailures >= 3)
     alerts.push('Email delivery failures');
   if (
@@ -236,7 +277,7 @@ export async function report(
     version: env.VERSION ?? 'test',
     checkedAt: now,
     ...data,
-    costs: { ...costs, billing, mail },
+    costs: { ...costs, billing, mail, inbox: inboxUsage },
     alerts,
     recovery,
     trend,
@@ -271,6 +312,9 @@ export async function capture(env: StaffEnv, now = Date.now()) {
   );
   const batch = [
     stmt,
+    env.DB.prepare('DELETE FROM player_inbox WHERE created<?').bind(now - 30 * 24 * H),
+    env.DB.prepare('DELETE FROM inbox_announcements WHERE created<?').bind(now - 30 * 24 * H),
+    env.DB.prepare('DELETE FROM inbox_limits WHERE window<?').bind(Math.floor(now / 60000) - 60),
     env.DB.prepare('DELETE FROM mail_guard WHERE expires<=?').bind(now),
     env.DB.prepare('DELETE FROM security_codes WHERE expires<=?').bind(now),
     env.DB.prepare('DELETE FROM auth_windows WHERE until_ms<=?').bind(now),
@@ -278,7 +322,7 @@ export async function capture(env: StaffEnv, now = Date.now()) {
   if (hour % 24 === 0)
     batch.push(env.DB.prepare("DELETE FROM ops_recovery WHERE day<date('now','-30 days')"));
   if (hour % 24 === 0)
-    for (const table of ['ops_hour', 'ops_snapshot', 'mail_events'])
+    for (const table of ['ops_hour', 'ops_snapshot', 'mail_events', 'inbox_meter'])
       batch.push(env.DB.prepare('DELETE FROM ' + table + ' WHERE hour<?').bind(hour - 93 * 24));
   if (hour % 24 === 0)
     batch.push(env.DB.prepare("DELETE FROM mail_provider WHERE day<date('now','-13 months')"));

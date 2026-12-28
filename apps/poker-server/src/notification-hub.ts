@@ -1,0 +1,263 @@
+import { LobbyDirectory as Directory, type TableSummary } from '@primo-poker/persistence';
+import { count, enqueue, inboxPage, type InboxEnv } from './inbox';
+
+type Session = {
+  player: string;
+  session: string;
+  expires: number;
+  window: number;
+  messages: number;
+};
+type Finish = { id: string; finishes: { playerId: string; prize: number; place: number }[] };
+const protocol = 'primo.notifications.v1';
+const minute = 60000;
+export class LobbyDirectory extends Directory {
+  constructor(
+    state: DurableObjectState,
+    private readonly env: InboxEnv
+  ) {
+    super(state);
+    this.sql.exec(
+      'CREATE TABLE IF NOT EXISTS seat_watch(room TEXT, player TEXT, until_ms INTEGER, PRIMARY KEY(room,player))'
+    );
+  }
+  private defer(work: Promise<unknown>) {
+    this.state.waitUntil(work.catch(() => count(this.env.DB, 'push_failed')));
+  }
+  private sockets(player?: string) {
+    return this.state.getWebSockets(player).filter(s => s.readyState === 1);
+  }
+  private atTable(player: string) {
+    return !!this.sql.exec('SELECT 1 FROM online WHERE player=? LIMIT 1', player).toArray().length;
+  }
+  private owner(socket: WebSocket): Session {
+    return socket.deserializeAttachment();
+  }
+  private async active(socket: WebSocket) {
+    const { player, session, expires } = this.owner(socket);
+    if (
+      Date.now() < expires &&
+      (await this.env.DB.prepare(
+        `SELECT 1 FROM sessions WHERE id=? AND player_id=? AND expires_at>datetime('now')
+    AND NOT EXISTS(SELECT 1 FROM account_restrictions WHERE player_id=? AND type='BAN' AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>?))`
+      )
+        .bind(session, player, player, Date.now())
+        .first())
+    )
+      return true;
+    socket.close(4003, 'Sign in again');
+    return false;
+  }
+  private async push(player: string, force = false, only?: WebSocket) {
+    const sockets = only ? [only] : this.sockets(player);
+    if (!sockets.length) return;
+    if (
+      !force &&
+      (await this.env.DB.prepare('SELECT 1 FROM inbox_settings WHERE player=? AND quiet_until>?')
+        .bind(player, Date.now())
+        .first())
+    ) {
+      await count(this.env.DB, 'quiet');
+      return;
+    }
+    const page = await inboxPage(this.env.DB, player);
+    const frame = JSON.stringify({ type: 'notification_sync', ...page });
+    let sent = 0;
+    for (const ws of sockets)
+      if (ws.readyState === 1 && (await this.active(ws))) {
+        ws.send(frame);
+        sent++;
+      }
+    await count(this.env.DB, 'frames', sent);
+  }
+  private async presence(player: string, online: boolean) {
+    if (!this.sockets().some(ws => this.owner(ws).player !== player)) return;
+    const { results } = await this.env.DB.prepare(
+      `SELECT f.friend FROM (
+   SELECT CASE WHEN sender_id=?1 THEN receiver_id ELSE sender_id END friend FROM friend_relationships
+   WHERE (sender_id=?1 OR receiver_id=?1) AND status='accepted') f
+   LEFT JOIN inbox_settings s ON s.player=f.friend
+   WHERE coalesce(json_extract(s.settings,'$.presence'),1) AND coalesce(s.quiet_until,0)<=?2
+   AND NOT EXISTS (SELECT 1 FROM block_list WHERE (blocked_id=f.friend AND blocker_id=?1) OR (blocked_id=?1 AND blocker_id=f.friend))`
+    )
+      .bind(player, Date.now())
+      .all<{ friend: string }>();
+    let sent = 0;
+    const frame = JSON.stringify({ type: 'friend_presence', playerId: player, online });
+    for (const { friend } of results)
+      for (const ws of this.sockets(friend)) {
+        if (await this.active(ws)) {
+          ws.send(frame);
+          sent++;
+        }
+      }
+    await count(this.env.DB, 'presence_frames', sent);
+  }
+  protected presenceChange(player: string, online: boolean) {
+    if (!this.sockets(player).length) this.defer(this.presence(player, online));
+  }
+  protected seatsOpen(room: string, revision: number) {
+    const watchers = this.sql
+      .exec<{
+        player: string;
+        until_ms: number;
+      }>('DELETE FROM seat_watch WHERE room=? RETURNING player,until_ms', room)
+      .toArray();
+    for (const { player, until_ms } of watchers)
+      if (until_ms > Date.now())
+        this.defer(this.deliver(player, 'seat_available', room + ':' + revision, room));
+  }
+  protected tournamentFinished(event: Finish) {
+    this.defer(
+      (async () => {
+        for (const { playerId, place, prize } of event.finishes)
+          await this.deliver(playerId, 'tournament_result', event.id, event.id, { place, prize });
+      })()
+    );
+  }
+  private async deliver(
+    player: string,
+    kind: 'seat_available' | 'tournament_result',
+    event: string,
+    ref: string,
+    detail?: { place: number; prize: number }
+  ) {
+    if (await enqueue(this.env.DB, player, kind, event, ref, detail)) await this.push(player);
+  }
+  private async connect(req: Request) {
+    const player = req.headers.get('X-Player-ID')!,
+      session = req.headers.get('X-Session-ID')!,
+      expires = Number(req.headers.get('X-Expires'));
+    if (!player || !session || !expires || expires <= Date.now())
+      return new Response(null, { status: 401 });
+    const sockets = this.sockets(player);
+    if (sockets.length >= 8) return new Response(null, { status: 429 });
+    const pair = new WebSocketPair(),
+      ws = pair[1];
+    this.state.acceptWebSocket(ws, [player]);
+    ws.serializeAttachment({ player, session, expires, window: 0, messages: 0 });
+    if (!sockets.length && !this.atTable(player)) this.defer(this.presence(player, true));
+    this.defer(count(this.env.DB, 'connections'));
+    this.defer(this.push(player, true, ws));
+    if (!(await this.state.storage.getAlarm()))
+      await this.state.storage.setAlarm(Date.now() + minute);
+    return new Response(null, {
+      status: 101,
+      webSocket: pair[0],
+      headers: { 'Sec-WebSocket-Protocol': protocol },
+    });
+  }
+  async alarm() {
+    const all = this.sockets();
+    if (!all.length) return;
+    await this.state.storage.setAlarm(Date.now() + minute);
+    // Check idle sessions in batches so an idle tab does not incur its own
+    // database round trip every minute. Delivery also validates each session.
+    for (let i = 0; i < all.length; i += 100) {
+      const group = all.slice(i, i + 100),
+        now = Date.now();
+      const ids = [...new Set(group.map(ws => this.owner(ws).session))];
+      const result = await this.env.DB.prepare(
+        `SELECT id FROM sessions s WHERE id IN (SELECT value FROM json_each(?))
+       AND expires_at>datetime('now') AND NOT EXISTS(SELECT 1 FROM account_restrictions WHERE player_id=s.player_id
+       AND type='BAN' AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>?))`
+      )
+        .bind(JSON.stringify(ids), now)
+        .all<{ id: string }>();
+      const valid = new Set(result.results.map(r => r.id));
+      for (const ws of group) {
+        const a = this.owner(ws);
+        if (ws.readyState === 1 && (a.expires <= now || !valid.has(a.session)))
+          ws.close(4003, 'Sign in again');
+      }
+    }
+  }
+  async webSocketMessage(ws: WebSocket, body: string | ArrayBuffer) {
+    if (body !== 'sync') {
+      ws.close(1008, 'Expected sync');
+      return;
+    }
+    const a = this.owner(ws),
+      window = Math.floor(Date.now() / minute);
+    a.messages = a.window === window ? a.messages + 1 : 1;
+    if (a.messages > 10) {
+      ws.close(1008, 'Sync limit');
+      return;
+    }
+    ws.serializeAttachment({ ...a, window });
+    this.defer(count(this.env.DB, 'sync_requests'));
+    await this.push(a.player, true, ws);
+  }
+  webSocketClose(ws: WebSocket) {
+    const { player } = this.owner(ws);
+    ws.close(1000, 'Closed');
+    if (!this.sockets(player).some(s => s !== ws) && !this.atTable(player))
+      this.defer(this.presence(player, false));
+  }
+  webSocketError(ws: WebSocket) {
+    this.webSocketClose(ws);
+  }
+  async fetch(req: Request): Promise<Response> {
+    const path = new URL(req.url).pathname;
+    if (path === '/inbox/socket') return this.connect(req);
+    if (path === '/inbox/push') {
+      const { players, force } = await req.json<{ players: string[] | null; force: boolean }>();
+      const targets = new Set(players ?? this.sockets().map(s => this.owner(s).player));
+      this.defer(
+        (async () => {
+          for (const player of targets)
+            await this.push(player, force).catch(() => count(this.env.DB, 'push_failed'));
+        })()
+      );
+      return new Response(null, { status: 204 });
+    }
+    if (path === '/presence') {
+      const online = await (await super.fetch(req)).json<string[]>();
+      return Response.json([
+        ...new Set([...online, ...this.sockets().map(s => this.owner(s).player)]),
+      ]);
+    }
+    if (path === '/inbox/table') {
+      const { player, table, enabled } = await req.json<{
+        player: string;
+        table: string;
+        enabled?: boolean;
+      }>();
+      const now = Date.now();
+      if (enabled === false) {
+        this.sql.exec('DELETE FROM seat_watch WHERE player=? AND room=?', player, table);
+        return Response.json({ watching: false });
+      }
+      const row = this.sql
+        .exec<{
+          summary: string;
+        }>('SELECT summary FROM listings WHERE id=? AND activity>?', table, now - 86400000)
+        .toArray()[0];
+      if (!row) return new Response(null, { status: 404 });
+      const t: TableSummary = JSON.parse(row.summary);
+      if (enabled) {
+        if (t.playerCount < t.maxPlayers)
+          return Response.json({ watching: false, available: true });
+        this.sql.exec('DELETE FROM seat_watch WHERE until_ms<=?', now);
+        if (
+          this.sql
+            .exec(
+              'SELECT 1 FROM seat_watch WHERE player=? AND room<>? LIMIT 1 OFFSET 19',
+              player,
+              table
+            )
+            .toArray().length
+        )
+          return new Response(null, { status: 409 });
+        this.sql.exec(
+          'INSERT OR REPLACE INTO seat_watch VALUES(?,?,?)',
+          table,
+          player,
+          now + 86400000
+        );
+      }
+      return Response.json({ watching: !!enabled });
+    }
+    return super.fetch(req);
+  }
+}

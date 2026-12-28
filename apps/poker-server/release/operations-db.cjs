@@ -39,6 +39,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     '0015_reliability.sql',
     '0016_player_safety.sql',
     '0017_email.sql',
+    '0018_inbox.sql',
   ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
@@ -47,7 +48,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     // All statements are additive and retryable. Record the migration last.
     const sql = readFileSync(__dirname + '/../migrations/' + migration, 'utf8');
     for (const stmt of sql
-      .split(';')
+      .split(migration === '0018_inbox.sql' ? '-- next' : ';')
       .map(s => s.trim())
       .filter(Boolean))
       await query(stmt);
@@ -67,8 +68,24 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     'mail_preferences',
     'mail_guard',
     'mail_provider',
+    'inbox_settings',
+    'player_inbox',
+    'inbox_meter',
+    'inbox_announcements',
+    'inbox_limits',
   ])
     await query('SELECT * FROM ' + table + ' LIMIT 0');
+  const triggers = await query(
+    "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'inbox_%'"
+  );
+  for (const expected of [
+    'inbox_request',
+    'inbox_response',
+    'inbox_withdraw',
+    'inbox_block',
+    'inbox_volume',
+  ])
+    if (!triggers.some(row => row.name === expected)) throw Error('Incomplete inbox migration');
   await query('SELECT checked,bookmark,verified,wallet,directory FROM ops_recovery LIMIT 0');
   await query('SELECT bucket,attempts,until_ms FROM auth_windows LIMIT 0');
   await query('SELECT collected,months FROM ops_billing LIMIT 0');

@@ -424,9 +424,9 @@ test('branded mail is multipart, restricts dynamic content, stores only a code d
   const { mime, template, send, notify } = mailModule('../src/mail.ts');
   const db = new DatabaseSync(':memory:');
   db.exec(
-    "CREATE TABLE players(id TEXT PRIMARY KEY,email TEXT); INSERT INTO players VALUES ('test','player@example.com'); CREATE TABLE sessions(player_id,expires_at); CREATE TABLE staff_restrictions(player_id,applied_at);"
+    "CREATE TABLE friend_relationships(id,sender_id,receiver_id,status); CREATE TABLE block_list(blocker_id,blocked_id); CREATE TABLE players(id TEXT PRIMARY KEY,email TEXT); INSERT INTO players VALUES ('test','player@example.com'); CREATE TABLE sessions(player_id,expires_at); CREATE TABLE staff_restrictions(player_id,applied_at);"
   );
-  for (const file of ['0016_player_safety', '0017_email'])
+  for (const file of ['0016_player_safety', '0017_email', '0018_inbox'])
     db.exec(require('node:fs').readFileSync('../migrations/' + file + '.sql', 'utf8'));
   const messages = [];
   const env = {

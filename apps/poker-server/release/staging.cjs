@@ -880,6 +880,8 @@ async function multiTableEvents() {
     assert.equal(finish.finishes.reduce((sum,p)=>sum+p.prize,0),404);
     for (const u of field) {
       const place = finish.finishes.find(f=>f.playerId===u.id);
+      const notification=(await api('notifications',u.token)).items.find(i=>i.kind==='tournament_result'&&i.ref===event.id);
+      assert.deepEqual(notification?.detail,{place:place.place,prize:place.prize});
       const funds = await wallet(u);
       assert.equal(funds.pending,0);
       assert.equal(funds.balance,9899+place.prize);
@@ -991,6 +993,8 @@ async function phaseTwo() {
 }
 
 async function main() {
+  await require('./inbox-cases.cjs')({host,agent,api});
+  if(process.argv.includes('--inbox-only'))return;
   const spec = await api('openapi.json');
   for (const name of ['tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);

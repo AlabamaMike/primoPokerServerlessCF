@@ -16,7 +16,7 @@ async function probe(base, environment) {
   }
   const [health, summary, events] = await Promise.all([
     read('health'), read('monitoring/summary'), read('tournaments?limit=1'),
-    read('players/me/hands', 401), read('wallet/balance', 401), read('admin/players',404)
+    read('notifications', 401), read('players/me/hands', 401), read('wallet/balance', 401), read('admin/players',404)
   ]);
   assert.equal(health.environment, environment, 'Unexpected Worker environment');
   assert.equal(health.status, 'healthy', 'Unhealthy Worker');

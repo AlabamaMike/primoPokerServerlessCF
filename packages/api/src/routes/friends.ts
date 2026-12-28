@@ -1,3 +1,4 @@
+import { syncSocial } from './social-sync';
 import { Router, IRequest } from 'itty-router';
 import {
   SendFriendRequestSchema,
@@ -43,24 +44,32 @@ function authenticated(
 router.post(
   '/request',
   socialRateLimiter.middleware(),
-  authenticated(async (repo, userId, request) => {
+  authenticated(async (repo, userId, request, env) => {
     const parsed = SendFriendRequestSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success || !parsed.data.receiverId.trim())
       return createErrorResponse('Invalid receiverId');
     const { receiverId } = parsed.data;
     if (!(await repo.playerExists(receiverId))) return createErrorResponse('Player not found', 404);
-    return createSuccessResponse(await repo.sendFriendRequest(userId, receiverId), 201);
+    const created = await repo.sendFriendRequest(userId, receiverId);
+    await syncSocial(env, [receiverId]);
+    return createSuccessResponse(created, 201);
   })
 );
 
 for (const action of ['accept', 'reject', 'decline']) {
   router.post(
     '/:requestId/' + action,
-    authenticated(async (repo, userId, request) => {
+    authenticated(async (repo, userId, request, env) => {
       const id = Number(request.params.requestId);
       if (!Number.isSafeInteger(id) || id <= 0) return createErrorResponse('Invalid request ID');
+      const sender = await env.DB.prepare(
+        'SELECT sender_id FROM friend_relationships WHERE id=? AND receiver_id=?'
+      )
+        .bind(id, userId)
+        .first<string>('sender_id');
       if (action === 'accept') await repo.acceptFriendRequest(id, userId);
       else await repo.rejectFriendRequest(id, userId);
+      if (sender) await syncSocial(env, [sender, userId]);
       return createSuccessResponse({
         message:
           action === 'decline' ? 'Friend request declined' : 'Friend request ' + action + 'ed',
@@ -75,7 +84,8 @@ function list(kind: 'friends' | 'sent' | 'incoming') {
       kind === 'friends'
         ? await repo.getFriends(userId)
         : await repo.getPendingRequests(userId, kind === 'sent');
-    if (rows.length) {
+    if (kind !== 'friends') for (const row of rows) row.isOnline = false;
+    if (kind === 'friends' && rows.length) {
       const ns = env.LOBBY_COORDINATOR!;
       const response = await ns.get(ns.idFromName('main-lobby')).fetch('http://internal/presence');
       const online = new Set(await response.json<string[]>());
@@ -91,8 +101,16 @@ for (const path of ['/requests/sent', '/requests/outgoing', '/outgoing', '/sent'
 
 router.delete(
   '/:friendId',
-  authenticated(async (repo, userId, request) => {
-    await repo.removeFriend(userId, request.params.friendId!);
+  authenticated(async (repo, userId, request, env) => {
+    const id = request.params.friendId!;
+    const pair = await env.DB.prepare(
+      `SELECT sender_id,receiver_id FROM friend_relationships
+        WHERE (sender_id=?1 OR receiver_id=?1) AND (CAST(id AS TEXT)=?2 OR sender_id=?2 OR receiver_id=?2)`
+    )
+      .bind(userId, id)
+      .first<{ sender_id: string; receiver_id: string }>();
+    await repo.removeFriend(userId, id);
+    if (pair) await syncSocial(env, [pair.sender_id, pair.receiver_id]);
     return createSuccessResponse({ message: 'Friend removed' });
   })
 );

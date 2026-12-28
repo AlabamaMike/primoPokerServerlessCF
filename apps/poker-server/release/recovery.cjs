@@ -1,6 +1,7 @@
 // Validate automatic point-in-time backups. Never export a database, print
 // bookmarks or invoke restore against a live binding from this workflow.
 const categories = new Map([
+  ['Inbox delivery failures', 'service'],
   ['Email delivery failures', 'service'],
   ['Email analytics stale', 'telemetry'],
   ['Directory unavailable', 'service'],

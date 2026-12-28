@@ -8,6 +8,7 @@ const retention = 90 * day
 // These tables share the lobby's transaction with its per-room hand watermark.
 // They do not contain a deck, private socket state or mucked cards.
 export function initializeActivity(sql: SqlStorage) {
+  sql.exec('CREATE TABLE IF NOT EXISTS ops_hands(day INTEGER,format TEXT,hands INTEGER,tableMs INTEGER,seatMs INTEGER,PRIMARY KEY(day,format))')
   sql.exec('CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, status TEXT, created INTEGER, updated INTEGER, revision INTEGER, data TEXT)')
   sql.exec('CREATE INDEX IF NOT EXISTS events_created ON events(created DESC)')
   sql.exec('CREATE TABLE IF NOT EXISTS hands (game TEXT PRIMARY KEY, played INTEGER, data TEXT)')
@@ -38,6 +39,10 @@ export function publishEvent(sql: SqlStorage, event: EventInfo) {
 export function recordDetail(sql: SqlStorage, room: string, r: Result) {
   const d = r.detail
   if (!d) return
+  const ms = d.durationMs ?? 0
+  sql.exec(`INSERT INTO ops_hands VALUES(?,?,1,?,?)
+    ON CONFLICT(day,format) DO UPDATE SET hands=hands+1,tableMs=tableMs+excluded.tableMs,
+    seatMs=seatMs+excluded.seatMs`,Math.floor(r.time/day),d.format,ms,ms*r.players.length)
   const data = { ...d, tableId: room, handNumber: r.hand, completedAt: r.time,
     bigBlind: r.blind, players: r.players, pot: r.players.reduce((n, p) => n + p.award, 0) }
   sql.exec('INSERT INTO hands VALUES (?,?,?)', d.gameId, r.time, JSON.stringify(data))

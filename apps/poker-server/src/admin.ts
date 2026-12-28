@@ -2,7 +2,10 @@ import { staffSession } from './staff-session';
 import { sendWallet } from '@primo-poker/persistence';
 import { z } from 'zod';
 
-interface StaffEnv {
+import { report } from './operations';
+import { policySchema } from './costs';
+export interface StaffEnv {
+  VERSION?: string;
   DB: D1Database;
   ENVIRONMENT: string;
   WALLET_HMAC_SECRET: string;
@@ -110,6 +113,31 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
   };
   const table = (id: string) => env.GAME_TABLES.get(env.GAME_TABLES.idFromName(id));
   if (get && path === 'me') return ok(session);
+  if (path === 'operations' || path === 'operations/policy') {
+    if (role !== 'admin') return denied(path, '');
+    const current = new Date(now).toISOString().slice(0, 7);
+    const month = url.searchParams.get('month') ?? current;
+    if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month) || month > current)
+      return fail(400, 'Invalid month');
+    if (get && path === 'operations') {
+      await log(path, month).run();
+      return ok(await report(env, actor, month));
+    }
+    if (write && path === 'operations/policy') {
+      const input = policySchema.safeParse(await request.json().catch(() => null));
+      if (!input.success || input.data.month > current)
+        return fail(400, 'Invalid budget, rate or billing month');
+      const json = JSON.stringify(input.data);
+      await db.batch([
+        log(path, input.data.month, 'applied', '', json),
+        db
+          .prepare('INSERT OR REPLACE INTO ops_policy VALUES(?,?,?)')
+          .bind(input.data.month, json, now),
+      ]);
+      return ok(input.data);
+    }
+    return fail(405, 'Method not allowed');
+  }
   if (get && path === 'players') {
     const q = (url.searchParams.get('q') ?? '').trim();
     if (q.length > 100) return fail(400, 'Search too long');

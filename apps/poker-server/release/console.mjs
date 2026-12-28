@@ -39,11 +39,14 @@ th{color:#59716b;font-weight:600;font-size:12px;text-transform:uppercase;letter-
 td small{display:block;color:#59716b}p,small{color:#516d65}#notice{background:#fff1da;color:#774204;padding:10px;border-radius:6px}
 #notice:empty,[hidden]{display:none!important}#stamp{margin-left:auto}#pager{margin-top:16px}#detail{overflow-wrap:anywhere}
 #detail p{margin:6px 0 14px}#detail h2{margin-top:14px}#detail .row{margin:14px 0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;margin:20px 0}
+.cards>div{padding:16px;background:#eff6f4;border-radius:9px}.cards strong{display:block;font-size:23px;letter-spacing:-.6px;overflow-wrap:anywhere}
+.alert{color:#864600;background:#fff3da;padding:14px;border-radius:8px}#rows .row{margin:24px 0 8px}#rows h2{margin:0 auto 0 0}textarea{display:block;width:100%}summary{cursor:pointer;font-weight:600}nav{flex-wrap:wrap;display:flex;gap:5px}
 @media(max-width:650px){section,aside{padding:14px}main{padding:14px 3%}button{padding:9px}nav{gap:6px}td{font-size:13px}}
 </style></head><body><header><div><b><em>♠</em> Primo Poker</b><span id="role">Staff operations</span>
 <button id="logout" hidden>Sign out</button></div></header>
 <main><div role="status" id="notice"></div><section id="login"><h1>Staff sign in</h1><p>Enter the credentials issued for the operations console.</p>
-<form id="signin"><label>Staff username<input name="username" autocomplete="username" required></label>
+<form id="signin" method="post"><label>Staff username<input name="username" autocomplete="username" required></label>
 <label>Staff access key<input name="accessKey" type="password" autocomplete="current-password" required></label>
 <button class="primary">Sign in</button></form></section>
 <div id="workspace" hidden><nav id="nav"></nav>
@@ -76,7 +79,7 @@ $('signin').onsubmit=e=>{e.preventDefault();run(async()=>{
 async function show(account){
  reset();role=account.role;
  $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
- for(const name of ['Tables','Players','Hands',...(['admin','auditor'].includes(role)?['Audit']:[])])
+ for(const name of ['Tables','Players','Hands',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Operations','Costs']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
 }
@@ -89,8 +92,76 @@ function grid(parent,fields,rows){
  for(const row of rows){const tr=body.insertRow();for(const v of row){const td=tr.insertCell();if(v instanceof Node)td.append(v);else td.textContent=v??'—'}}
  wrap.append(table);parent.append(wrap)
 }
+let month=new Date().toISOString().slice(0,7);
+const money=n=>n==null?'—':'$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:6});
+const count=n=>n==null?'—':Number(n).toLocaleString('en-US',{maximumFractionDigits:4});
+function cards(out,values){
+ const row=node('div','');row.className='cards';
+ for(const [label,value] of Object.entries(values)){
+   const box=node('div','');box.append(node('small',label),node('strong',value??'—'));row.append(box)
+ }
+ out.append(row)
+}
+function download(name,rows){
+ const csv=rows.map(row=>row.map(v=>'"'+String(v??'').replaceAll('"','""')+'"').join(',')).join(String.fromCharCode(13,10));
+ const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+ const a=node('a','');a.href=url;a.download=name+'-'+month+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000)
+}
+function reportTable(out,name,fields,rows){
+ const title=node('div','');title.className='row';
+ title.append(node('h2',name),button('CSV',()=>download(name,[fields,...rows])));out.append(title);
+ grid(out,fields,rows);
+}
+function settings(out,policy){
+ const box=node('details','');box.append(node('summary','Budget, invoice and rate settings'));
+ box.append(node('p','USD per million units or per GB-month. Overrides use [included units, price]. Rates and alert thresholds carry forward from the selected UTC month. Invoices apply only to that month.'));
+ const form=node('form','');
+ for(const [key,title] of Object.entries({budget:'Monthly budget USD',fee:'Assigned fixed fee USD',invoice:'Closed month invoice share USD',spike:'Volume spike multiplier',silenceHours:'Silence threshold in hours'})){
+   const l=node('label',title),input=node('input','');input.type='number';input.name=key;input.step='any';input.min='0';input.value=policy[key]??'';input.placeholder='Unset';l.append(input);form.append(l)
+ }
+ const rates=node('textarea','');rates.name='overrides';rates.value=JSON.stringify(policy.overrides,null,2);rates.rows=5;
+ const label=node('label','Rate overrides (JSON)');label.append(rates);form.append(label,node('button','Save settings'));
+ form.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries(new FormData(form));run(async()=>{
+   for(const key of Object.keys(data))data[key]=key==='overrides'?JSON.parse(data[key]):data[key]===''?null:Number(data[key]);
+   await api('admin/operations/policy',{...data,month:policy.month});await refresh();$('notice').textContent='Settings saved.'
+ })};
+ box.append(form);out.append(box)
+}
+function operations(out,r){
+ const {live:l,platform,finance:f,costs:c}=r,rooms=platform?.rooms;
+ const bar=node('div','');bar.className='row';const date=node('input','');date.type='month';date.value=month;date.max=new Date().toISOString().slice(0,7);date.setAttribute('aria-label','Report month');
+ date.onchange=()=>{if(date.value){month=date.value;run(refresh)}};
+ bar.append(date,node('small',r.environment+' · '+r.version+' · UTC · live counters at last refresh'));out.append(bar);
+ if(r.alerts.length){const msg=node('p',r.alerts.join(' · '));msg.className='alert';out.append(msg)}
+ if(tab==='Operations'){
+   cards(out,{'Online players':l?.onlinePlayers,'Active seats':rooms?.activeSeats,'Sockets':rooms?.sockets,'Spectators':rooms?.spectators,'Running tables':rooms?.runningTables,'Waiting rooms':rooms?.waitingRooms,'Tournaments':l?.runningTournaments,'Hands last hour':l?.handsLastHour});
+   out.append(node('h2','Play chips'),node('p','Latest wallet ledger rows compared with current balances and holds. Unverified wallets predate full ledger detail.'));
+   if(f){
+     cards(out,{'Gross':count(f.gross),'Available':count(f.available),'Held':count(f.held),'Open holds':f.holds,'Ledger differences':f.discrepancies,'Invalid balances':f.invalid,'Unverified':f.unverified,'Pending over 5 min':r.pending});
+     const fields=['issuance','deposit','withdrawal','buy_in','cash_out','adjustment','refund','received','sent'];
+     reportTable(out,'Daily chip flows',['UTC day',...fields],Object.entries(f.flows).filter(([day])=>day.startsWith(month)).sort().reverse().map(([day,v])=>[day,...fields.map(k=>v[k]??0)]))
+   }
+   reportTable(out,'Hourly health',['UTC','Build','Online','Tables','Hands','Events','Gross','Held','Alerts'],r.trend.map(t=>[new Date(t.created).toISOString().slice(0,16),t.release,t.online,t.tables,t.hands,t.tournaments,t.gross,t.held,t.alerts.join(' · ')]));
+ }else{
+   cards(out,{'Allocated estimate':money(c.base.allocated),'Marginal usage':money(c.base.marginal),'Monthly forecast':money(c.forecast),'Budget':money(c.policy.budget),'Fixed share':money(c.base.fee),'Invoice share':money(c.policy.invoice),'Estimate minus invoice':money(c.invoiceVariance),'Observed days':c.observedDays});
+   out.append(node('p','Partial USD estimates · '+(c.policy.overrides&&Object.keys(c.policy.overrides).length?'Custom overrides applied':'Standard paid assumptions')+'. Last provider sync '+when(c.lastProvider)+'. Baseline '+c.activityDays+' active days'+(c.hasTournamentWindow?'':' · no completed tournament window')+'.'),
+    node('p','Unmeasured · '+(c.unmeasured.join(', ')||'none')+'. Sampled traces fill request and CPU gaps. Unavailable shared usage assumes zero competing demand.'));
+   settings(out,c.policy);
+   reportTable(out,'Resource costs',['Meter','Poker units','Other usage','Included','Rate','Marginal USD','Allocated USD'],c.base.lines.map(x=>[x.metric,x.units,x.other,x.included,x.rate,x.cost,x.allocation]));
+   out.append(node('p','Blended ratios use all measured hosting costs. Active time counts dealt seats and tables during completed hands. Projections assume linear traffic, constant storage and unchanged other workloads. Low confidence until representative traffic is measured.'));
+   reportTable(out,'Unit economics',['Unit','Quantity','Marginal USD','Allocated USD'],c.units.map(x=>[x.unit,x.quantity,x.marginal,x.allocated]));
+   reportTable(out,'Concurrency scenarios',['Players','Monthly USD','First allowance'],c.scenarios.map(x=>[x.players,x.usd,x.firstLimit]));
+   reportTable(out,'Tournament fields',['UTC day','Field size','Completed','Entrants'],c.events.map(x=>[new Date(x.day*86400000).toISOString().slice(0,10),x.field,x.tournaments,x.entries]));
+ }
+ reportTable(out,'Workload profile',['Workload','Build','Samples','Est. calls','CPU ms','Average wall ms','Peak ms','Over 500 ms','Errors','Rollup writes'],c.workloads.map(w=>[w.workload,w.release,w.samples,w.calls,w.cpu,Math.round(w.elapsed/w.calls),w.peak,w.slow,w.errors,w.updates]));
+ reportTable(out,'D1 operations',['UTC day','Operation','Queries','Rows read','Rows written','Time ms'],c.queries.map(q=>[q.day,q.name,q.count,q.rowsRead,q.rowsWritten,q.queryDurationMs]));
+ reportTable(out,'Weekly totals',['From Monday','Requests','Hands','Events','Errors'],c.weeks.map(w=>[w.week,w.calls,w.hands,w.tournaments,w.errors]));
+ reportTable(out,'Daily usage',['UTC day','Source','Requests','Sample estimate','CPU ms','Errors','Hands','Events'],c.daily.map(d=>[d.day,d.source,d.requests,d.estimatedCalls,d.cpuMs,d.errors,d.hands,d.tournaments]))
+}
+
 function openTab(name){
- tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables';
+ $('search').disabled=$('pager').hidden=['Operations','Costs'].includes(name);
+ tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables'||$('search').disabled;
  $('search').placeholder=name==='Players'?'Username or player ID':name==='Audit'?'Target ID':'Hand, player or table ID';
  $('title').textContent=name==='Tables'?'Tables and tournaments':name==='Hands'?'Hand history':name==='Audit'?'Audit log':name;
  for(const b of $('nav').children)b.setAttribute('aria-pressed',String(b.textContent===name));
@@ -103,6 +174,12 @@ let loading=false;
 async function refresh(){
  const ticket=++seq;loading=true;
  try{
+ if(['Operations','Costs'].includes(tab)){
+   const r=await api('admin/operations?month='+month);
+   if(ticket!==seq||role!=='admin')return;
+   $('rows').replaceChildren();$('stamp').textContent=when(r.checkedAt);
+   return operations($('rows'),r)
+ }
  const params=new URLSearchParams({limit:'20',offset:String(offset)});
  if(filter)params.set(tab==='Players'?'q':'id',filter);
  const rows=await api('admin/'+tab.toLowerCase()+'?'+params);

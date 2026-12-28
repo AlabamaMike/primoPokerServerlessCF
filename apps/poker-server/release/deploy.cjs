@@ -3,6 +3,7 @@ const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const upload = require('./upload.cjs');
+const uploadObserver = require('./upload-observer.cjs');
 const uploadConsole = require('./upload-console.cjs');
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
 const token = process.env.CLOUDFLARE_API_TOKEN;
@@ -100,6 +101,18 @@ async function release() {
   const consoleSHA = createHash('sha256').update(consoleJS).digest('hex');
   const consoleProd = await current(false, true);
   const consoleStage = await current(true, true);
+  const observerJS = readFileSync(__dirname + '/observer.mjs');
+  const observerSHA = createHash('sha256').update(observerJS).digest('hex');
+  const schedule = async stage => {
+    const path = base + '/workers/scripts/' + name(stage) + '/schedules';
+    const old = (await request({ method: 'GET', path })).result.schedules;
+    if (!old.some(s => s.cron === '7 * * * *'))
+      await request({
+        method: 'PUT',
+        path,
+        body: JSON.stringify([...old.map(({ cron }) => ({ cron })), { cron: '7 * * * *' }]),
+      });
+  };
   const prod = await current(false);
   const stage = await current(true);
   const operationsDB = require('./operations-db.cjs');
@@ -115,7 +128,8 @@ async function release() {
   const matches = async staging => {
     if (!(await current(staging, true))) return false;
     const path = base + '/workers/scripts/' + consoleName(staging) + '/settings';
-    const { bindings } = (await request({ method: 'GET', path })).result;
+    const { bindings, tail_consumers: staffTails } = (await request({ method: 'GET', path }))
+      .result;
     if (
       bindings.length !== 2 ||
       !bindings.some(
@@ -127,7 +141,30 @@ async function release() {
       !bindings.some(b => b.name === 'CONSOLE_ORIGIN' && b.text === consoleUrl(staging))
     )
       throw Error('Unexpected console bindings');
+    const observer = 'primo-poker-observer' + (staging ? '-staging' : '');
+    const get = async target =>
+      (await request({ method: 'GET', path: base + '/workers/scripts/' + target })).result;
+    const player = await get(name(staging) + '/settings');
+    if (
+      ![staffTails, player.tail_consumers].every(t => t?.length === 1 && t[0].service === observer)
+    )
+      return false;
+    const config = await get(observer + '/settings');
+    const d1 = player.bindings.find(b => b.name === 'DB')?.id;
+    if (
+      !d1 ||
+      !config.bindings.some(b => b.name === 'DB' && b.id === d1) ||
+      !config.bindings.some(
+        b =>
+          b.name === 'ANALYTICS' &&
+          b.dataset === (staging ? 'primo_poker_ops_staging' : 'primo_poker_ops')
+      ) ||
+      !config.bindings.some(b => b.name === 'RELEASE' && b.text === sha.slice(0, 12)) ||
+      !(await get(name(staging) + '/schedules')).schedules.some(x => x.cron === '7 * * * *')
+    )
+      return false;
     return (
+      (await checkModule(observer, observerSHA, 'observer.mjs')) &&
       (await checkModule(name(staging), sha, 'backend.mjs')) &&
       (await checkModule(consoleName(staging), consoleSHA, 'console.mjs'))
     );
@@ -139,7 +176,9 @@ async function release() {
     );
   if (!alreadyLive) {
     const query = await operationsDB(request, base, true, stage);
+    await uploadObserver(request, base, true, observerJS, sha);
     console.log(await upload(request, base, true, js, sha, stage));
+    await schedule(true);
     console.log(await uploadConsole(request, base, true, consoleJS, consoleSHA, consoleStage));
     await ready(true, sha);
     const staffVersion = await current(true, true);
@@ -165,9 +204,12 @@ async function release() {
   await ready(true, sha);
   if (testedConsole !== (await current(true, true)) || tested !== (await current(true)))
     throw Error('Staging changed after verification');
+  if (!(await matches(true))) throw Error('Staging settings changed');
   if (!alreadyLive) {
     await operationsDB(request, base, false, prod);
+    await uploadObserver(request, base, false, observerJS, sha);
     console.log(await upload(request, base, false, js, sha, prod));
+    await schedule(false);
     console.log(await uploadConsole(request, base, false, consoleJS, consoleSHA, consoleProd));
   } else if (consoleProd !== (await current(false, true)) || prod !== (await current(false)))
     throw Error('Production changed during verification');

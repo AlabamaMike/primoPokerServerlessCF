@@ -1,3 +1,4 @@
+import { recordFlow, chipReport, type ChipFlows } from './operations'
 /**
  * WalletManager Durable Object - Phase 2
  * 
@@ -50,6 +51,7 @@ export interface WalletTransaction {
 }
 
 export interface WalletManagerState {
+  chipFlows?: ChipFlows
   wallets: Map<string, PlayerWallet>
   transactions: Map<string, WalletTransaction[]> // playerId -> transactions
   dailyLimits: Map<string, DailyLimit>
@@ -470,6 +472,7 @@ export class WalletManagerDurableObject {
       frozenAmounts: Array.from(this.state.frozenAmounts.entries()),
       idempotencyKeys: Array.from(this.state.idempotencyKeys.entries()),
       rakeStatistics: Array.from(this.state.rakeStatistics.entries()),
+      chipFlows: this.state.chipFlows,
       totalTransactions: this.state.totalTransactions
     })
   }
@@ -486,6 +489,7 @@ export class WalletManagerDurableObject {
     this.state.idempotencyKeys = new Map(data.idempotencyKeys)
     this.state.rakeStatistics = new Map(data.rakeStatistics)
     this.state.totalTransactions = data.totalTransactions
+    this.state.chipFlows = data.chipFlows
   }
 
   /**
@@ -646,6 +650,8 @@ export class WalletManagerDurableObject {
     const { playerId, actor, action, amount, transactionId, id } = await request.json<{
       playerId: string; actor: string; action: string; amount?: number; transactionId?: string; id: string
     }>()
+    if (action === 'reconcile' && actor && id && !playerId)
+      return this.createSuccessResponse(chipReport(this.state))
     if (!playerId || !actor || !id || actor === playerId) return this.createErrorResponse('Invalid target', 400)
     const key = 'staff:' + id
     const frozen = this.calculateFrozenAmount(playerId)
@@ -1444,6 +1450,7 @@ export class WalletManagerDurableObject {
       amount: initialBalance,
       balance: initialBalance,
       timestamp: Date.now(),
+      metadata:{issuance:true},
       description: 'Initial wallet balance'
     })
 
@@ -1470,6 +1477,7 @@ export class WalletManagerDurableObject {
 
     this.state.transactions.set(transaction.playerId, playerTransactions)
     this.state.totalTransactions++
+    recordFlow(this.state.chipFlows ??= {},transaction)
 
     logger.info('Recorded transaction', {
       id: transaction.id,

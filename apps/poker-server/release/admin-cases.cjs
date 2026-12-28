@@ -39,6 +39,7 @@ module.exports = async function adminCases(
   assert.match(shell.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
   const html = await shell.text();
   assert.match(html, /Staff sign in/);
+  new (require('node:vm').Script)(html.match(/<script[^>]*>([\s\S]*)<\/script>/)[1]);
   assert(!html.includes('localStorage'));
   const request = async (path, user, data, status = 200, method = data ? 'POST' : 'GET') => {
     const privileged = path.startsWith('admin/');
@@ -160,6 +161,20 @@ module.exports = async function adminCases(
     await staff(player + '/adjust', auditor, { reason }, 403);
     await staff(player + '/wallet', moderator, null, 403);
     await staff('audit', finance, null, 403);
+    for (const member of [finance, moderator, auditor]) {
+      await staff('operations', member, null, 403);
+      await staff('operations/policy', member, {}, 403);
+    }
+    await staff('operations?month=not-a-month', admin, null, 400);
+    await staff('operations/policy', admin, { budget: -1 }, 400);
+    const opsReport = await staff('operations', admin);
+    assert(opsReport.live && opsReport.platform && opsReport.finance && opsReport.costs);
+    assert(!JSON.stringify(opsReport).includes(a.id));
+    const policy = opsReport.costs.policy;
+    assert.deepEqual(await staff('operations/policy', admin, policy), policy);
+    console.log(
+      'PASS operations dashboard, cost visibility, role isolation, policy roundtrip and privacy'
+    );
     assert.equal((await staff('players?q=' + a.username, moderator))[0].id, a.id);
     assert(!JSON.stringify(await staff(player, admin)).includes('password'));
     console.log('PASS staff permissions, session identity, protected targets and player search');
@@ -226,6 +241,11 @@ module.exports = async function adminCases(
       409
     );
     assert.equal((await staff(player + '/wallet', auditor)).frozen, 100);
+    const heldReport = await staff('operations', admin);
+    assert(heldReport.finance.held >= 200);
+    assert.equal(heldReport.finance.gross, heldReport.finance.available + heldReport.finance.held);
+    assert.equal(heldReport.finance.invalid, 0);
+    assert.equal(heldReport.finance.discrepancies, 0);
     const state = await staff(table, moderator);
     assert.equal(state.tables[0].players.length, 2);
     assert(!/holeCards|deck|password|holdId|socketId/.test(JSON.stringify(state)));

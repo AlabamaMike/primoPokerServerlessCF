@@ -1,0 +1,35 @@
+name: Reconcile Cloudflare usage
+on:
+  schedule:
+    - cron: '35 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Import yesterday's aggregates for each environment
+        working-directory: apps/poker-server/release
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ANALYTICS_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_API_TOKEN }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_ANALYTICS_API_TOKEN" ] || [ -z "$CLOUDFLARE_D1_API_TOKEN" ]; then
+            echo "::warning::Daily Cloudflare reconciliation needs the Analytics and D1 credentials. Worker sampling is independent."
+            exit 0
+          fi
+          node collector.cjs stage
+          node collector.cjs production

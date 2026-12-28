@@ -170,7 +170,16 @@ module.exports = async function adminCases(
     await staff('operations?month=not-a-month', admin, null, 400);
     await staff('operations/policy', admin, { budget: -1 }, 400);
     if(ops.hostname!=='127.0.0.1')assert((await staff('operations/checkpoint',admin,{})).checked);
+    const notice={kind:'service',requestId:crypto.randomUUID(),playerId:b.id,message:'Controlled staging service notice'}
+    await staff('announcements',moderator,notice,403)
+    await staff('announcements',admin,{...notice,message:''},400)
+    assert.equal((await staff('announcements',admin,notice)).queued,1)
+    await staff('announcements',admin,notice,409)
+    assert.equal((await request('notifications',b)).items[0].detail.message,notice.message)
+    assert.equal((await request('notifications',a)).unread,0)
     const opsReport = await staff('operations', admin);
+    assert(opsReport.costs.inbox.volumes.service>=1)
+    console.log('PASS admin-only targeted service notice, duplicate prevention and volume reporting')
     if(ops.hostname!=='127.0.0.1')assert(opsReport.recovery.objectsChecked);
     assert(Array.isArray(opsReport.costs.releases));
     assert(!JSON.stringify(opsReport).includes('"bookmark"'));

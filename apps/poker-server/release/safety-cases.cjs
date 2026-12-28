@@ -33,6 +33,9 @@ module.exports = async function safety({ request, staff, roles, register, query,
   await staff(route, moderator, { revision: 1, action: 'claim' }, 409);
   await staff(route, moderator, { revision: 2, action: 'note', message: 'Confidential evidence' });
   await staff(route, moderator, { revision: 3, action: 'reply', message: 'Looking into it' });
+  const inbox=await request('notifications',user)
+  assert.equal(inbox.items.filter(x=>x.kind==='support').length,1)
+  assert(!JSON.stringify(inbox).includes('Confidential evidence'))
   await request(route, user, { revision: 4, action: 'reply', message: 'Thank you' });
   await staff(route, moderator, { revision: 5, action: 'resolve', message: 'Reviewed' });
   const view = await request(route, user);

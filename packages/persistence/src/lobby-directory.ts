@@ -75,9 +75,9 @@ function metrics(row: TableSummary, now: number) {
 }
 
 export class LobbyDirectory {
-  private readonly sql: SqlStorage
+  protected readonly sql: SqlStorage
 
-  private readonly state: DurableObjectState
+  protected readonly state: DurableObjectState
   constructor(state: DurableObjectState) {
     this.state = state
     this.sql = state.storage.sql
@@ -90,6 +90,7 @@ export class LobbyDirectory {
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS online (room TEXT, player TEXT, PRIMARY KEY(room, player))'
     )
+    this.sql.exec('CREATE INDEX IF NOT EXISTS online_player ON online(player,room)')
     this.sql.exec('CREATE INDEX IF NOT EXISTS online_room ON online(room,player)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS recorded (room TEXT PRIMARY KEY, hand INTEGER)')
     this.sql.exec(
@@ -97,6 +98,11 @@ export class LobbyDirectory {
     )
     this.sql.exec('CREATE INDEX IF NOT EXISTS listings_activity ON listings(activity)')
   }
+
+  // Optional observers run after the directory transaction commits.
+  protected presenceChange?(player: string, online: boolean): void
+  protected seatsOpen?(table: string, revision: number): void
+  protected tournamentFinished?(event: ReturnType<typeof tournamentView>): void
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
@@ -142,6 +148,7 @@ export class LobbyDirectory {
         results: Result[]
         event?: ReturnType<typeof tournamentView>
       }>()
+      const transitions = new Map<string, boolean>()
       this.state.storage.transactionSync(() => {
         if (summary) this.sql.exec(`INSERT INTO staff_rooms VALUES(?,?,?)
           ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,updated=excluded.updated
@@ -151,8 +158,14 @@ export class LobbyDirectory {
         // Stable presence needs no writes even if every hand republishes.
         const previous = new Set([...this.sql.exec<{player:string}>('SELECT player FROM online WHERE room=?',room)].map(r=>r.player))
         for (const id of new Set(online))
-          if (!previous.delete(id)) this.sql.exec('INSERT INTO online VALUES (?,?)',room,id)
-        for (const id of previous) this.sql.exec('DELETE FROM online WHERE room=? AND player=?',room,id)
+          if (!previous.delete(id)) {
+            this.sql.exec('INSERT INTO online VALUES (?,?)',room,id)
+            transitions.set(id,true)
+          }
+        for (const id of previous) {
+          this.sql.exec('DELETE FROM online WHERE room=? AND player=?',room,id)
+          transitions.set(id,false)
+        }
         // A table retries in ascending hand order. Commit its high-water mark
         // and daily totals together so a lost response cannot double-count.
         for (const r of results) {
@@ -182,6 +195,10 @@ export class LobbyDirectory {
           }
         }
       })
+      for (const [id, active] of transitions)
+        if (!this.sql.exec('SELECT 1 FROM online WHERE player=? AND room<>? LIMIT 1',id,room).toArray().length)
+          this.presenceChange?.(id, active)
+      if (event?.status === 'completed') this.tournamentFinished?.(event)
       return new Response(null, { status: 204 })
     }
     if (path === '/presence')
@@ -202,7 +219,7 @@ export class LobbyDirectory {
     if (request.method === 'PUT') {
       const row = await request.json<TableSummary>()
       if (row.lastActivity >= cutoff) {
-        this.sql.exec(
+        const updated = this.sql.exec(
           `INSERT INTO listings VALUES (?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET activity=excluded.activity,
             revision=excluded.revision, summary=excluded.summary
@@ -212,6 +229,8 @@ export class LobbyDirectory {
           row.revision,
           JSON.stringify(row)
         )
+        if (updated.rowsWritten && row.playerCount < row.maxPlayers)
+          this.seatsOpen?.(row.id, row.revision)
       }
       return new Response(null, { status: 204 })
     }

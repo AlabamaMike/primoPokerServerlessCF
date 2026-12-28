@@ -72,7 +72,7 @@ async function run() {
   try {
     const db = await mf.getD1Database('DB', 'player');
     await db.batch(statements.map(s => db.prepare(s)));
-    await require('./admin-cases.cjs')(
+    if(!process.argv.includes('--inbox-only')) await require('./admin-cases.cjs')(
       await mf.ready,
       (sql, params) =>
         db
@@ -88,7 +88,7 @@ async function run() {
       throw Error('Missing scheduled snapshot or outage alert');
     console.log('PASS hourly operations capture and telemetry silence alert');
     if (process.argv.includes('--admin-only')) return;
-    const proc = spawn(process.execPath, ['staging.cjs', 'local', (await mf.ready).port], {
+    const proc = spawn(process.execPath, ['staging.cjs', 'local', (await mf.ready).port,...process.argv.slice(2)], {
       cwd: __dirname,
       stdio: 'inherit',
       timeout: 210000,

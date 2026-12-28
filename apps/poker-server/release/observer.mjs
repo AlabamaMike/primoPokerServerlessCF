@@ -3,6 +3,7 @@
 const groups = new Set([
   'auth',
   'account',
+  'notifications',
   'cases',
   'wallet',
   'friends',

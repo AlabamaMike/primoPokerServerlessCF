@@ -1,3 +1,5 @@
+import { LobbyDirectory } from './notification-hub'
+import { lobby } from './inbox'
 import { reminders } from './mail';
 import { playerSafety } from './player-safety'
 import { loginLimit } from './auth-limit'
@@ -12,7 +14,6 @@ import {
   SecureRNGDurableObject,
   RateLimitDurableObject,
   CacheDO,
-  LobbyDirectory,
   WalletManagerDurableObject
 } from '@primo-poker/persistence';
 import { ProfileDurableObject, StatisticsAggregator } from '@primo-poker/profiles';
@@ -170,12 +171,12 @@ export default {
         (extendedRequest as any).ctx = ctx;
         
         // Get response from API routes
-        const response = /^\/api\/(cases|account)(\/|$)/.test(url.pathname)
+        const response = /^\/api\/(notifications|cases|account)(\/|$)/.test(url.pathname)
           ? await playerSafety(extendedRequest,env,ctx).catch(()=>Response.json({success:false,error:{code:'503',message:'Service unavailable'}},{status:503}))
           : await apiRoutes.getRouter().handle(extendedRequest, env, ctx);
         
         // Keep live occupancy, friendships and changes to profile visibility out of caches.
-        if (response.status !== 101 && /^\/api\/(account|cases|auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
+        if (response.status !== 101 && /^\/api\/(notifications|account|cases|auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
           const live = new Response(response.body, response);
           live.headers.set('Cache-Control', 'private, no-store');
           live.headers.set('Access-Control-Allow-Origin', '*');
@@ -270,6 +271,20 @@ export default {
 // WebSocket upgrade handler
 async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname === '/api/notifications/socket') {
+    const [protocol, access] = (request.headers.get('Sec-WebSocket-Protocol') ?? '').split(',').map(s=>s.trim())
+    if(protocol !== 'primo.notifications.v1'||!access||access.length>4096)return new Response(null,{status:401})
+    const auth = new (await import('@primo-poker/security')).AuthenticationManager(env.JWT_SECRET, env.DB)
+    const {valid,payload}=await auth.verifyAccessToken(access)
+    if(!valid||!payload?.exp)return new Response(null,{status:401})
+    const headers=new Headers(request.headers)
+    for(const key of ['Cookie','Authorization']) headers.delete(key)
+    headers.set('Sec-WebSocket-Protocol', protocol)
+    headers.set('X-Player-ID',payload.userId)
+    headers.set('X-Session-ID',payload.sessionId)
+    headers.set('X-Expires',String(payload.exp*1000))
+    return lobby(env).fetch('https://internal/inbox/socket',{headers})
+  }
   const token = url.searchParams.get('token') || undefined;
   const tableId = url.searchParams.get('tableId') || undefined;
 

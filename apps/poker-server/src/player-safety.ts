@@ -1,10 +1,11 @@
+import { signal, inboxRoute, type InboxEnv } from './inbox';
 import { type MailEnv, send, notify } from './mail';
 import { AuthenticationManager, PasswordManager, PasswordSchema } from '@primo-poker/security';
 import { z } from 'zod';
 import { cases, success, failure } from './cases';
 import { digest } from './mfa';
 import { loginLimit } from './auth-limit';
-type Env = MailEnv & { JWT_SECRET: string };
+type Env = MailEnv & InboxEnv & { JWT_SECRET: string };
 const random = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, '0')).join(
     ''
@@ -87,6 +88,11 @@ async function reset(env: Env, ctx: ExecutionContext, input: unknown) {
   const player = (result[0]?.results[0] as { id?: string } | undefined)?.id;
   if (typeof player !== 'string') return invalid();
   ctx.waitUntil(
+    signal(env, player, 'security', crypto.randomUUID(), null).catch(() =>
+      console.warn('Security inbox unavailable')
+    )
+  );
+  ctx.waitUntil(
     notify(env, player, 'security').catch(() => console.warn('Security notification unavailable'))
   );
   return success({ reset: true });
@@ -99,7 +105,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
     return new Response(null, {
       status: 204,
       headers: {
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type, Idempotency-Key',
         'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       },
     });
@@ -185,6 +191,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
   );
   if (!valid || !payload) return denied();
   const id = payload.userId;
+  if (/^notifications(\/|$)/.test(path)) return inboxRoute(req, env, id, ctx);
   if (/^cases(\/[^/]+)?$/.test(path)) return cases(db, req, id);
   if (!post && path === 'account/sessions') {
     const sessions = await db

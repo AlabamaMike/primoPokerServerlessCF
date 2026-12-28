@@ -1,3 +1,4 @@
+import { broadcast, broadcastSchema, signal } from './inbox';
 import { notify } from './mail';
 import { cases } from './cases';
 import { mfa } from './mfa';
@@ -118,10 +119,22 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     return res;
   };
   const table = (id: string) => env.GAME_TABLES.get(env.GAME_TABLES.idFromName(id));
+  if (path === 'announcements' && write) {
+    if (role !== 'admin') return denied(path, '');
+    const input = broadcastSchema.safeParse(await request.json().catch(() => null));
+    if (!input.success) return fail(400, 'Invalid announcement');
+    const { playerId } = input.data;
+    if (playerId && !(await db.prepare('SELECT 1 FROM players WHERE id=?').bind(playerId).first()))
+      return fail(404, 'Player not found');
+    return broadcast(env, input.data, actor);
+  }
   if (path === 'mfa') return mfa(request, db, actor, env.DATABASE_ENCRYPTION_KEY);
   if (/^cases(\/[^/]+)?$/.test(path)) {
     if (!['admin', 'moderator'].includes(role)) return denied('cases', filter);
     return cases(db, request, '', session, false, async (player, event) => {
+      await signal(env, player, 'support', event, event.split(':')[0]!).catch(() =>
+        console.warn('Support inbox unavailable')
+      );
       await notify(env, player, 'support', event).catch(() =>
         console.warn('Case notification unavailable')
       );

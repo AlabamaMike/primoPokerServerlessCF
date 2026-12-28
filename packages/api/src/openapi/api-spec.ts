@@ -714,6 +714,16 @@ export function generateOpenAPISpec(): string {
     operationId:'handHistory',description:'Read data.history[0]. Malformed IDs return 400. Valid unknown, expired and inaccessible IDs return 404.',summary:'Read one completed hand as a participant',parameters:[param('gameId')],
     responses:{200:{description:'Hand history'},404:{description:'Not found or not a participant'}}
   });
+  for(const [path,method,operationId,summary] of [
+    ['','get','readInbox','List notifications with limit, before and unread count'],
+    ['/read','post','markInboxRead','Mark own items read by ids or through a known ID'],
+    ['/preferences','get','notificationPreferences','Read in-app and quiet settings'],
+    ['/preferences','post','saveNotificationPreferences','Update in-app and quiet settings'],
+    ['/invite','post','inviteFriend','Invite an accepted friend to a public table'],
+    ['/watch','post','watchSeat','Watch a full public table for a free seat'],
+  ] as const)generator.addEndpoint('/api/notifications'+path,method,{
+    operationId,summary,responses:{200:{description:'Authenticated player notification data'},401:{description:'Sign in required'}}
+  })
   generator.addEndpoint('/api/monitoring/summary','get',{
     operationId:'monitoringSummary',summary:'Aggregate traffic and tournament health',security:false,
     responses:{200:{description:'Aggregate operational metrics'},503:{description:'Directory unavailable'}}

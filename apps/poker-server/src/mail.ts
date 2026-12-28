@@ -1,3 +1,4 @@
+import { signal } from './inbox';
 import { EmailMessage } from 'cloudflare:email';
 import { z } from 'zod';
 const messages = {
@@ -146,9 +147,9 @@ export async function notify(
   const email = await env.DB.prepare(
     `SELECT p.email FROM players p JOIN player_security s ON s.player=p.id AND s.verified_email=p.email
  LEFT JOIN mail_preferences m ON m.player=p.id AND m.address=p.email
- WHERE p.id=? AND (?='security' OR (?='support' AND m.support=1) OR (?='tournament' AND m.tournaments=1))`
+ WHERE p.id=? AND (?='security' OR NOT EXISTS(SELECT 1 FROM inbox_settings WHERE player=p.id AND quiet_until>unixepoch()*1000)) AND (?='security' OR (?='support' AND m.support=1) OR (?='tournament' AND m.tournaments=1))`
   )
-    .bind(player, kind, kind, kind)
+    .bind(player, kind, kind, kind, kind)
     .first<string>('email');
   if (!email || email.endsWith('.invalid')) return;
   if (event && !(await claim(env.DB, kind + '/' + event + '/' + player, Date.now() + 86400000, 1)))
@@ -156,19 +157,12 @@ export async function notify(
   await send(env, email, kind);
 }
 export async function reminders(env: MailEnv & { LOBBY_COORDINATOR: DurableObjectNamespace }) {
-  if (
-    !env.EMAIL ||
-    !(await env.DB.prepare('SELECT 1 FROM mail_preferences WHERE tournaments=1 LIMIT 1').first())
-  )
-    return;
   const ns = env.LOBBY_COORDINATOR;
   for (let offset = 0; ; offset += 100) {
-    const r = await ns
-      .get(ns.idFromName('main-lobby'))
-      .fetch('https://internal/staff', {
-        method: 'POST',
-        body: JSON.stringify({ kind: 'reminders', offset }),
-      });
+    const r = await ns.get(ns.idFromName('main-lobby')).fetch('https://internal/staff', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'reminders', offset }),
+    });
     if (!r.ok) throw Error('Tournament reminder scan unavailable');
     const rows = await r.json<{ player: string; event: string; starts: number }[]>();
     for (let i = 0; i < rows.length; i += 5)
@@ -176,7 +170,12 @@ export async function reminders(env: MailEnv & { LOBBY_COORDINATOR: DurableObjec
         rows
           .slice(i, i + 5)
           .map(x =>
-            x.starts > Date.now() ? notify(env, x.player, 'tournament', x.event) : undefined
+            x.starts > Date.now()
+              ? Promise.all([
+                  signal(env, x.player, 'tournament', x.event, x.event),
+                  notify(env, x.player, 'tournament', x.event),
+                ])
+              : undefined
           )
       );
     if (rows.length < 100) break;

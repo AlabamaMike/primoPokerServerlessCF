@@ -218,3 +218,7 @@ Email codes last 15 minutes. Passwords for reset must have 8–128 characters wi
 ### Email preferences
 
 Offer separate, initially unchecked controls for public staff updates and scheduled tournament reminders. Fetch preferences again after any change to the account address. Security and verification mail is independent of these controls. Codes expire after 15 minutes. Wait at least 60 seconds before requesting another code. Keep forgot-password confirmation text identical for all addresses. After a reset, sign in again. See [the sender guide](email.md) for timings and delivery limits.
+
+## Phase 5A notifications
+
+Use the [inbox and live notification contract](phase-5a.md) to keep one player connection open across lobby and table views. It works independently of table sockets. Treat presence as transient, refresh inbox data on reconnect, and render all notice text as plain text.

@@ -1,3 +1,4 @@
+import { syncSocial } from './social-sync';
 import type { IRequest } from 'itty-router';
 import type { WorkerEnvironment } from '@primo-poker/shared';
 import { FriendRepository } from '@primo-poker/persistence';
@@ -74,6 +75,7 @@ export async function directory(req: IRequest, env: WorkerEnvironment) {
         )
         .bind(uid, id),
     ]);
+    await syncSocial(env,[uid,id]);
     return ok({ blockedId: id, blocked: true });
   } catch {
     return error('Directory operation failed', 500);

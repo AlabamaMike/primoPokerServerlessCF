@@ -63,6 +63,7 @@ async function ready(stage, sha) {
         ['lobby/tables', 200],
         ['profiles', 200],
         ['wallet/balance', 401],
+        ['notifications', 401],
         ['admin/me', 404],
       ]) {
         if (
@@ -74,6 +75,7 @@ async function ready(stage, sha) {
         ['/', 200],
         ['/api/admin/me', 401],
         ['/api/wallet', 404],
+        ['/api/notifications', 404],
       ]) {
         if (
           (

@@ -1,7 +1,24 @@
+// Standalone Worker. Its sole capability is a private service binding.
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const local = env.CONSOLE_ORIGIN === 'test' && url.hostname === '127.0.0.1';
+    if ((!local && url.origin !== env.CONSOLE_ORIGIN) || request.headers.has('Upgrade'))
+      return new Response(null, { status: 404 });
+    if (url.pathname === '/' && request.method === 'GET') return adminConsole();
+    if (!url.pathname.startsWith('/api/admin/')) return new Response(null, { status: 404 });
+    if (request.method === 'POST') {
+      const length = Number(request.headers.get('Content-Length') ?? Infinity);
+      if (length > 8192) return new Response(null, { status: 413 });
+    }
+    return env.STAFF_SERVICE.fetch(request);
+  },
+};
+
 // This shell contains no staff data. Only the authenticated API provides it.
-// Keep the session in memory and render every external value as text.
-export function adminConsole() {
-  const nonce = crypto.randomUUID()
+// Render every external value as text. The session cookie is HTTP-only.
+function adminConsole() {
+  const nonce = crypto.randomUUID();
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Operations · Primo Poker</title><style nonce="${nonce}">
@@ -25,9 +42,9 @@ td small{display:block;color:#59716b}p,small{color:#516d65}#notice{background:#f
 @media(max-width:650px){section,aside{padding:14px}main{padding:14px 3%}button{padding:9px}nav{gap:6px}td{font-size:13px}}
 </style></head><body><header><div><b><em>♠</em> Primo Poker</b><span id="role">Staff operations</span>
 <button id="logout" hidden>Sign out</button></div></header>
-<main><div role="status" id="notice"></div><section id="login"><h1>Staff sign in</h1><p>Use your authorized Primo Poker account.</p>
-<form id="signin"><label>Username or email<input name="username" autocomplete="username" required></label>
-<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+<main><div role="status" id="notice"></div><section id="login"><h1>Staff sign in</h1><p>Enter the credentials issued for the operations console.</p>
+<form id="signin"><label>Staff username<input name="username" autocomplete="username" required></label>
+<label>Staff access key<input name="accessKey" type="password" autocomplete="current-password" required></label>
 <button class="primary">Sign in</button></form></section>
 <div id="workspace" hidden><nav id="nav"></nav>
 <section><div class="row"><h1 id="title"></h1><small id="stamp"></small></div>
@@ -37,30 +54,33 @@ td small{display:block;color:#59716b}p,small{color:#516d65}#notice{background:#f
 <script nonce="${nonce}">
 'use strict';
 const $=id=>document.getElementById(id);
-let token='',role='',tab='',offset=0,filter='',seq=0,selection='',pending;
+let role='',tab='',offset=0,filter='',seq=0,selection='',pending;
 const when=t=>t?new Date(t).toLocaleString():'—';
 function node(type,text){const e=document.createElement(type);e.textContent=text;return e}
 function button(text,fn){const b=node('button',text);b.type='button';b.onclick=()=>run(fn);return b}
 async function run(fn){try{$('notice').textContent='';await fn()}catch(e){$('notice').textContent=e.message;$('notice').scrollIntoView()}}
 async function api(path,data){
- const r=await fetch('/api/'+path,{method:data?'POST':'GET',cache:'no-store',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:data?JSON.stringify(data):undefined});
+ const r=await fetch('/api/'+path,{method:data?'POST':'GET',cache:'no-store',headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined});
  const body=await r.json();
- if(!r.ok){if(token&&(r.status===401||r.status===403&&body.error?.message==='Staff access required'))reset();
+ if(!r.ok){if(role&&r.status===401)reset();
  const failure=Error(body.error?.message||'Request failed');failure.status=r.status;throw failure}
  return body.data
 }
-function reset(){token=role=selection='';pending=undefined;seq++;$('workspace').hidden=$('logout').hidden=true;$('login').hidden=false;
+function reset(){role=selection='';pending=undefined;seq++;$('workspace').hidden=$('logout').hidden=true;$('login').hidden=false;
  $('role').textContent='Staff operations';for(const key of ['detail','nav','rows'])$(key).replaceChildren();$('search').value=''}
-$('logout').onclick=()=>run(async()=>{try{await api('auth/logout',{})}finally{reset()}});
+$('logout').onclick=()=>run(async()=>{await api('admin/logout',{});reset()});
 $('signin').onsubmit=e=>{e.preventDefault();run(async()=>{
  const form=e.target,credentials=Object.fromEntries(new FormData(form));form.reset();
- token=(await api('auth/login',credentials)).tokens.accessToken;
- try{role=(await api('admin/me')).role}catch(err){reset();throw err}
- $('role').textContent='Operations / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
+ await show(await api('admin/login',credentials))
+})};
+async function show(account){
+ reset();role=account.role;
+ $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
  for(const name of ['Tables','Players','Hands',...(['admin','auditor'].includes(role)?['Audit']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
-})};
+}
+api('admin/me').then(show).catch(e=>{if(e.status!==401)$('notice').textContent=e.message});
 function grid(parent,fields,rows){
  if(!rows.length){parent.append(node('p','No matching records.'));return}
  const wrap=node('div','');wrap.className='scroll';const table=node('table','');const head=table.createTHead().insertRow();
@@ -97,7 +117,7 @@ async function refresh(){
  if(tab==='Tables'&&selection)await room(selection,false)
  }finally{if(ticket===seq)loading=false}
 }
-setInterval(()=>{if(token&&tab==='Tables'&&!loading&&!document.hidden)run(refresh)},10000);
+setInterval(()=>{if(role&&tab==='Tables'&&!loading&&!document.hidden)run(refresh)},10000);
 function panel(title,scroll=true){const d=$('detail');d.hidden=false;d.replaceChildren(node('h2',title));if(scroll)d.scrollIntoView({block:'nearest'});return d}
 async function room(id,scroll=true){
  selection=id;const t=await api('admin/tables/'+id);if(selection!==id||tab!=='Tables')return;
@@ -153,7 +173,7 @@ async function person(id){
  grid(d,['Time','Type','Amount','Transaction ID'],w.transactions.map(t=>[when(t.timestamp),t.type,t.amount,t.id]))});
  d.append(wallet)}
 }
-</script></body></html>`
+</script></body></html>`;
   return new Response(html, {
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
@@ -162,5 +182,5 @@ async function person(id){
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
     },
-  })
+  });
 }

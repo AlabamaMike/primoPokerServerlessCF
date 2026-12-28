@@ -25,40 +25,62 @@ print(json.dumps([row[0] for row in db.execute("SELECT sql FROM sqlite_master WH
 const key = () => randomBytes(32).toString('hex');
 async function run() {
   const mf = new Miniflare({
-    modules: true,
-    scriptPath: __dirname + '/dist/backend.mjs',
-    compatibilityDate: '2025-09-30',
-    compatibilityFlags: ['nodejs_compat'],
     host: '127.0.0.1',
     port: 0,
-    bindings: {
-      ENVIRONMENT: 'test',
-      JWT_SECRET: key(),
-      WALLET_HMAC_SECRET: key(),
-      DATABASE_ENCRYPTION_KEY: key(),
-    },
-    durableObjects: {
-      TABLE_OBJECTS: 'TableDurableObject',
-      GAME_TABLES: 'GameTableDurableObject',
-      GAME_TABLE_DO: 'GameTableDurableObject',
-      RATE_LIMIT_DO: 'RateLimitDurableObject',
-      SECURE_RNG_DO: 'SecureRNGDurableObject',
-      PROFILE_DO: { className: 'ProfileDurableObject', useSQLite: true },
-      CACHE_DO: { className: 'CacheDO', useSQLite: true },
-      WALLET_DO: { className: 'WalletManagerDurableObject', useSQLite: true },
-      LOBBY_COORDINATOR: { className: 'LobbyDirectory', useSQLite: true },
-    },
-    d1Databases: ['DB'],
-    kvNamespaces: ['SESSION_STORE', 'METRICS_NAMESPACE'],
+    workers: [
+      {
+        name: 'player',
+        modules: true,
+        scriptPath: __dirname + '/dist/backend.mjs',
+        compatibilityDate: '2025-09-30',
+        compatibilityFlags: ['nodejs_compat'],
+        bindings: {
+          ENVIRONMENT: 'test',
+          JWT_SECRET: key(),
+          WALLET_HMAC_SECRET: key(),
+          DATABASE_ENCRYPTION_KEY: key(),
+        },
+        durableObjects: {
+          TABLE_OBJECTS: 'TableDurableObject',
+          GAME_TABLES: 'GameTableDurableObject',
+          GAME_TABLE_DO: 'GameTableDurableObject',
+          RATE_LIMIT_DO: 'RateLimitDurableObject',
+          SECURE_RNG_DO: 'SecureRNGDurableObject',
+          PROFILE_DO: { className: 'ProfileDurableObject', useSQLite: true },
+          CACHE_DO: { className: 'CacheDO', useSQLite: true },
+          WALLET_DO: { className: 'WalletManagerDurableObject', useSQLite: true },
+          LOBBY_COORDINATOR: { className: 'LobbyDirectory', useSQLite: true },
+        },
+        d1Databases: ['DB'],
+        kvNamespaces: ['SESSION_STORE', 'METRICS_NAMESPACE'],
+      },
+      {
+        name: 'console',
+        modules: true,
+        scriptPath: __dirname + '/console.mjs',
+        compatibilityDate: '2025-09-30',
+        unsafeDirectSockets: [{ host: '127.0.0.1', port: 0 }],
+        bindings: { CONSOLE_ORIGIN: 'test' },
+        serviceBindings: { STAFF_SERVICE: { name: 'player', entrypoint: 'StaffService' } },
+      },
+    ],
     handleRuntimeStdio(stdout, stderr) {
       stdout.resume();
       stderr.resume();
     },
   });
   try {
-    const db = await mf.getD1Database('DB');
+    const db = await mf.getD1Database('DB', 'player');
     await db.batch(statements.map(s => db.prepare(s)));
-    await require('./admin-cases.cjs')(await mf.ready, (sql,params)=>db.prepare(sql).bind(...params).run());
+    await require('./admin-cases.cjs')(
+      await mf.ready,
+      (sql, params) =>
+        db
+          .prepare(sql)
+          .bind(...params)
+          .run(),
+      await mf.unsafeGetDirectURL('console')
+    );
     if (process.argv.includes('--admin-only')) return;
     const proc = spawn(process.execPath, ['staging.cjs', 'local', (await mf.ready).port], {
       cwd: __dirname,

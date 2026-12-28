@@ -1,23 +1,23 @@
-import { AuthenticationManager } from '@primo-poker/security'
-import { sendWallet } from '@primo-poker/persistence'
-import { z } from 'zod'
+import { staffSession } from './staff-session';
+import { sendWallet } from '@primo-poker/persistence';
+import { z } from 'zod';
 
 interface StaffEnv {
-  DB: D1Database
-  JWT_SECRET: string
-  WALLET_HMAC_SECRET: string
-  WALLET_DO: DurableObjectNamespace
-  GAME_TABLES: DurableObjectNamespace
-  LOBBY_COORDINATOR: DurableObjectNamespace
+  DB: D1Database;
+  ENVIRONMENT: string;
+  WALLET_HMAC_SECRET: string;
+  WALLET_DO: DurableObjectNamespace;
+  GAME_TABLES: DurableObjectNamespace;
+  LOBBY_COORDINATOR: DurableObjectNamespace;
 }
 
-const uuid = z.string().uuid()
-const reason = z.string().trim().min(3).max(500)
+const uuid = z.string().uuid();
+const reason = z.string().trim().min(3).max(500);
 const duration = z
   .number()
   .int()
   .min(1)
-  .max(365 * 86400)
+  .max(365 * 86400);
 const actions = {
   mute: z.object({ reason, durationSeconds: duration }).strict(),
   suspend: z.object({ reason, durationSeconds: duration }).strict(),
@@ -38,53 +38,40 @@ const actions = {
     })
     .strict(),
   refund: z.object({ reason, idempotencyKey: uuid, transactionId: uuid }).strict(),
-}
+};
 const headers = {
   'Cache-Control': 'private, no-store',
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-}
-const ok = (data: unknown) => Response.json({ success: true, data }, { headers })
+};
+const ok = (data: unknown) => Response.json({ success: true, data }, { headers });
 const fail = (status: number, message: string) =>
-  Response.json({ success: false, error: { code: String(status), message } }, { status, headers })
-const active = "status='ACTIVE' AND (expires_at IS NULL OR expires_at>?)"
+  Response.json({ success: false, error: { code: String(status), message } }, { status, headers });
+const active = "status='ACTIVE' AND (expires_at IS NULL OR expires_at>?)";
 
 export async function admin(request: Request, env: StaffEnv): Promise<Response> {
-  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers })
   try {
-    return await handle(request, env)
+    return await handle(request, env);
   } catch {
     // Never include authorization headers, financial notes or SQL in a response or error log.
     return fail(
       503,
       'Operations temporarily unavailable. Retry wallet operations with the original key.'
-    )
+    );
   }
 }
 
 async function handle(request: Request, env: StaffEnv): Promise<Response> {
-  const db = env.DB
-  const bearer = request.headers.get('Authorization')
-  if (!bearer?.startsWith('Bearer ')) return fail(401, 'Sign in required')
-  const auth = await new AuthenticationManager(env.JWT_SECRET, db).verifyAccessToken(bearer.slice(7))
-  if (!auth.valid || !auth.payload) return fail(401, 'Session expired')
-  const actor = auth.payload.userId
-  const now = Date.now()
-  const membership = (id: string) =>
-    db
-      .prepare('SELECT role FROM staff_roles WHERE player_id=? AND (expires_at IS NULL OR expires_at>?)')
-      .bind(id, now)
-      .first<{ role: string }>()
-  const role = (await membership(actor))?.role
-  if (!role) return fail(403, 'Staff access required')
-  const url = new URL(request.url)
-  const path = url.pathname.slice('/api/admin/'.length)
-  const get = request.method === 'GET'
-  const write = request.method === 'POST'
-  const limit = Number(url.searchParams.get('limit') ?? 25)
-  const offset = Number(url.searchParams.get('offset') ?? 0)
-  const filter = url.searchParams.get('id') ?? ''
+  const db = env.DB;
+  const session = await staffSession(request, db, env.ENVIRONMENT);
+  if (session instanceof Response) return session;
+  const { staffId: actor, role } = session;
+  const now = Date.now();
+  const url = new URL(request.url);
+  const path = url.pathname.slice('/api/admin/'.length);
+  const get = request.method === 'GET';
+  const write = request.method === 'POST';
+  const limit = Number(url.searchParams.get('limit') ?? 25);
+  const offset = Number(url.searchParams.get('offset') ?? 0);
+  const filter = url.searchParams.get('id') ?? '';
   if (
     !Number.isSafeInteger(limit) ||
     limit < 1 ||
@@ -94,7 +81,7 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     offset > 1000000 ||
     (filter && !uuid.safeParse(filter).success)
   )
-    return fail(400, 'Invalid pagination or ID')
+    return fail(400, 'Invalid pagination or ID');
   const log = (
     action: string,
     target: string,
@@ -107,91 +94,91 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
       .prepare(
         'INSERT INTO staff_audit(id,created,actor,role,action,target,reason,details,outcome) VALUES(?,?,?,?,?,?,?,?,?)'
       )
-      .bind(id, now, actor, role, action, target, note, details, outcome)
+      .bind(id, now, actor, role, action, target, note, details, outcome);
   const denied = async (action: string, target: string) => {
-    await log(action, target, 'denied').run()
-    return fail(403, 'Insufficient permission or protected target')
-  }
+    await log(action, target, 'denied').run();
+    return fail(403, 'Insufficient permission or protected target');
+  };
   const directory = async (kind: string, id = filter) => {
-    const ns = env.LOBBY_COORDINATOR
+    const ns = env.LOBBY_COORDINATOR;
     const res = await ns.get(ns.idFromName('main-lobby')).fetch('https://internal/staff', {
       method: 'POST',
       body: JSON.stringify({ kind, id, limit, offset }),
-    })
-    if (!res.ok) throw Error('Directory unavailable')
-    return res
-  }
-  const table = (id: string) => env.GAME_TABLES.get(env.GAME_TABLES.idFromName(id))
-  if (get && path === 'me') return ok({ playerId: actor, role })
+    });
+    if (!res.ok) throw Error('Directory unavailable');
+    return res;
+  };
+  const table = (id: string) => env.GAME_TABLES.get(env.GAME_TABLES.idFromName(id));
+  if (get && path === 'me') return ok(session);
   if (get && path === 'players') {
-    const q = (url.searchParams.get('q') ?? '').trim()
-    if (q.length > 100) return fail(400, 'Search too long')
+    const q = (url.searchParams.get('q') ?? '').trim();
+    if (q.length > 100) return fail(400, 'Search too long');
     const rows = await db
       .prepare(
         `SELECT p.id,p.username,p.created_at createdAt,
-      EXISTS(SELECT 1 FROM moderation_actions WHERE player_id=p.id AND type='MUTE' AND ${active}) muted,
-      EXISTS(SELECT 1 FROM moderation_actions WHERE player_id=p.id AND type='BAN' AND ${active}) restricted
+      EXISTS(SELECT 1 FROM account_restrictions WHERE player_id=p.id AND type='MUTE' AND ${active}) muted,
+      EXISTS(SELECT 1 FROM account_restrictions WHERE player_id=p.id AND type='BAN' AND ${active}) restricted
       FROM players p WHERE p.id=? OR instr(lower(p.username),lower(?))>0
       ORDER BY p.username COLLATE NOCASE,p.id LIMIT ? OFFSET ?`
       )
       .bind(now, now, q, q, limit, offset)
-      .all()
-    await log('players', '').run()
-    return ok(rows.results)
+      .all();
+    await log('players', '').run();
+    return ok(rows.results);
   }
   if (get && (path === 'tables' || path === 'hands')) {
-    const res = await directory(path === 'tables' ? 'rooms' : 'hands')
-    await log(path, filter).run()
-    return ok(await res.json())
+    const res = await directory(path === 'tables' ? 'rooms' : 'hands');
+    await log(path, filter).run();
+    return ok(await res.json());
   }
   if (get && path === 'audit') {
-    if (role !== 'admin' && role !== 'auditor') return denied(path, filter)
+    if (role !== 'admin' && role !== 'auditor') return denied(path, filter);
     const audit = await db
       .prepare(
         `SELECT * FROM staff_audit WHERE (?='' OR target=?)
       ORDER BY created DESC,id LIMIT ? OFFSET ?`
       )
       .bind(filter, filter, limit, offset)
-      .all()
-    await log('audit', filter).run()
-    return ok(audit.results)
+      .all();
+    await log('audit', filter).run();
+    return ok(audit.results);
   }
-  const route = /^(players|tables)\/([^/]+)(?:\/([a-z]+))?$/.exec(path)
-  if (!route) return fail(404, 'Unknown staff operation')
-  const [, resource, target = '', action = ''] = route
-  if (!uuid.safeParse(target).success) return fail(400, 'Invalid ID')
+  const route = /^(players|tables)\/([^/]+)(?:\/([a-z]+))?$/.exec(path);
+  if (!route) return fail(404, 'Unknown staff operation');
+  const [, resource, target = '', action = ''] = route;
+  if (!uuid.safeParse(target).success) return fail(400, 'Invalid ID');
   if (resource === 'tables') {
-    if (!get || action) return fail(404, 'Unknown table operation')
-    const response = await table(target).fetch('https://internal/staff/state')
-    if (!response.ok) return fail(response.status, 'Table not found')
-    await log('table', target).run()
-    return ok(await response.json())
+    if (!get || action) return fail(404, 'Unknown table operation');
+    const response = await table(target).fetch('https://internal/staff/state');
+    if (!response.ok) return fail(response.status, 'Table not found');
+    await log('table', target).run();
+    return ok(await response.json());
   }
   const player = await db
     .prepare('SELECT id,username,created_at createdAt FROM players WHERE id=?')
     .bind(target)
-    .first()
-  if (!player) return fail(404, 'Player not found')
+    .first();
+  if (!player) return fail(404, 'Player not found');
   if (get && !action) {
     const restrictions = await db
       .prepare(
         `SELECT id,type,reason,applied_at appliedAt,expires_at expiresAt
-      FROM moderation_actions WHERE player_id=? AND ${active} ORDER BY applied_at DESC`
+      FROM account_restrictions WHERE player_id=? AND ${active} ORDER BY applied_at DESC`
       )
       .bind(target, now)
-      .all()
-    await log('player', target).run()
-    return ok({ ...player, restrictions: restrictions.results })
+      .all();
+    await log('player', target).run();
+    return ok({ ...player, restrictions: restrictions.results });
   }
-  const finance = action === 'adjust' || action === 'refund' || action === 'wallet'
+  const finance = action === 'adjust' || action === 'refund' || action === 'wallet';
   const allowed =
     role === 'admin' ||
     (finance
       ? role === 'finance' || (role === 'auditor' && get)
-      : role === 'moderator' && !['ban', 'unban'].includes(action))
-  if (!allowed || target === actor || (await membership(target))) return denied(action, target)
+      : role === 'moderator' && !['ban', 'unban'].includes(action));
+  if (!allowed || target === actor) return denied(action, target);
   const wallet = async (op: object) => {
-    const ns = env.WALLET_DO
+    const ns = env.WALLET_DO;
     return sendWallet(
       ns.get(ns.idFromName('global-wallet')),
       new Request('https://wallet/wallet/staff', {
@@ -199,23 +186,24 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
         body: JSON.stringify({ playerId: target, actor, action, ...op }),
       }),
       env
-    )
-  }
+    );
+  };
   if (get && action === 'wallet') {
-    await log('wallet', target).run()
-    const result = await wallet({ id: crypto.randomUUID() })
-    if (!result.ok) throw Error('Wallet unavailable')
-    return ok((await result.json<{ data: unknown }>()).data)
+    await log('wallet', target).run();
+    const result = await wallet({ id: crypto.randomUUID() });
+    if (!result.ok) throw Error('Wallet unavailable');
+    return ok((await result.json<{ data: unknown }>()).data);
   }
-  if (!write || !Object.hasOwn(actions, action)) return fail(404, 'Unknown player operation')
+  if (!write || !Object.hasOwn(actions, action)) return fail(404, 'Unknown player operation');
   const parsed = actions[action as keyof typeof actions].safeParse(
     await request.json().catch(() => null)
-  )
-  if (!parsed.success) return fail(400, 'Invalid operation. Check reason, duration, amount and UUIDs.')
-  const body = parsed.data
+  );
+  if (!parsed.success)
+    return fail(400, 'Invalid operation. Check reason, duration, amount and UUIDs.');
+  const body = parsed.data;
   if ('idempotencyKey' in body) {
-    const { reason, idempotencyKey: id, ...details } = body
-    const encoded = JSON.stringify(details)
+    const { reason, idempotencyKey: id, ...details } = body;
+    const encoded = JSON.stringify(details);
     // Write intent before crossing the object boundary. Reconcile pending
     // operations through the same durable receipt after a timeout.
     await db
@@ -224,62 +212,62 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
       VALUES(?,?,?,?,?,?,?,?,'pending') ON CONFLICT(id) DO NOTHING`
       )
       .bind(id, now, actor, role, action, target, reason, encoded)
-      .run()
+      .run();
     const journal = await db
       .prepare(
         `SELECT outcome,result FROM staff_audit WHERE id=? AND actor=? AND
       action=? AND target=? AND reason=? AND details=?`
       )
       .bind(id, actor, action, target, reason, encoded)
-      .first<{ outcome: string; result: string }>()
-    if (!journal) return fail(409, 'Idempotency key already used')
+      .first<{ outcome: string; result: string }>();
+    if (!journal) return fail(409, 'Idempotency key already used');
     if (journal.result) {
-      const saved = JSON.parse(journal.result)
-      return saved.status === 200 ? ok(saved.data) : fail(saved.status, saved.error)
+      const saved = JSON.parse(journal.result);
+      return saved.status === 200 ? ok(saved.data) : fail(saved.status, saved.error);
     }
-    const res = await wallet({ id, ...details })
-    if (!res.ok && ![400, 404, 409].includes(res.status)) throw Error('Wallet unavailable')
-    const result = await res.json<{ data?: unknown; error?: string }>()
+    const res = await wallet({ id, ...details });
+    if (!res.ok && ![400, 404, 409].includes(res.status)) throw Error('Wallet unavailable');
+    const result = await res.json<{ data?: unknown; error?: string }>();
     await db
       .prepare("UPDATE staff_audit SET outcome=?,result=? WHERE id=? AND outcome='pending'")
       .bind(res.ok ? 'applied' : 'rejected', JSON.stringify({ status: res.status, ...result }), id)
-      .run()
-    return res.ok ? ok(result.data) : fail(res.status, result.error ?? 'Wallet operation rejected')
+      .run();
+    return res.ok ? ok(result.data) : fail(res.status, result.error ?? 'Wallet operation rejected');
   }
 
-  const mute = action === 'mute' || action === 'unmute'
-  const permanent = action === 'ban' || action === 'unban'
-  const remove = action.startsWith('un')
-  const type = mute ? 'MUTE' : 'BAN'
-  const expires = 'durationSeconds' in body ? now + Number(body.durationSeconds) * 1000 : null
-  const id = crypto.randomUUID()
-  const statements = [
+  const mute = action === 'mute' || action === 'unmute';
+  const permanent = action === 'ban' || action === 'unban';
+  const remove = action.startsWith('un');
+  const type = mute ? 'MUTE' : 'BAN';
+  const expires = 'durationSeconds' in body ? now + Number(body.durationSeconds) * 1000 : null;
+  const id = crypto.randomUUID();
+  const statements = ['moderation_actions', 'staff_restrictions'].map(source =>
     db
       .prepare(
-        `UPDATE moderation_actions SET status='REVOKED'
+        `UPDATE ${source} SET status='REVOKED'
     WHERE player_id=? AND type=? AND status='ACTIVE' AND
     (?=1 OR (expires_at IS NULL)=?)`
       )
-      .bind(target, type, Number(mute), Number(permanent)),
-  ]
+      .bind(target, type, Number(mute), Number(permanent))
+  );
   if (!remove) {
     statements.push(
       db
         .prepare(
-          `INSERT INTO moderation_actions
+          `INSERT INTO staff_restrictions
       (id,player_id,type,reason,applied_by,applied_at,expires_at) VALUES(?,?,?,?,?,?,?)`
         )
         .bind(id, target, type, body.reason, actor, now, expires)
-    )
-    if (!mute) statements.push(db.prepare('DELETE FROM sessions WHERE player_id=?').bind(target))
+    );
+    if (!mute) statements.push(db.prepare('DELETE FROM sessions WHERE player_id=?').bind(target));
   }
-  statements.push(log(action, target, 'applied', body.reason, JSON.stringify({ expires }), id))
-  await db.batch(statements)
+  statements.push(log(action, target, 'applied', body.reason, JSON.stringify({ expires }), id));
+  await db.batch(statements);
   if (!remove && !mute) {
     // The restriction is already enforced on each socket input. Also close
     // idle tabs promptly without cashing out or disturbing a running hand.
     try {
-      const rooms = await (await directory('connections', target)).json<{ room: string }[]>()
+      const rooms = await (await directory('connections', target)).json<{ room: string }[]>();
       await Promise.allSettled(
         rooms.map(({ room }) =>
           table(room).fetch('https://internal/staff/disconnect', {
@@ -287,10 +275,10 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
             body: JSON.stringify({ playerId: target }),
           })
         )
-      )
+      );
     } catch {
       /* offline presence is advisory */
     }
   }
-  return ok({ id, action, playerId: target, expiresAt: expires })
+  return ok({ id, action, playerId: target, expiresAt: expires });
 }

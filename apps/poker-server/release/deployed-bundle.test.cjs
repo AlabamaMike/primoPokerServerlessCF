@@ -10,6 +10,7 @@ test('release verification compares the complete module and rejects missing or u
     return new Response(form);
   };
   assert(await deployed(response('bundle'), sha));
+  assert(await deployed(response('bundle', 'console.mjs'), sha, 'console.mjs'));
   assert(!(await deployed(response('other'), sha)));
   assert(!(await deployed(response('bundle'), sha.slice(0, 12) + '0'.repeat(52))));
   await assert.rejects(deployed(response('bundle', 'other.mjs'), sha), /Missing/);

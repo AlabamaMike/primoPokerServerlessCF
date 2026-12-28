@@ -714,32 +714,6 @@ export function generateOpenAPISpec(): string {
     operationId:'handHistory',description:'Read data.history[0]. Malformed IDs return 400. Valid unknown, expired and inaccessible IDs return 404.',summary:'Read one completed hand as a participant',parameters:[param('gameId')],
     responses:{200:{description:'Hand history'},404:{description:'Not found or not a participant'}}
   });
-  const staffPage = [query('limit', z.number().int().min(1).max(100)),query('offset',z.number().int().min(0))];
-  const staffResponses = {200:{description:'Staff operation result'},400:{description:'Invalid request'},
-    401:{description:'Session required'},403:{description:'Staff permission required'},
-    404:{description:'Record not found'},409:{description:'Operation conflicts with existing state'}};
-  for (const [path,title] of Object.entries({
-    me:'Current staff role', players:'Search players by username or UUID', 'players/{id}':'Review account restrictions',
-    'players/{id}/wallet':'Inspect chip balance, holds and recent transactions',
-    tables:'Monitor cash tables and tournaments', 'tables/{id}':'Read a redacted live table snapshot',
-    hands:'Review completed hands by hand, table or player ID', audit:'Review staff audit records by target ID'
-  })) {
-    const parameters = path.includes('{id}') ? [param('id')] : path==='players' ? [query('q'),...staffPage]
-      : ['hands','audit'].includes(path) ? [query('id'),...staffPage] : path==='tables' ? staffPage : [];
-    generator.addEndpoint('/api/admin/'+path,'get',{operationId:'staff_'+path.replace(/[^a-z]+/g,'_'),
-      summary:title,tags:['Staff'],parameters,responses:staffResponses});
-  }
-  const staffReason = z.string().min(3).max(500);
-  for (const action of ['mute','unmute','suspend','unsuspend','ban','unban','adjust','refund']) {
-    const schema = ['mute','suspend'].includes(action)
-      ? z.object({reason:staffReason,durationSeconds:z.number().int().min(1).max(31536000)})
-      : action==='refund' ? z.object({reason:staffReason,idempotencyKey:z.string().uuid(),transactionId:z.string().uuid()})
-      : action==='adjust' ? z.object({reason:staffReason,idempotencyKey:z.string().uuid(),amount:z.number().int().min(-50000).max(50000)})
-      : z.object({reason:staffReason});
-    generator.addEndpoint('/api/admin/players/{id}/'+action,'post',{
-      operationId:'staff_'+action,summary:'Staff action · '+action,tags:['Staff'],parameters:[param('id')],
-      requestBody:{schema},responses:staffResponses});
-  }
   generator.addEndpoint('/api/monitoring/summary','get',{
     operationId:'monitoringSummary',summary:'Aggregate traffic and tournament health',security:false,
     responses:{200:{description:'Aggregate operational metrics'},503:{description:'Directory unavailable'}}

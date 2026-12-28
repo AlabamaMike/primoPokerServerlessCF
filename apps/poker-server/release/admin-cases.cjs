@@ -1,27 +1,54 @@
 const assert = require('node:assert/strict');
+const { createHash, randomBytes } = require('node:crypto');
 const WebSocket = require('ws');
 
 // This harness runs outside the Worker. The only way to provision staff is
 // through trusted D1 access to local or isolated staging storage.
-module.exports = async function adminCases(base, query) {
+module.exports = async function adminCases(
+  base,
+  query,
+  consoleBase = 'https://primo-poker-admin-staging.alabamamike.workers.dev'
+) {
   const origin = new URL(base);
   assert(
     ['127.0.0.1', 'localhost', 'primo-poker-server-staging.alabamamike.workers.dev'].includes(
       origin.hostname
     )
   );
-  const shell = await fetch(new URL('/admin', origin));
+  const ops = new URL(consoleBase);
+  assert.notEqual(origin.origin, ops.origin);
+  assert(['127.0.0.1', 'primo-poker-admin-staging.alabamamike.workers.dev'].includes(ops.hostname));
+  for (const path of [
+    '/admin',
+    '/api/admin/me',
+    '/api/admin/statistics/jobs',
+    '/api/admin/login',
+    '/api/wallet/stats',
+  ])
+    assert.equal((await fetch(new URL(path, origin))).status, 404, path);
+  for (const path of [
+    '/api/auth/login',
+    '/api/wallet',
+    '/api/players/me',
+    '/api/tables',
+    '/api/tournaments',
+  ])
+    assert.equal((await fetch(new URL(path, ops))).status, 404, path);
+  const shell = await fetch(ops);
   assert.equal(shell.status, 200);
   assert.match(shell.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
   const html = await shell.text();
   assert.match(html, /Staff sign in/);
   assert(!html.includes('localStorage'));
   const request = async (path, user, data, status = 200, method = data ? 'POST' : 'GET') => {
-    const response = await fetch(new URL('/api/' + path, origin), {
+    const privileged = path.startsWith('admin/');
+    const response = await fetch(new URL('/api/' + path, privileged ? ops : origin), {
       method,
       headers: {
         'Content-Type': 'application/json',
-        ...(user ? { Authorization: 'Bearer ' + user.token } : {}),
+        ...(user?.token ? { Authorization: 'Bearer ' + user.token } : {}),
+        ...(user?.cookie ? { Cookie: user.cookie } : {}),
+        ...(privileged ? { Origin: ops.origin } : {}),
       },
       body: data ? JSON.stringify(data) : undefined,
       signal: AbortSignal.timeout(15000),
@@ -33,7 +60,18 @@ module.exports = async function adminCases(base, query) {
     );
     if (path.startsWith('admin/')) {
       assert.match(response.headers.get('Cache-Control'), /no-store/);
-      assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
+      assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
+      if (path === 'admin/login' && status === 200) {
+        const cookie = response.headers.get('set-cookie');
+        assert(
+          cookie.startsWith('__Host-primo_staff=') &&
+            cookie.includes('HttpOnly') &&
+            cookie.includes('Secure') &&
+            cookie.includes('SameSite=Strict') &&
+            !cookie.includes('Domain=')
+        );
+        user.cookie = cookie.split(';')[0];
+      }
     }
     if (status === 204) return;
     const body = await response.json();
@@ -56,29 +94,67 @@ module.exports = async function adminCases(base, query) {
       refresh: result.tokens.refreshToken,
     };
   };
-  const [admin, moderator, finance, auditor, a, b] = await Promise.all(
-    Array.from({ length: 6 }, register)
-  );
-  const roles = { admin, moderator, finance, auditor };
+  const [a, b] = await Promise.all([register(), register()]);
+  const operator = () => ({
+    id: crypto.randomUUID(),
+    username: 'staff' + crypto.randomUUID().slice(0, 8),
+  });
+  const roles = {
+    admin: operator(),
+    moderator: operator(),
+    finance: operator(),
+    auditor: operator(),
+  };
+  const { admin, moderator, finance, auditor } = roles;
   const staff = (path, ...args) => request('admin/' + path, ...args);
   const player = 'players/' + a.id;
   const reason = 'Synthetic support test';
   let socket;
   try {
     for (const [role, user] of Object.entries(roles)) {
-      await query('INSERT INTO staff_roles(player_id,role,expires_at) VALUES(?,?,?)', [
-        user.id,
-        role,
-        Date.now() + 600000,
-      ]);
-      assert.equal((await staff('me', user)).role, role);
+      const accessKey = 'ops_' + randomBytes(32).toString('hex');
+      await query(
+        'INSERT INTO staff_accounts(id,username,key_hash,role,expires_at) VALUES(?,?,?,?,?)',
+        [
+          user.id,
+          user.username,
+          createHash('sha256').update(accessKey).digest('hex'),
+          role,
+          Date.now() + 600000,
+        ]
+      );
+      const identity = await staff('login', user, { username: user.username, accessKey });
+      assert.deepEqual(identity, { staffId: user.id, username: user.username, role });
+      assert.deepEqual(await staff('me', user), identity);
     }
     await staff('me', null, null, 401);
-    await staff('me', null, null, 204, 'OPTIONS');
-    await staff('me', a, null, 403);
+    await staff('me', null, null, 403, 'OPTIONS');
+    await staff('me', a, null, 401);
+    await staff('login', null, { username: a.username, password: a.password }, 401);
+    await staff(
+      'login',
+      null,
+      { username: admin.username, accessKey: 'ops_' + randomBytes(32).toString('hex') },
+      401
+    );
+    for (const path of ['wallet/balance', 'players/me']) {
+      await request(path, admin, null, 401);
+      await request(path, { token: admin.cookie.split('=')[1] }, null, 401);
+    }
+    const cross = await fetch(new URL('/api/admin/logout', ops), {
+      method: 'POST',
+      headers: { Origin: origin.origin, 'Content-Type': 'application/json', Cookie: admin.cookie },
+      body: '{}',
+    });
+    assert.equal(cross.status, 403);
+    assert(!cross.headers.has('Access-Control-Allow-Origin'));
+    assert.equal((await staff('me', admin)).staffId, admin.id);
+    console.log(
+      'PASS separate origins, staff-only sign-in, player and staff credential isolation and CSRF protection'
+    );
     await staff('players?limit=0', admin, null, 400);
-    await staff('players/' + admin.id + '/ban', admin, { reason }, 403);
-    await staff('players/' + moderator.id + '/ban', admin, { reason }, 403);
+    await staff('players/' + admin.id + '/ban', admin, { reason }, 404);
+    await staff('players/' + moderator.id + '/ban', admin, { reason }, 404);
     await staff(player + '/ban', moderator, { reason }, 403);
     await staff(player + '/mute', finance, { reason, durationSeconds: 60 }, 403);
     await staff(player + '/adjust', auditor, { reason }, 403);
@@ -98,7 +174,12 @@ module.exports = async function adminCases(base, query) {
     const refunds = await Promise.all([refundCall(), refundCall()]);
     assert.deepEqual(refunds[0], refunds[1]);
     assert.equal(refunds[0].balance, 10000);
-    await staff(player + '/refund', finance, { ...refund, idempotencyKey: crypto.randomUUID() }, 409);
+    await staff(
+      player + '/refund',
+      finance,
+      { ...refund, idempotencyKey: crypto.randomUUID() },
+      409
+    );
     const adjust = { reason, amount: 75, idempotencyKey: crypto.randomUUID() };
     for (const amount of [0, 1.5, 50001])
       await staff(player + '/adjust', admin, { ...adjust, amount }, 400);
@@ -136,7 +217,8 @@ module.exports = async function adminCases(base, query) {
     };
     const { tableId } = await request('tables', a, config),
       table = 'tables/' + tableId;
-    for (const u of [a, b]) await request(table + '/join', u, { buyIn: 100, password: config.password });
+    for (const u of [a, b])
+      await request(table + '/join', u, { buyIn: 100, password: config.password });
     await staff(
       player + '/adjust',
       admin,
@@ -229,18 +311,28 @@ module.exports = async function adminCases(base, query) {
     assert(logs.some(l => l.action === 'ban' && l.outcome === 'denied'));
     assert(
       logs.some(
-        l => l.action === 'ban' && l.outcome === 'applied' && l.reason === reason && l.actor === admin.id
+        l =>
+          l.action === 'ban' &&
+          l.outcome === 'applied' &&
+          l.reason === reason &&
+          l.actor === admin.id
       )
     );
     assert(!logs.some(l => l.outcome === 'pending'));
     console.log(
       'PASS durable staff audit for sensitive reads, changes, denials and rejected wallet operations'
     );
+    await staff('logout', moderator, {});
+    await staff('me', moderator, null, 401);
+    await query('UPDATE staff_sessions SET expires_at=0 WHERE staff_id=?', [finance.id]);
+    await staff('me', finance, null, 401);
+    await query('UPDATE staff_accounts SET expires_at=0 WHERE id=?', [auditor.id]);
+    await staff('me', auditor, null, 401);
   } finally {
     socket?.terminate();
     for (const user of Object.values(roles))
-      await query('DELETE FROM staff_roles WHERE player_id=?', [user.id]);
-    await staff('me', admin, null, 403);
+      await query('DELETE FROM staff_accounts WHERE id=?', [user.id]);
+    await staff('me', admin, null, 401);
     console.log('PASS removal of all temporary staff grants and immediate privilege revocation');
   }
 };

@@ -2,7 +2,8 @@
 // D1 management access. A rejected query halts the release.
 const { readFileSync } = require('node:fs');
 module.exports = async function operationsDB(request, base, stage, expectedVersion) {
-  const script = staging => base + '/workers/scripts/primo-poker-server' + (staging ? '-staging' : '');
+  const script = staging =>
+    base + '/workers/scripts/primo-poker-server' + (staging ? '-staging' : '');
   const get = async path => (await request({ method: 'GET', path })).result;
   const settings = await get(script(stage) + '/settings');
   const peer = await get(script(!stage) + '/settings');
@@ -12,7 +13,8 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     !db(settings) ||
     !db(peer) ||
     db(settings) === db(peer) ||
-    settings.bindings.find(b => b.name === 'ENVIRONMENT')?.text !== (stage ? 'staging' : 'production') ||
+    settings.bindings.find(b => b.name === 'ENVIRONMENT')?.text !==
+      (stage ? 'staging' : 'production') ||
     versions.length !== 1 ||
     versions[0].version_id !== expectedVersion ||
     versions[0].percentage !== 100
@@ -28,9 +30,11 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
       throw Error('D1 operation failed');
     return response.result.at(-1).results;
   };
-  const migration = '0011_operations.sql';
+  const sequence = ['0010_game_players_fk.sql', '0011_operations.sql', '0012_staff_identity.sql'];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
-  if (rows[0]?.name === '0010_game_players_fk.sql') {
+  const last = sequence.indexOf(rows[0]?.name);
+  if (last < 0) throw Error('Review D1 migration order');
+  for (const migration of sequence.slice(last + 1)) {
     // All statements are additive and retryable. Record the migration last.
     const sql = readFileSync(__dirname + '/../migrations/' + migration, 'utf8');
     for (const stmt of sql
@@ -39,8 +43,10 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
       .filter(Boolean))
       await query(stmt);
     await query('INSERT INTO d1_migrations(name) VALUES(?)', [migration]);
-  } else if (rows[0]?.name !== migration) throw Error('Review D1 migration order');
-  await query('SELECT player_id,role,expires_at FROM staff_roles LIMIT 0');
+  }
+  await query('SELECT id,role,key_hash,expires_at FROM staff_accounts LIMIT 0');
+  await query('SELECT token_hash,staff_id,expires_at FROM staff_sessions LIMIT 0');
+  await query('SELECT player_id,status,type FROM account_restrictions LIMIT 0');
   await query('SELECT id,outcome,result FROM staff_audit LIMIT 0');
   if ((await query('PRAGMA foreign_key_check')).length) throw Error('D1 integrity check failed');
   console.log('PASS', stage ? 'staging' : 'production', 'D1 operations schema and foreign keys');

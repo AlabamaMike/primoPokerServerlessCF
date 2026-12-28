@@ -3,11 +3,14 @@ const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const upload = require('./upload.cjs');
+const uploadConsole = require('./upload-console.cjs');
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
 const token = process.env.CLOUDFLARE_API_TOKEN;
 const d1Token = process.env.CLOUDFLARE_D1_API_TOKEN;
 const base = '/accounts/' + account;
 const name = stage => 'primo-poker-server' + (stage ? '-staging' : '');
+const consoleName = stage => 'primo-poker-admin' + (stage ? '-staging' : '');
+const consoleUrl = stage => 'https://' + consoleName(stage) + '.alabamamike.workers.dev';
 const url = stage => 'https://' + name(stage) + '.alabamamike.workers.dev/api/';
 async function request({ method, path, body }) {
   const credential = path.startsWith(base + '/d1/database/') ? d1Token : token;
@@ -23,10 +26,19 @@ async function request({ method, path, body }) {
   if (!response.ok) throw Error('Cloudflare ' + method + ' failed with HTTP ' + response.status);
   return response.json();
 }
-async function current(stage) {
-  const path = base + '/workers/scripts/' + name(stage) + '/deployments';
+async function current(stage, staff = false) {
+  const target = staff ? consoleName(stage) : name(stage);
+  if (
+    staff &&
+    !(await request({ method: 'GET', path: base + '/workers/scripts' })).result.some(
+      s => s.id === target
+    )
+  )
+    return null;
+  const path = base + '/workers/scripts/' + target + '/deployments';
   const versions = (await request({ method: 'GET', path })).result.deployments[0].versions;
-  if (versions.length !== 1 || versions[0].percentage !== 100) throw Error('Unexpected traffic split');
+  if (versions.length !== 1 || versions[0].percentage !== 100)
+    throw Error('Unexpected traffic split');
   return versions[0].version_id;
 }
 async function ready(stage, sha) {
@@ -50,9 +62,26 @@ async function ready(stage, sha) {
         ['lobby/tables', 200],
         ['profiles', 200],
         ['wallet/balance', 401],
-        ['admin/me', 401],
+        ['admin/me', 404],
       ]) {
-        if ((await fetch(url(stage) + path, { signal: AbortSignal.timeout(10000) })).status !== status)
+        if (
+          (await fetch(url(stage) + path, { signal: AbortSignal.timeout(10000) })).status !== status
+        )
+          throw Error();
+      }
+      for (const [path, status] of [
+        ['/', 200],
+        ['/api/admin/me', 401],
+        ['/api/wallet', 404],
+      ]) {
+        if (
+          (
+            await fetch(consoleUrl(stage) + path, {
+              signal: AbortSignal.timeout(10000),
+              redirect: 'error',
+            })
+          ).status !== status
+        )
           throw Error();
       }
       if (++passes === 3) return;
@@ -67,17 +96,41 @@ async function release() {
   if (!account || !token) throw Error('Configure CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN');
   const js = readFileSync(__dirname + '/dist/backend.mjs');
   const sha = createHash('sha256').update(js).digest('hex');
+  const consoleJS = readFileSync(__dirname + '/console.mjs');
+  const consoleSHA = createHash('sha256').update(consoleJS).digest('hex');
+  const consoleProd = await current(false, true);
+  const consoleStage = await current(true, true);
   const prod = await current(false);
   const stage = await current(true);
   const operationsDB = require('./operations-db.cjs');
   // A rerun after an operator release can verify both deployed bundles
   // without admin grants, database writes or a new production upload.
-  const matches = async staging => {
-    const path = base + '/workers/scripts/' + name(staging) + '/content/v2';
+  const checkModule = async (target, hash, filename) => {
+    const path = base + '/workers/scripts/' + target + '/content/v2';
     const response = await fetch('https://api.cloudflare.com/client/v4' + path, {
       headers: { Authorization: 'Bearer ' + token },
     });
-    return require('./deployed-bundle.cjs')(response, sha);
+    return require('./deployed-bundle.cjs')(response, hash, filename);
+  };
+  const matches = async staging => {
+    if (!(await current(staging, true))) return false;
+    const path = base + '/workers/scripts/' + consoleName(staging) + '/settings';
+    const { bindings } = (await request({ method: 'GET', path })).result;
+    if (
+      bindings.length !== 2 ||
+      !bindings.some(
+        b =>
+          b.name === 'STAFF_SERVICE' &&
+          b.service === name(staging) &&
+          b.entrypoint === 'StaffService'
+      ) ||
+      !bindings.some(b => b.name === 'CONSOLE_ORIGIN' && b.text === consoleUrl(staging))
+    )
+      throw Error('Unexpected console bindings');
+    return (
+      (await checkModule(name(staging), sha, 'backend.mjs')) &&
+      (await checkModule(consoleName(staging), consoleSHA, 'console.mjs'))
+    );
   };
   const alreadyLive = (await matches(false)) && (await matches(true));
   if (!alreadyLive && !d1Token)
@@ -87,14 +140,18 @@ async function release() {
   if (!alreadyLive) {
     const query = await operationsDB(request, base, true, stage);
     console.log(await upload(request, base, true, js, sha, stage));
+    console.log(await uploadConsole(request, base, true, consoleJS, consoleSHA, consoleStage));
     await ready(true, sha);
+    const staffVersion = await current(true, true);
     const version = await current(true);
     await require('./admin-cases.cjs')(url(true), query);
-    if (version !== (await current(true))) throw Error('Staging changed during staff tests');
+    if (staffVersion !== (await current(true, true)) || version !== (await current(true)))
+      throw Error('Staging changed during staff tests');
   } else {
     console.log('Verified identical SHA256 on staging and production. No D1 or Worker writes.');
     await ready(true, sha);
   }
+  const testedConsole = await current(true, true);
   const tested = await current(true);
   if (!(await matches(true))) throw Error('Unexpected staging artifact');
   execFileSync(process.execPath, ['staging.cjs', 'stage'], {
@@ -103,13 +160,17 @@ async function release() {
     timeout: 360000,
     env: { PATH: process.env.PATH },
   });
-  if (tested !== (await current(true))) throw Error('Staging changed during tests');
+  if (testedConsole !== (await current(true, true)) || tested !== (await current(true)))
+    throw Error('Staging changed during tests');
   await ready(true, sha);
-  if (tested !== (await current(true))) throw Error('Staging changed after verification');
+  if (testedConsole !== (await current(true, true)) || tested !== (await current(true)))
+    throw Error('Staging changed after verification');
   if (!alreadyLive) {
     await operationsDB(request, base, false, prod);
     console.log(await upload(request, base, false, js, sha, prod));
-  } else if (prod !== (await current(false))) throw Error('Production changed during verification');
+    console.log(await uploadConsole(request, base, false, consoleJS, consoleSHA, consoleProd));
+  } else if (consoleProd !== (await current(false, true)) || prod !== (await current(false)))
+    throw Error('Production changed during verification');
   if (!(await matches(false))) throw Error('Unexpected production artifact');
   await ready(false, sha);
 }

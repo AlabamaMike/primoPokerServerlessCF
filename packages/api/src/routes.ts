@@ -18,7 +18,6 @@ import { LobbyTablesRoute } from './routes/lobby/tables';
 import { friendRoutes } from './routes/friends';
 import { playerNotesRoutes } from './routes/player-notes';
 import { profileRoutes } from './routes/profiles';
-import { createStatisticsAdminRoutes } from './routes/admin/statistics';
 import { statisticsRoutes } from './routes/statistics';
 import { metricsRoutes } from './routes/metrics';
 import { walletRoutes } from './routes/wallet-routes';
@@ -127,10 +126,6 @@ export class PokerAPIRoutes {
 
     // Profile routes - mount the sub-router
     this.router.all('/api/profiles/*', profileRoutes.handle);
-
-    // Admin statistics routes - mount the sub-router
-    const statisticsAdminRoutes = createStatisticsAdminRoutes();
-    this.router.all('/api/admin/statistics/*', this.authenticateRequest.bind(this), statisticsAdminRoutes.handle);
 
     // Public statistics routes - mount the sub-router
     this.router.all('/api/players/:playerId/statistics', this.authenticateRequest.bind(this), statisticsRoutes.handle);

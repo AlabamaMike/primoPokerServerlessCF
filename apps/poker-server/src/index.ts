@@ -1,4 +1,4 @@
-import { adminConsole } from './admin-console'
+import { WorkerEntrypoint } from 'cloudflare:workers'
 import { admin } from './admin'
 // Version: 1.0.3 - Request size limits and input sanitization
 import { PokerAPIRoutes, WebSocketManager, RNGApiHandler, createRNGApiRouter, RNG_API_ROUTES, CacheHeadersMiddleware, CacheableRequest } from '@primo-poker/api';
@@ -66,6 +66,13 @@ let apiRoutes: PokerAPIRoutes;
 let wsManager: WebSocketManager;
 let rngApiRouter: ReturnType<typeof createRNGApiRouter>;
 
+// Only the console Worker's service binding can invoke this named entrypoint.
+export class StaffService extends WorkerEntrypoint<Env> {
+  fetch(request: Request) {
+    return admin(request, this.env)
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     // Configure logging based on environment
@@ -96,12 +103,14 @@ export default {
     try {
       const url = new URL(request.url);
       
+      if (/^\/(?:api\/)?admin(?:\/|$)|^\/api\/wallet\/(?:stats|warm-cache)(?:\/|$)/i.test(url.pathname)) {
+        return Response.json({ success: false, error: { code: '404', message: 'Not found' } }, { status: 404 })
+      }
       // Handle WebSocket upgrade requests
       if (request.headers.get('Upgrade') === 'websocket') {
         return handleWebSocketUpgrade(request, env);
       }
 
-      if (url.pathname === '/admin' && request.method === 'GET') return adminConsole()
       // Handle API routes
       if (url.pathname.startsWith('/api/')) {
         // Apply global request size limit for POST/PUT/PATCH requests
@@ -133,9 +142,6 @@ export default {
           }
         }
         
-        if (url.pathname.startsWith('/api/admin/') && !url.pathname.startsWith('/api/admin/statistics/'))
-          return admin(request,env)
-
         // Check if it's an RNG API route
         for (const [path, operation] of Object.entries(RNG_API_ROUTES)) {
           if (url.pathname === path) {

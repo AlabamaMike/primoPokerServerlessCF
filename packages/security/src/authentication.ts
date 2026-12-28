@@ -133,7 +133,7 @@ export class AuthenticationManager {
     return this.db!.prepare(`
       SELECT p.username, p.email FROM sessions s JOIN players p ON p.id = s.player_id
       WHERE s.id = ? AND s.player_id = ? AND s.expires_at > datetime('now')
-      AND NOT EXISTS (SELECT 1 FROM moderation_actions m WHERE m.player_id=p.id
+      AND NOT EXISTS (SELECT 1 FROM account_restrictions m WHERE m.player_id=p.id
         AND m.type='BAN' AND m.status='ACTIVE' AND (m.expires_at IS NULL OR m.expires_at > ?))
     `).bind(sessionId, userId, Date.now()).first<{username: string; email: string}>();
   }
@@ -245,7 +245,7 @@ export class AuthenticationManager {
       // Look up user by username OR email (support both login methods)
       // Using parameterized query - SAFE from SQL injection
       const stmt = db.prepare(`SELECT * FROM players WHERE (username = ? OR email = ?)
-        AND NOT EXISTS (SELECT 1 FROM moderation_actions m WHERE m.player_id=players.id
+        AND NOT EXISTS (SELECT 1 FROM account_restrictions m WHERE m.player_id=players.id
           AND m.type='BAN' AND m.status='ACTIVE' AND (m.expires_at IS NULL OR m.expires_at > ?))`);
       const result = await stmt.bind(credentials.username, credentials.username, Date.now()).first();
       

@@ -1123,7 +1123,7 @@ export class GameTableDurableObject {
       // Recheck existing connections even when the presence index missed
       // a tab. Reject restricted inputs before any player action or chat.
       if (this.env.DB) {
-        const restriction = await this.env.DB.prepare(`SELECT type FROM moderation_actions
+        const restriction = await this.env.DB.prepare(`SELECT type FROM account_restrictions
           WHERE player_id=? AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>?)
           AND (type='BAN' OR (type='MUTE' AND ?=1)) ORDER BY type LIMIT 1`)
           .bind(id, Date.now(), Number(event?.type === 'chat_message')).first<{type:string}>()

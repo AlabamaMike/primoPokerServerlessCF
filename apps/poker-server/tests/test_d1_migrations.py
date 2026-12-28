@@ -43,6 +43,28 @@ class MigrationTest(unittest.TestCase):
                     VALUES ('m','a','test');
                 """)
 
+    def test_staff_separation(self):
+        self.upgrade()
+        db = self.db
+        db.executescript("""
+            INSERT INTO staff_roles VALUES ('a','admin',NULL);
+            INSERT INTO moderation_actions(id,player_id,type,reason,applied_by,applied_at)
+              VALUES ('legacy','b','BAN','legacy ban','a',1);
+        """)
+        db.executescript((MIGRATIONS / "0012_staff_identity.sql").read_text())
+        self.assertEqual(db.execute("SELECT * FROM staff_accounts").fetchall(), [])
+        db.executescript("""
+            INSERT INTO staff_accounts VALUES ('staff','operator',hex(zeroblob(32)),'moderator',NULL);
+            INSERT INTO staff_sessions VALUES ('token','staff',1);
+            INSERT INTO staff_restrictions(id,player_id,type,reason,applied_by,applied_at)
+              VALUES ('current','b','MUTE','chat','staff',2);
+            DELETE FROM staff_accounts WHERE id='staff';
+        """)
+        self.assertEqual(db.execute("SELECT * FROM staff_sessions").fetchall(), [])
+        self.assertEqual(db.execute("SELECT type FROM account_restrictions ORDER BY applied_at").fetchall(),
+                         [('BAN',), ('MUTE',)])
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_upgrade(self):
         db = self.db
         self.upgrade()

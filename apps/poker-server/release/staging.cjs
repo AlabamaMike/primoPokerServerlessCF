@@ -9,7 +9,22 @@ const agent =
   host.startsWith('https') && process.env.HTTPS_PROXY
     ? new HttpsProxyAgent(process.env.HTTPS_PROXY)
     : undefined;
+// Print only aggregate client timings, never tokens, IDs or request bodies.
+const timings = [];
+if (process.argv.includes('--profile'))
+  process.on('exit', () => {
+    const ms = timings.sort((a, b) => a - b);
+    console.log(
+      'Client latency (ms)',
+      JSON.stringify({
+        calls: ms.length,
+        median: ms[Math.floor(ms.length * 0.5)],
+        p95: ms[Math.floor(ms.length * 0.95)],
+      })
+    );
+  });
 async function api(route, token, body, status = 200, method = body ? 'POST' : 'GET') {
+  const started = Date.now();
   const target = new URL(host + '/api/' + route);
   const res = await new Promise((ok, fail) => {
     const req = require(target.protocol.slice(0, -1)).request(
@@ -39,6 +54,7 @@ async function api(route, token, body, status = 200, method = body ? 'POST' : 'G
     req.on('error', fail);
     req.end(body ? JSON.stringify(body) : undefined);
   });
+  timings.push(Date.now()-started);
   if (!route.startsWith('auth/'))
     assert.equal(
       res[2]['access-control-allow-origin'],

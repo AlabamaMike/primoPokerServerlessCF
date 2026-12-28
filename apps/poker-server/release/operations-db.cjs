@@ -30,7 +30,12 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
       throw Error('D1 operation failed');
     return response.result.at(-1).results;
   };
-  const sequence = ['0010_game_players_fk.sql', '0011_operations.sql', '0012_staff_identity.sql'];
+  const sequence = [
+    '0010_game_players_fk.sql',
+    '0011_operations.sql',
+    '0012_staff_identity.sql',
+    '0013_operations_telemetry.sql',
+  ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
   if (last < 0) throw Error('Review D1 migration order');
@@ -44,6 +49,8 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
       await query(stmt);
     await query('INSERT INTO d1_migrations(name) VALUES(?)', [migration]);
   }
+  for (const table of ['ops_hour', 'ops_meter', 'ops_snapshot', 'ops_policy'])
+    await query('SELECT * FROM ' + table + ' LIMIT 0');
   await query('SELECT id,role,key_hash,expires_at FROM staff_accounts LIMIT 0');
   await query('SELECT token_hash,staff_id,expires_at FROM staff_sessions LIMIT 0');
   await query('SELECT player_id,status,type FROM account_restrictions LIMIT 0');

@@ -53,6 +53,7 @@ async function upload(request, base, stage, js, sha, expectedVersion) {
     else throw Error('Review binding before deployment ' + name);
   }
   const md = {
+    tail_consumers: [{service:'primo-poker-observer'+(stage?'-staging':'')}],
     main_module: 'backend.mjs',
     compatibility_date: old.compatibility_date,
     compatibility_flags: old.compatibility_flags,

@@ -109,11 +109,13 @@ export class GameTableDurableObject {
     const ns = this.env.LOBBY_COORDINATOR
     const t = this.state
     if (!ns) return
-    const online = [...new Set(this.sockets().map(s => s.info.playerId))].sort()
+    const sockets = this.sockets()
+    const online = [...new Set(sockets.map(s => s.info.playerId))].sort()
     const event = t.tournament ? tournamentView(t) : undefined
     const summary = {
       id: t.tableId, name: t.config.name, private: !!(t.config.password || t.config.isPrivate),
       format: t.config.gameFormat, players: t.players.size, online: online.length,
+      sockets:sockets.length,spectators:online.filter(id=>!t.players.has(id)).length,
       status: event?.status ?? (running(t) ? 'running' : 'waiting'),
       handNumber: t.handNumber, tableCount: event?.tables.length ?? 1,
       startsAt: event?.startsAt,
@@ -552,6 +554,7 @@ export class GameTableDurableObject {
         detail: {
           ...(tableNumber ? { tableNumber, round: t.handNumber } : {}),
           tableName: t.config.name,
+          durationMs: Math.max(0,time - new Date(g.timestamp).getTime()) || 0,
           ...(g.blindPosts && {blindPosts:g.blindPosts}),
           gameId: g.gameId, gameType: t.config.gameType,
           format: t.tournament ? 'tournament' : 'cash',

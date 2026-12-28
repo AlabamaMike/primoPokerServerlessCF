@@ -1,3 +1,4 @@
+import { capture } from './operations'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { admin } from './admin'
 // Version: 1.0.3 - Request size limits and input sanitization
@@ -195,35 +196,8 @@ export default {
       return new Response('Not Found', { status: 404 });
 
     } catch (error) {
-      const headers: Record<string, string> = {};
-      request.headers.forEach((value, key) => {
-        headers[key] = value;
-      });
-      
-      const context = { 
-        url: request.url,
-        method: request.method,
-        headers
-      };
-      
-      logger.critical('Worker error', error, context);
-      
-      // Report error automatically
-      await errorReporter.report(error, context);
-      
-      // Log error to analytics (legacy, kept for compatibility)
-      if (env.ANALYTICS) {
-        env.ANALYTICS.writeDataPoint({
-          blobs: [
-            'error',
-            error instanceof Error ? error.message : 'Unknown error',
-            request.url,
-          ],
-          doubles: [Date.now()],
-          indexes: [env.ENVIRONMENT],
-        });
-      }
-
+      // Never export a player token, request URL or headers with telemetry.
+      logger.critical('Worker request failed', new Error('Worker request failed'), { method:request.method });
       return new Response('Internal Server Error', { status: 500 });
     }
   },
@@ -252,6 +226,9 @@ export default {
   // Scheduled event handler for cleanup and maintenance
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     switch (event.cron) {
+      case '7 * * * *':
+        ctx.waitUntil(capture(env));
+        break;
       case '*/15 * * * *': // Every 15 minutes
         ctx.waitUntil(cleanupStaleConnections(env));
         break;

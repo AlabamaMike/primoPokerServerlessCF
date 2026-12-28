@@ -1,3 +1,4 @@
+import { platformReport } from './operations'
 import { initializeActivity, activityQuery, publishEvent, readScores, recordDetail } from './poker-activity'
 import type { tournamentView } from './sit-and-go'
 import type { GameTableState } from './game-table-do'
@@ -37,6 +38,7 @@ interface Query {
 
 export type Result = {
   detail?: {
+    durationMs?: number
     tableName?: string
     blindPosts?: NonNullable<NonNullable<GameTableState['game']>['blindPosts']>
     tableNumber?: number
@@ -87,6 +89,7 @@ export class LobbyDirectory {
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS online (room TEXT, player TEXT, PRIMARY KEY(room, player))'
     )
+    this.sql.exec('CREATE INDEX IF NOT EXISTS online_room ON online(room,player)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS recorded (room TEXT PRIMARY KEY, hand INTEGER)')
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS scores (player TEXT, day INTEGER, hands INTEGER, wins INTEGER, paid INTEGER, net INTEGER, bb REAL, played INTEGER, PRIMARY KEY(player, day))'
@@ -100,6 +103,7 @@ export class LobbyDirectory {
       const {kind, id, limit, offset} = await request.json<{
         kind:string; id:string; limit:number; offset:number
       }>()
+      if (kind === 'operations') return Response.json(platformReport(this.sql))
       if (kind === 'connections') return Response.json(this.sql.exec(
         'SELECT room FROM online WHERE player=? LIMIT 40',id).toArray())
       if (kind === 'rooms') return Response.json(this.sql.exec<{summary:string;updated:number}>(
@@ -127,9 +131,11 @@ export class LobbyDirectory {
         if (summary) this.sql.exec('INSERT OR REPLACE INTO staff_rooms VALUES(?,?,?)',
           room,Date.now(),JSON.stringify(summary))
         if (event) publishEvent(this.sql, event)
-        this.sql.exec('DELETE FROM online WHERE room=?', room)
-        for (const id of online)
-          this.sql.exec('INSERT OR IGNORE INTO online VALUES (?,?)', room, id)
+        // Stable presence needs no writes even if every hand republishes.
+        const previous = new Set([...this.sql.exec<{player:string}>('SELECT player FROM online WHERE room=?',room)].map(r=>r.player))
+        for (const id of new Set(online))
+          if (!previous.delete(id)) this.sql.exec('INSERT INTO online VALUES (?,?)',room,id)
+        for (const id of previous) this.sql.exec('DELETE FROM online WHERE room=? AND player=?',room,id)
         // A table retries in ascending hand order. Commit its high-water mark
         // and daily totals together so a lost response cannot double-count.
         for (const r of results) {

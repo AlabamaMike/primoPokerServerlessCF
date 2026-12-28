@@ -28,6 +28,7 @@ async function uploadConsole(request, base, stage, bytes, sha, expectedVersion) 
       throw Error('Review console deployment or bindings');
   } else if (expectedVersion !== null) throw Error('Console disappeared');
   const metadata = {
+    tail_consumers: [{service:'primo-poker-observer'+(stage?'-staging':'')}],
     main_module: 'console.mjs',
     compatibility_date: '2025-09-30',
     bindings: [

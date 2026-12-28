@@ -42,18 +42,18 @@ All friend routes require an access token. Refresh both lists after a change.
 | Send | `POST /api/friends/request` with `{"receiverId":"<playerId>"}` | 201 with `data.id` for the pending request |
 | Incoming | `GET /api/friends/requests` | `data.requests[]` with `friendshipId` and sender `userId` |
 | Outgoing | `GET /api/friends/requests/sent` | `data.requests[]` contains the recipient. Aliases include `/sent` and `/outgoing` under `/api/friends`. |
-| Withdraw | `DELETE /api/friends/<friendshipId>` | The sender can cancel a pending request. Recipients use reject or decline. |
+| Withdraw | `DELETE /api/friends/<friendshipId>` | The sender receives `data.outcome` equal to `withdrawn` on cancellation or `removed` for an accepted friendship. Recipients use reject or decline. |
 | Respond | `POST /api/friends/<friendshipId>/accept` or `/reject` (also `/decline`) with `{}` | Only the recipient can respond. A rejected invitation can be sent again with a new ID. |
 | List | `GET /api/friends` | `data.friends[]` includes `userId`, `username` and `friendshipId`. The display name here uses the account username. |
 | Remove | `DELETE /api/friends/<userId>` | Also accepts `friendshipId`. An unknown or unrelated ID returns 404. |
 
-Self-invites and malformed requests return 400. Blocked invitations return 403. Unknown players, stale invitations and invitations belonging to another recipient return 404. A pending invitation in either direction or an existing friendship returns 409. Check incoming requests before inviting again.
+Self-invites and malformed requests return 400. Blocked invitations return 403. Unknown players, stale invitations and invitations belonging to another recipient return 404. A pending invitation in either direction or an existing friendship returns 409 with `FRIENDSHIP_CONFLICT`. Check incoming requests before inviting again.
 
-`isOnline` means a player has an authenticated table socket. Multiple tables count independently. Refresh the list for changes.
+`isOnline` means a player has an authenticated table or notification socket. Keep a notification socket in the lobby and refresh friends on reconnect. HTTP alone does not establish presence. Multiple tables count independently. Refresh the list for changes.
 
 - `GET /api/players/search?q=river` searches usernames and public display names. Read `data.players`. One character is enough. A block hides both parties from each other in this search.
 - `POST /api/blocks` with `{"blockedId":"<playerId>"}` removes the friendship or pending request and prevents new invites. Use `GET /api/blocks` to list and `DELETE /api/blocks/<playerId>` to unblock.
-- `POST /api/notes` with `{"subjectId":"<playerId>","note":"..."}` creates or updates a private note of up to 1,000 characters. Longer notes return 400. List with `GET /api/notes` and search with `GET /api/notes/search?q=...`. Read, edit or remove via `GET`, `PUT` or `DELETE` on `/api/notes/<subjectId>`.
+- `POST /api/notes` with `{"subjectId":"<playerId>","note":"..."}` creates or updates a private note of up to 1,000 characters. Longer notes return 400 with `error.code` set to `NOTE_TOO_LONG`, `field` set to `note` and `limit` equal to 1000. List with `GET /api/notes` and search with `GET /api/notes/search?q=...`. Read, edit or remove via `GET`, `PUT` or `DELETE` on `/api/notes/<subjectId>`.
 
 ## Statistics and wallets
 
@@ -135,9 +135,13 @@ List public events with `GET /api/tournaments?status=registering&limit=20&offset
 
 ### Table routing
 
-Use the same `tableId` for the entire tournament. Resolve a player's current `tableNumber` from `tables[].playerIds`, then read `GET /api/tables/{id}?table=2` for the second table. Numbers start at one. The default view and spectator socket follow table one. Each player's existing socket follows their assignment, including moves to the final table. Request a state sync on reconnect. The action endpoint chooses the player's table from their authenticated identity. A disconnected player continues posting blinds. The clock checks when free and folds when facing a bet.
+Use the same `tableId` for the entire tournament. Resolve a player's current `tableNumber` from `tables[].playerIds`, then read `GET /api/tables/{id}?table=2` for the second table. Numbers start at one. Spectators default to table one. Add `&table=2` to the socket URL or send `{"type":"spectate_table","payload":{"tableNumber":2}}`. Read `spectator_joined.payload.tableState` and discard cached snapshots for the old board. A missing board on switch returns `INVALID_TABLE_NUMBER`. A closed board falls back to one. Spectators receive public state only. Spectator chat is disabled during a live cash hand or running tournament (`SPECTATOR_CHAT_DISABLED`). Each player's existing socket follows their assignment, including moves to the final table. Request a state sync on reconnect. The action endpoint chooses the player's table from their authenticated identity. A disconnected player continues posting blinds. The clock checks when free and folds when facing a bet.
 
 Eliminations appear before the next deal. During the delay between rounds the old table numbers may still be visible. Refresh assignments after each round and on a table 404. A retired table number returns 404 after consolidation.
+
+Use `creatorUsername` for the host. `registrationOpen` means a direct seat is available. `waitlistOpen` means a full scheduled event accepts more names. Both flags describe the event. Check the player's `registeredMe` and `waitlistPosition` separately. A paused, full or ineligible queue can return 409 “Waitlist unavailable”.
+
+A player's `tournament_moved` payload includes `eventId`, `round`, `fromTable`, `toTable` and `stateVersion`. The player's `tournament_eliminated` includes `eventId`, `round`, `tableNumber`, `playerId`, `place`, `prize` and `stateVersion`. On reconnect read the event's current assignments and finishes. Equal starting stacks eliminated in the same round share the affected prize slots. Display the supplied ranks.
 
 Each table deals independently. All tables finish the round before balancing, consolidation and the next deal. The live `handNumber` counts rounds. Multi-table history identifies each hand by `gameId`, `round` and `tableNumber` with a tournament-wide completion sequence in `handNumber`. History retains up to 40 actions per multi-table hand and reports any truncation.
 
@@ -147,7 +151,7 @@ Track `status`, `entrants`, `eliminated`, `level`, `prizePool` and `winnerId` on
 
 ## Hand history and statistics
 
-- Authenticated `GET /api/players/me/hands?limit=20&offset=0` returns completed hands dealt to the signed-in player in `data.history[]`, newest first. Both history and event listings support limits of 1–50. Use `data.pagination.hasMore` and `nextOffset`.
+- Authenticated `GET /api/players/me/hands?limit=20&offset=0` returns completed hands dealt to the signed-in player in `data.history[]`, newest first. Combine `format=cash` or `format=tournament` with `gameType=texas_holdem` or `gameType=omaha` and `tableId` (1–96 letters, digits, underscores or hyphens). Filters apply before pagination. Unknown, repeated and unsupported history parameters return 400. Both history and event listings support limits of 1–50. Use `data.pagination.hasMore` and `nextOffset`.
 - `GET /api/games/{gameId}/history` returns the matching hand in `data.history[0]`. A malformed game ID returns 400 with `Invalid activity query`. Nonparticipants, expired hands and valid but unknown game UUIDs receive 404. Use the hand's `gameId` from `hand_complete`, not the table ID.
 - History covers the most recent 90 days starting at rollout. A record includes the board, blinds, contributions, awards, returned chips, pots and public showdown. Unrevealed cards and deck contents are never stored in this history. Actions report additional chips committed, betting street and whether the action was automatic. `truncated` is true when a hand exceeds 128 recorded actions. Settlement totals always include every action.
 - Use `gameType=cash|tournament|sit_n_go|all` on the existing statistics and leaderboard endpoints. Both tournament filters include single-table and multi-table events. Only first place counts toward `tournamentsWon`. `winnings` is net chips from completed hands. `tournamentPrizes` is the gross payout at event completion. Do not add these two figures together.
@@ -176,9 +180,15 @@ Older records may omit names, seat indices and actual blind posts. The participa
 
 A stale tournament has exceeded the registration deadline by five minutes or has had no progress for ten minutes during play or settlement. Inspect table alarms and pending wallet receipts before intervention. Never issue a manual credit in response to a timeout. The table retries the original hold ID. Drain active tournaments before rolling back to a Worker that does not understand tournament seats.
 
+A split means one pot has multiple entries in `awards`. Separate main and side pots can have different winners. Exclude `refunds` from winnings. New wallet rows use a boolean `tournament` and separate `tableName`. Both can be absent from older entries.
+
 ## Phase 4C mobile recovery
 
 Connect with the normal player access token and table ID. A table accepts at most four open sockets per player. Keep the refresh token out of URLs. An inactive tab may send the literal text frame `ping` and receive `pong` without waking the table. Handle this frame before JSON parsing. The existing JSON heartbeat still works.
+
+Browser clients should append `&browser=1`. The fifth connection receives `error` with `payload.code` equal to `CONNECTION_LIMIT` and a `retryAfter` in seconds, then closes with 4008. Close an unused tab first. Other clients get HTTP 429 and `Retry-After`. A final frame may be lost.
+
+Use literal `ping` for automatic `pong`. JSON `heartbeat` counts against the application budget. Table frames carry `payload.stateVersion`. Five chat attempts per socket share the ten-second window. `CHAT_FILTERED` indicates rejected content, `CHAT_RATE_LIMITED` includes `retryAfter` seconds and `CHAT_MUTED` includes `expiresAt` in Unix milliseconds or null. Never echo rejected content.
 
 On resume, request the current state once. Ask for a compact snapshot with this example.
 
@@ -186,11 +196,15 @@ On resume, request the current state once. Ask for a compact snapshot with this 
 {"type":"request_state_sync","payload":{"compact":true,"knownVersion":42}}
 ```
 
-A full response carries `tableState`, `currentVersion`, and `syncResult.type` equal to `full`. Compact mode omits the repeated copy under `syncResult.snapshot`. The first sync after opening a socket is always full. A repeat on that socket with the exact previously synced revision can return `unchanged` with only the current revision and sync metadata. Use the existing state only when a local snapshot for that table, session and revision still exists. Otherwise omit knownVersion. Keep handling separate private hole cards. Older clients retain the full response.
+A full response carries `tableState`, `currentVersion`, and `syncResult.type` equal to `full`. Compact mode omits the repeated copy under `syncResult.snapshot`. The first sync after opening a socket is always full. A repeat with `compact: true` on that socket and `knownVersion` equal to both the last synced and current revision can return `unchanged` with only the current revision and sync metadata. Use the existing state only when a local snapshot for that table, session and revision still exists. Otherwise omit knownVersion. Keep handling separate private hole cards. Older clients retain the full response.
 
-Include `expectedGameId` and `expectedVersion` in a player_action payload using the latest game and stateVersion. On RESYNC_REQUIRED, discard the pending action, sync and prompt again. Never replay a bet silently. A lost response might represent a committed action.
+Include `expectedGameId` and `expectedVersion` in a player_action payload using the latest game and stateVersion. A stale reply looks like `{"type":"error","payload":{"error":"Stale action","code":"RESYNC_REQUIRED","stateVersion":43}}`. On RESYNC_REQUIRED, discard the pending action, sync and prompt again. Never replay a bet silently. A lost response might represent a committed action.
 
 Reconnect with jittered backoff starting near 500 ms and capped at 8 s within the 30 s cash grace period. Recheck credentials on close 4003. Stop on revocation or a restriction. Close 1008 can indicate an expired seat or message limit. Each socket permits 60 application messages including at most 10 syncs per 10 seconds. Binary and oversized messages close with 1009. Avoid polling. Refresh REST access tokens normally. Password sign-in is limited to 60 attempts per five-minute network window. Honor HTTP 429 and Retry-After.
+
+Table close 1008 carries “Seat expired”, “Message rate exceeded” or “Sync rate exceeded”. Close 1009 carries “Message too large” for binary or over 8,192 UTF-8 bytes. Close 4003 carries “Session expired” or “Account restricted”. Notification sockets have their own limits.
+
+On `account_restricted` stop reconnecting. After password proof, `POST /api/auth/login` can return 403 with `error.code` equal to `ACCOUNT_RESTRICTED`. The notice payload and login error both contain `restriction.type` (`ban` or `suspension`), `restriction.expiresAt` (Unix milliseconds or null) and `appealPath`. No tokens are issued. A generic 401 alone does not establish a restriction. Offer sign-in or appeal when the last frame was missed.
 
 ## Phase 4D player support and security
 
@@ -199,13 +213,13 @@ Use JSON under /api, the normal success/data or error envelope, and a player bea
 | Method and path | Request and result |
 | --- | --- |
 | POST /cases | Send kind (support, report or appeal), subject (3–120), message (1–2,000), optional game UUID and target player UUID. A report requires a different player. Returns id, revision and state. Ten new cases per rolling day. |
-| GET /cases | Own cases only. Use limit (1–100, default 20), offset and optional id. |
+| GET /cases | Own cases only. Use limit (1–100, default 20), offset and optional id. Read the `data` array and sibling `pagination` with limit, offset, hasMore and nullable nextOffset. |
 | GET /cases/{id} | Case details and chronological public events, including replies and resolution. |
 | POST /cases/{id} | Send current revision, action (reply or reopen) and message. On 409 reload first. Reopen applies to resolved cases only. |
-| POST /account/appeal | Without bearer, send username and password with subject and message. Retain the returned id. Send the same credentials plus id to read that appeal or add revision and message to reply. No login session is created. |
+| POST /account/appeal | Without bearer, put username or email in `username` and send password with subject and message. Retain the returned id. Send the same credentials plus id to read that appeal or add revision and message to reply. No login session is created. |
 | GET /account/notifications | Signed-in player preferences under data. Both support and tournaments default to false. |
 | POST /account/notifications | Send both booleans, e.g. `{"support":true,"tournaments":false}`. Returns the saved preferences. Verify the current email first (409). |
-| GET /account/sessions | Active sessions with current marker, emailVerified, recoveryKeySet and emailAvailable. |
+| GET /account/sessions | Session rows include current, device and browser. Unknown covers legacy and unrecognized clients. Account flags include emailVerified, recoveryKeySet, emailAvailable and emailRestricted. Staging requires an approved test mailbox even when mail is enabled. |
 | POST /account/revoke | Send sessionId as a UUID, others or all. Revocation affects refresh and access tokens and the next authenticated socket input. |
 | POST /account/recovery-key | Send current password. Show recoveryKey once for secure offline storage. Issuance replaces any previous key. |
 | POST /account/verify | Send current password to request a verification code. Disable email controls when emailAvailable is false. |
@@ -213,7 +227,11 @@ Use JSON under /api, the normal success/data or error envelope, and a player bea
 | POST /account/forgot | Without bearer, send email. When enabled, the same accepted response covers unknown or unverified accounts. |
 | POST /account/reset | Without bearer, send code (email code or offline recovery key) and a new strong password. All sessions and recovery codes are invalidated on success. Sign in again and issue a new recovery key. |
 
-Email codes last 15 minutes. Passwords for reset must have 8–128 characters with upper and lower case letters, a digit and punctuation. Avoid common passwords. Treat 429 as a cooldown and respect Retry-After. Show table socket errors Chat blocked and Chat muted without echoing blocked content.
+For example, send `{"kind":"report","target":"<player UUID>","game":"<game UUID>","subject":"Chat","message":"Please review"}`. A successful creation returns `{"success":true,"data":{"id":"<case UUID>","revision":1,"state":"open"}}`. The reporter sees the submitted target on subsequent reads. Internal staff notes and investigations stay private. Ten new cases per rolling 24 hours are allowed. On 429 `DAILY_CASE_LIMIT` wait `Retry-After` seconds.
+
+Verification, reset and recovery values contain 48 lowercase hexadecimal characters. Emailed codes expire in 15 minutes. Registration and reset require 8–128 characters, uppercase and lowercase letters, a digit and a character from `!@#$%^&*(),.?":{}|<>`. Hyphens and underscores alone do not qualify. Avoid `password`, `12345678`, `qwerty` and `admin` anywhere, ignoring case. Check `error.field` and `code` for `PASSWORD_POLICY`, `INVALID_PREFERENCES`, `INVALID_CODE_FORMAT` or `INVALID_OR_EXPIRED_CODE`. Existing passwords still work for sign-in.
+
+Tournament email reminders are account-wide and opt-in. The ten-minute job looks for unpaused events the player registered for starting within 15 minutes. Timing is approximate. In-app delivery has separate controls.
 
 ### Email preferences
 

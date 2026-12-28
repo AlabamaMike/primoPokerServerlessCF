@@ -27,20 +27,20 @@ export class AuthenticationManager {
   private readonly refreshTokenTTL = 604800; // 7 days
   private readonly activeSessions = new Map<string, Set<string>>();
   
-  constructor(secretKey: string, private readonly db?: D1Database) {
+  constructor(secretKey: string, private readonly db?: D1Database, private readonly userAgent?: string) {
     this.secretKey = new TextEncoder().encode(secretKey);
   }
 
   async authenticate(credentials: {
     username: string;
     password: string;
-  }, db?: any): Promise<{ success: boolean; tokens?: JWTTokens; user?: any; error?: string }> {
+  }, db?: any): Promise<{ success: boolean; tokens?: JWTTokens; user?: any; error?: string; restriction?: { type: 'ban'|'suspension'; expiresAt: number|null } }> {
     try {
       // Validate credentials against database
       const validationResult = await this.validateCredentials(credentials, db);
       
       if (!validationResult.success) {
-        return { success: false, error: validationResult.error || 'Invalid credentials' };
+        return { success: false, ...(validationResult.restriction && {restriction:validationResult.restriction}), error: validationResult.error || 'Invalid credentials' };
       }
 
       const user = validationResult.user;
@@ -207,6 +207,16 @@ export class AuthenticationManager {
         INSERT INTO sessions(id, player_id, access_token, refresh_token, expires_at)
         VALUES (?, ?, '', '', datetime(?, 'unixepoch')) ON CONFLICT(id) DO NOTHING
       `).bind(payload.sessionId, payload.userId, refreshTokenExp).run();
+      if (this.userAgent) {
+        // Display hints only. Never store the raw header or use it as authentication.
+        const ua = this.userAgent.slice(0,512);
+        const device = /iPad|Tablet|Android(?!.*Mobile)/i.test(ua) ? 'Tablet' :
+          /Mobile|iPhone/i.test(ua) ? 'Mobile' : /Windows NT|Macintosh|X11/i.test(ua) ? 'Desktop' : 'Unknown';
+        const browser = /Edg(e|A|iOS)?\//.test(ua) ? 'Edge' : /Firefox|FxiOS/.test(ua) ? 'Firefox' :
+          /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'Unknown';
+        await this.db.prepare('INSERT OR IGNORE INTO session_devices SELECT id,?,? FROM sessions WHERE id=?')
+          .bind(device,browser,payload.sessionId).run();
+      }
     }
 
     return {
@@ -219,7 +229,7 @@ export class AuthenticationManager {
   private async validateCredentials(credentials: {
     username: string;
     password: string;
-  }, db?: any): Promise<{ success: boolean; user?: any; error?: string }> {
+  }, db?: any): Promise<{ success: boolean; user?: any; error?: string; restriction?: { type: 'ban'|'suspension'; expiresAt: number|null } }> {
     if (!db) {
       return { success: false, error: 'Database not available' };
     }
@@ -244,10 +254,8 @@ export class AuthenticationManager {
       
       // Look up user by username OR email (support both login methods)
       // Using parameterized query - SAFE from SQL injection
-      const stmt = db.prepare(`SELECT * FROM players WHERE (username = ? OR email = ?)
-        AND NOT EXISTS (SELECT 1 FROM account_restrictions m WHERE m.player_id=players.id
-          AND m.type='BAN' AND m.status='ACTIVE' AND (m.expires_at IS NULL OR m.expires_at > ?))`);
-      const result = await stmt.bind(credentials.username, credentials.username, Date.now()).first();
+      const stmt = db.prepare(`SELECT * FROM players WHERE (username = ? OR email = ?)`);
+      const result = await stmt.bind(credentials.username, credentials.username).first();
       
       if (!result) {
         // Do the same password work for an unknown username.
@@ -266,6 +274,13 @@ export class AuthenticationManager {
         return { success: false, error: 'Invalid username or password' };
       }
       
+      // Only disclose an active sanction after password proof. Staff notes stay private.
+      const ban = await db.prepare("SELECT expires_at FROM account_restrictions WHERE player_id=? AND type='BAN' AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>?) ORDER BY expires_at IS NULL DESC,expires_at DESC LIMIT 1")
+        .bind(result.id, Date.now()).first();
+      if (ban) return {success:false,error:'Account restricted',restriction:{
+        type:ban.expires_at == null ? 'ban' : 'suspension', expiresAt:ban.expires_at ?? null
+      }};
+
       // Return user data (excluding sensitive fields)
       const user = {
         id: result.id,

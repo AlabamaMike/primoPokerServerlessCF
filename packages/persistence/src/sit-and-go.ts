@@ -15,6 +15,7 @@ type Board = Pick<GameTableState, 'game' | 'deck' | 'buttonPosition' | 'buttonPl
 
 export interface SitAndGo extends EventSettings {
   creatorId: string
+  creatorUsername?: string
   status: 'registering' | 'running' | 'settling' | 'completed' | 'cancelled'
   expiresAt: number
   handsPerLevel: number
@@ -61,11 +62,12 @@ export function tournamentView(t: GameTableState) {
   const open = e.status === 'registering' && !e.paused && Date.now() < e.expiresAt
   return {
     id: t.tableId, tableId: t.tableId, name: t.config.name, status: e.status,
-    creatorId: e.creatorId, gameType: t.config.gameType, bettingStructure: t.config.bettingStructure,
+    creatorId: e.creatorId, creatorUsername:e.creatorUsername ?? username(e.creatorId), gameType: t.config.gameType, bettingStructure: t.config.bettingStructure,
     buyIn, maxPlayers: t.config.maxPlayers, registered: entrants.length, entrants,
     entrantDetails: entrants.map(id=>({id,username:username(id)})),
     minPlayers: e.minPlayers ?? 2, seatsPerTable: e.seatsPerTable ?? 9,
     startsAt: e.startsAt, paused: !!e.paused, registrationOpen: open && entrants.length < t.config.maxPlayers,
+    waitlistOpen: open && !!e.startsAt && entrants.length===t.config.maxPlayers && (e.waitlist?.length??0)<t.config.maxPlayers,
     waitlisted: e.waitlist?.length ?? 0,
     prizePool: pool, payout: prizePercentages.length === 1 ? 'winner_take_all' : 'percentage',
     prizePercentages, prizes: prizes(e, pool), finishes: (e.finishes ?? []).map(f=>({...f,username:username(f.playerId)})).sort((a,b) => a.place-b.place),
@@ -115,12 +117,17 @@ function dealRound(t: GameTableState) {
   const e = t.tournament!
   const count = Math.ceil(t.players.size / (e.seatsPerTable ?? 9))
   const boards = e.boards!
-  const targetSize = (b: Board) => Math.floor(t.players.size / count) + Number(b.number <= t.players.size % count)
   const unseated = [...t.players.keys()].filter(id => !boards.slice(0, count).some(b => b.ids.includes(id)))
   boards.length = Math.min(boards.length, count)
   while (boards.length < count) boards.push({
     number: boards.length + 1, ids: [], game: null, deck: [], buttonPosition: -1, buttonPlayerId: null,
   })
+  // Give extra seats to the fullest retained boards. An already balanced
+  // round must not trigger a move just because board one lost a player.
+  const survivors = (b:Board) => b.ids.filter(id=>t.players.has(id)).length
+  const larger = new Set([...boards].sort((a,b)=>survivors(b)-survivors(a) || a.number-b.number)
+    .slice(0,t.players.size % count))
+  const targetSize = (b: Board) => Math.floor(t.players.size / count) + Number(larger.has(b))
   for (const b of boards) {
     const old = b.ids
     b.ids = old.filter(id => t.players.has(id))

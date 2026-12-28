@@ -47,6 +47,7 @@ module.exports = async function adminCases(
       method,
       headers: {
         'Content-Type': 'application/json',
+        'User-Agent':'Mozilla/5.0 (iPhone) Mobile Safari/605.1',
         ...(user?.token ? { Authorization: 'Bearer ' + user.token } : {}),
         ...(user?.cookie ? { Cookie: user.cookie } : {}),
         ...(privileged ? { Origin: ops.origin } : {}),
@@ -77,7 +78,9 @@ module.exports = async function adminCases(
     if (status === 204) return;
     const body = await response.json();
     assert.equal(body.success, status < 300, path);
-    return body.data;
+    if(status===429) assert(Number(response.headers.get('retry-after'))>0);
+    if(path.startsWith('cases?')) return body;
+    return status>=400?body.error:body.data;
   };
   const register = async () => {
     const username = 'ops' + crypto.randomUUID().slice(0, 8),
@@ -319,14 +322,26 @@ module.exports = async function adminCases(
       socket.send(JSON.stringify({ type: 'chat_message', payload: { message: 'test' } }));
     const muted = wait('error');
     send();
-    assert.equal((await muted).error, 'Chat muted');
+    const mute = await muted;
+    assert.equal(mute.error,'Chat muted');
+    assert.equal(mute.code,'CHAT_MUTED');
+    assert(mute.expiresAt>Date.now());
     await staff(player + '/unmute', moderator, { reason });
     const blocked=wait('error')
     socket.send(JSON.stringify({type:'chat_message',payload:{message:'https://example.invalid'}}))
-    assert.equal((await blocked).error,'Chat blocked')
+    const filtered=await blocked;
+    assert.equal(filtered.error,'Chat blocked');
+    assert.equal(filtered.code,'CHAT_FILTERED');
+    assert(!filtered.retryAfter);
     const chat = wait('chat_message');
     send();
     assert.equal((await chat).message, 'test');
+    const limited=wait('error');
+    for(let i=0;i<4;i++)send();
+    const cooldown=await limited;
+    assert.equal(cooldown.code,'CHAT_RATE_LIMITED');
+    assert(cooldown.retryAfter>0);
+    const restrictionNotice=wait('account_restricted');
     const closed = new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Error('Suspended socket stayed open')), 10000);
       socket.once('close', code => {
@@ -336,16 +351,23 @@ module.exports = async function adminCases(
     });
     await staff(player + '/suspend', moderator, { reason, durationSeconds: 120 });
     assert.equal(await closed, 4003);
+    assert.equal((await restrictionNotice).restriction.type,'suspension');
     await request('players/me', a, null, 401);
     await request('auth/refresh', null, { refreshToken: a.refresh }, 401);
     const login = (status = 200) =>
       request('auth/login', null, { username: a.username, password: a.password }, status);
-    await login(401);
+    const denial=await request('auth/login',null,{username:a.username,password:'incorrect'},401);
+    assert(!denial.restriction);
+    const restricted=await login(403);
+    assert.equal(restricted.code,'ACCOUNT_RESTRICTED');
+    assert.equal(restricted.restriction.type,'suspension');
+    assert(restricted.restriction.expiresAt>Date.now());
+    assert(!JSON.stringify(restricted).includes(reason));
     await staff(player + '/unsuspend', moderator, { reason });
     await login();
     await staff(player + '/ban', admin, { reason });
     await staff(player + '/unsuspend', moderator, { reason });
-    await login(401);
+    assert.deepEqual((await login(403)).restriction,{type:'ban',expiresAt:null});
     await staff(player + '/unban', admin, { reason });
     await login();
     await staff(player + '/suspend', moderator, { reason, durationSeconds: 1 });

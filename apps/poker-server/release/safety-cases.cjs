@@ -39,6 +39,7 @@ module.exports = async function safety({ request, staff, roles, register, query,
   await request(route, user, { revision: 4, action: 'reply', message: 'Thank you' });
   await staff(route, moderator, { revision: 5, action: 'resolve', message: 'Reviewed' });
   const view = await request(route, user);
+  assert.equal(view.target,other.id);
   assert.equal(view.state, 'resolved');
   assert.equal(view.events.length, 4);
   assert(
@@ -55,6 +56,14 @@ module.exports = async function safety({ request, staff, roles, register, query,
   });
   await request('cases/' + internal.id, user, null, 404);
   assert.equal((await request('cases', user)).length, 1);
+  const ticket={kind:'support',subject:'Pagination',message:'Testing support'};
+  for(let i=1;i<10;i++) await request('cases',user,ticket);
+  assert.equal((await request('cases',user,ticket,429)).code,'DAILY_CASE_LIMIT');
+  const first=await request('cases?limit=5',user),last=await request('cases?limit=5&offset=5',user);
+  assert.equal(first.pagination.nextOffset,5);
+  assert.equal(last.pagination.nextOffset,null);
+  assert.equal(last.pagination.hasMore,false);
+  assert.equal(new Set([...first.data,...last.data].map(c=>c.id)).size,10);
   await staff('integrity', finance, null, 403);
   assert(Array.isArray(await staff('integrity', auditor)));
   await staff('ledger', moderator, null, 403);
@@ -71,7 +80,7 @@ module.exports = async function safety({ request, staff, roles, register, query,
   assert((await staff(player, moderator)).history.some(r => r.status === 'REVOKED'));
   await staff(player + '/suspend', admin, { reason, durationSeconds: 120 });
   const appeal = await request('account/appeal', null, {
-    username: other.username,
+    username: other.username+'@example.invalid',
     password: other.password,
     subject: 'Review requested',
     message: 'Please reconsider',
@@ -95,6 +104,8 @@ module.exports = async function safety({ request, staff, roles, register, query,
   });
   const second = { token: login.tokens.accessToken };
   const sessions = await request('account/sessions', user);
+  assert(sessions.sessions.every(s=>s.device==='Mobile' && s.browser==='Safari'));
+  assert.equal(sessions.emailRestricted,sessions.emailAvailable);
   assert(sessions.sessions.length === 2 && sessions.sessions.filter(s => s.current).length === 1);
   assert.equal((await request('account/revoke', user, { sessionId: 'others' })).revoked, 1);
   await request('account/sessions', second, null, 401);
@@ -102,8 +113,14 @@ module.exports = async function safety({ request, staff, roles, register, query,
   await request('account/recovery-key', user, { password: 'wrong' }, 403);
   const { recoveryKey } = await request('account/recovery-key', user, { password: user.password });
   const password = crypto.randomUUID() + 'Aa9!';
+  assert.equal((await request('account/reset',null,{code:'xyz',password},400)).code,'INVALID_CODE_FORMAT');
+  for(const weak of ['abcdef','SafeGuy8-','Password9!','a'.repeat(126)+'A2!']){
+    assert.equal((await request('account/reset',null,{code:recoveryKey,password:weak},400)).code,'PASSWORD_POLICY');
+    const attempt={username:'test'+crypto.randomUUID().slice(0,8),email:'weak@example.invalid',password:weak};
+    assert.equal((await request('auth/register',null,attempt,400)).code,'PASSWORD_POLICY');
+  }
   await request('account/reset', null, { code: recoveryKey, password });
-  await request('account/reset', null, { code: recoveryKey, password }, 400);
+  assert.equal((await request('account/reset', null, { code: recoveryKey, password }, 400)).code,'INVALID_OR_EXPIRED_CODE');
   await request('account/sessions', user, null, 401);
   await request('auth/refresh', null, { refreshToken: user.refresh }, 401);
   const fresh = {
@@ -133,7 +150,7 @@ module.exports = async function safety({ request, staff, roles, register, query,
     support: false,
     tournaments: false,
   });
-  await request('account/notifications', fresh, { support: true }, 400);
+  assert.equal((await request('account/notifications', fresh, { support: true }, 400)).field,'tournaments');
   assert.deepEqual(await request('account/notifications', fresh, prefs), prefs);
   assert.deepEqual(await request('account/notifications', fresh), prefs);
   const mailKey = await seed('reset');

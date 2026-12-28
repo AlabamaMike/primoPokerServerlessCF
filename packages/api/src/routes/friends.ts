@@ -30,11 +30,11 @@ function authenticated(
       return await handler(new FriendRepository(env.DB), userId, request, env);
     } catch (error) {
       if (error instanceof CannotBeFriendsWithSelfError)
-        return createErrorResponse(error.message, 400);
+        return createErrorResponse(error.message, 400, 'INVALID_FRIEND');
       if (error instanceof FriendRequestNotFoundError)
-        return createErrorResponse(error.message, 404);
-      if (error instanceof FriendshipError) return createErrorResponse(error.message, 409);
-      if (error instanceof PlayerBlockedError) return createErrorResponse(error.message, 403);
+        return createErrorResponse(error.message, 404, 'FRIEND_REQUEST_NOT_FOUND');
+      if (error instanceof FriendshipError) return createErrorResponse(error.message, 409, 'FRIENDSHIP_CONFLICT');
+      if (error instanceof PlayerBlockedError) return createErrorResponse(error.message, 403, 'PLAYER_BLOCKED');
       console.error('Friend operation failed', error);
       return createErrorResponse('Friend operation failed', 500);
     }
@@ -104,14 +104,16 @@ router.delete(
   authenticated(async (repo, userId, request, env) => {
     const id = request.params.friendId!;
     const pair = await env.DB.prepare(
-      `SELECT sender_id,receiver_id FROM friend_relationships
+      `SELECT sender_id,receiver_id,status FROM friend_relationships
         WHERE (sender_id=?1 OR receiver_id=?1) AND (CAST(id AS TEXT)=?2 OR sender_id=?2 OR receiver_id=?2)`
     )
       .bind(userId, id)
-      .first<{ sender_id: string; receiver_id: string }>();
+      .first<{ sender_id: string; receiver_id: string; status:string }>();
     await repo.removeFriend(userId, id);
     if (pair) await syncSocial(env, [pair.sender_id, pair.receiver_id]);
-    return createSuccessResponse({ message: 'Friend removed' });
+    return createSuccessResponse(pair?.status==='pending'
+      ? {message:'Friend request withdrawn',outcome:'withdrawn'}
+      : {message:'Friend removed',outcome:'removed'});
   })
 );
 

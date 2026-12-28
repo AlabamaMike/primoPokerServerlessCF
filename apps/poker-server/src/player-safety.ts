@@ -15,7 +15,7 @@ const credentials = z.object({
   username: z.string().min(1).max(255),
   password: z.string().min(1).max(1000),
 });
-const invalid = () => failure(400, 'Invalid request or expired code');
+const invalid = (field: string) => failure(400, 'Invalid ' + field, 'INVALID_INPUT', field);
 const denied = () => failure(401, 'Authentication required');
 type Account = { id: string; email: string; password_hash: string; password_salt: string };
 async function authenticate(db: D1Database, input: unknown, id?: string) {
@@ -24,7 +24,7 @@ async function authenticate(db: D1Database, input: unknown, id?: string) {
   const account = await db
     .prepare(
       'SELECT id,email,password_hash,password_salt FROM players WHERE ' +
-        (id ? 'id=?' : 'username=?')
+        (id ? 'id=?' : 'username=?1 OR email=?1')
     )
     .bind(id ?? parsed.data.username)
     .first<Account>();
@@ -60,11 +60,20 @@ export async function deliver(
 }
 async function reset(env: Env, ctx: ExecutionContext, input: unknown) {
   const db = env.DB;
-  const parsed = z
-    .object({ code, password: PasswordSchema.refine(p => p.length <= 128) })
-    .strict()
-    .safeParse(input);
-  if (!parsed.success) return invalid();
+  const parsed = z.object({ code, password: PasswordSchema }).strict().safeParse(input);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    if (issue.path[0] === 'password')
+      return failure(400, issue.message, 'PASSWORD_POLICY', 'password');
+    if (issue.path[0] === 'code')
+      return failure(
+        400,
+        'Expected 48 lowercase hexadecimal characters',
+        'INVALID_CODE_FORMAT',
+        'code'
+      );
+    return failure(400, 'Invalid reset fields', 'INVALID_INPUT');
+  }
   const key = await digest(parsed.data.code);
   const { hash, salt } = await PasswordManager.hashPassword(parsed.data.password);
   // The freshly salted hash identifies the successful writer within this
@@ -86,7 +95,8 @@ async function reset(env: Env, ctx: ExecutionContext, input: unknown) {
       .bind(hash, salt),
   ]);
   const player = (result[0]?.results[0] as { id?: string } | undefined)?.id;
-  if (typeof player !== 'string') return invalid();
+  if (typeof player !== 'string')
+    return failure(400, 'Invalid or expired code', 'INVALID_OR_EXPIRED_CODE', 'code');
   ctx.waitUntil(
     signal(env, player, 'security', crypto.randomUUID(), null).catch(() =>
       console.warn('Security inbox unavailable')
@@ -132,7 +142,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
       .object({ email: z.string().email().max(254) })
       .strict()
       .safeParse(await read());
-    if (!parsed.success) return invalid();
+    if (!parsed.success) return invalid('email');
     if (!env.EMAIL) return failure(503, 'Email delivery unavailable. Use a saved recovery key.');
     ctx.waitUntil(
       (async () => {
@@ -158,7 +168,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
     const account = await authenticate(db, data);
     if (!account) return denied();
     if (data.id !== undefined) {
-      if (!z.string().uuid().safeParse(data.id).success) return invalid();
+      if (!z.string().uuid().safeParse(data.id).success) return invalid('id');
       const url = new URL('/api/cases/' + data.id, req.url);
       const options =
         data.message === undefined
@@ -196,7 +206,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
   if (!post && path === 'account/sessions') {
     const sessions = await db
       .prepare(
-        "SELECT id,created_at createdAt,expires_at expiresAt FROM sessions WHERE player_id=? AND expires_at>datetime('now') ORDER BY created_at DESC LIMIT 100"
+        "SELECT id,created_at createdAt,expires_at expiresAt,coalesce(device,'Unknown') device,coalesce(browser,'Unknown') browser FROM sessions LEFT JOIN session_devices ON session_id=id WHERE player_id=? AND expires_at>datetime('now') ORDER BY created_at DESC LIMIT 100"
       )
       .bind(id)
       .all();
@@ -211,6 +221,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
       emailVerified: !!info?.verified,
       recoveryKeySet: !!info?.recovery,
       emailAvailable: !!env.EMAIL,
+      emailRestricted: env.ENVIRONMENT === 'staging' && !!env.EMAIL,
     });
   }
   if (path === 'account/notifications') {
@@ -219,7 +230,13 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
         .object({ support: z.boolean(), tournaments: z.boolean() })
         .strict()
         .safeParse(await read());
-      if (!values.success) return invalid();
+      if (!values.success)
+        return failure(
+          400,
+          'Expected support and tournaments booleans',
+          'INVALID_PREFERENCES',
+          String(values.error.issues[0]?.path[0] ?? 'preferences')
+        );
       const saved = await db
         .prepare(
           `INSERT INTO mail_preferences(player,address,support,tournaments)
@@ -243,28 +260,34 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
       .object({ sessionId: z.union([z.string().uuid(), z.literal('others'), z.literal('all')]) })
       .strict()
       .safeParse(await read());
-    if (!data.success) return invalid();
+    if (!data.success) return invalid('sessionId');
     const target = data.data.sessionId;
     const result = await db
       .prepare(
-        "DELETE FROM sessions WHERE player_id=? AND (?='all' OR (?='others' AND id<>?) OR id=?)"
+        "DELETE FROM sessions WHERE player_id=? AND (?='all' OR (?='others' AND id<>?) OR id=?) RETURNING id"
       )
       .bind(id, target, target, payload.sessionId, target)
-      .run();
-    return success({ revoked: result.meta.changes });
+      .all();
+    return success({ revoked: result.results.length });
   }
   if (post && ['account/verify', 'account/recovery-key'].includes(path)) {
     const data = z
       .object({ password: z.string().max(1000) })
       .strict()
       .safeParse(await read());
-    if (!data.success) return invalid();
+    if (!data.success) return invalid('password');
     const account = await authenticate(db, { username: id, password: data.data.password }, id);
     if (!account) return failure(403, 'Password required');
     if (path === 'account/verify') {
       return (await deliver(env, id, account.email, 'verify'))
         ? success({ sent: true })
-        : failure(503, 'Email delivery unavailable');
+        : env.ENVIRONMENT === 'staging' && env.EMAIL
+          ? failure(
+              503,
+              'Delivery unavailable. Staging requires an approved recipient.',
+              'STAGING_DELIVERY_UNAVAILABLE'
+            )
+          : failure(503, 'Email delivery unavailable');
     }
     const key = random();
     const saved = await db
@@ -281,7 +304,13 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
       .object({ code })
       .strict()
       .safeParse(await read());
-    if (!data.success) return invalid();
+    if (!data.success)
+      return failure(
+        400,
+        'Expected 48 lowercase hexadecimal characters',
+        'INVALID_CODE_FORMAT',
+        'code'
+      );
     const hash = await digest(data.data.code);
     const updated = await db.batch([
       db
@@ -295,7 +324,9 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
         .prepare("DELETE FROM security_codes WHERE player=? AND digest=? AND purpose='verify'")
         .bind(id, hash),
     ]);
-    return updated[0]?.meta.changes ? success({ verified: true }) : invalid();
+    return updated[0]?.meta.changes
+      ? success({ verified: true })
+      : failure(400, 'Invalid or expired code', 'INVALID_OR_EXPIRED_CODE', 'code');
   }
   return failure(404, 'Unknown account request');
 }

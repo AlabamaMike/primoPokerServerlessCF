@@ -7,6 +7,8 @@ interface Finish {
   username?: string
 }
 export interface EventNames {
+  creatorId?: string
+  creatorUsername?: string
   entrants?: string[]
   entrantDetails?: Entry[]
   finishes?: Finish[]
@@ -26,7 +28,13 @@ export async function fillMissingNames(
     missing.get(id)!.push(item)
   }
   for (const hand of hands) for (const p of hand.players ?? []) add(p.id, p)
+  const creators=new Map<EventNames,Entry>()
   for (const event of events) {
+    if(event.creatorId && !event.creatorUsername) {
+      const item={id:event.creatorId}
+      creators.set(event,item)
+      add(item.id,item)
+    }
     event.entrantDetails ??= event.entrants?.map(id => ({ id })) ?? []
     for (const p of event.entrantDetails) add(p.id, p)
     for (const p of event.finishes ?? []) add(p.playerId, p)
@@ -39,4 +47,5 @@ export async function fillMissingNames(
     .all<{ id: string; username: string }>()
   for (const row of rows.results)
     for (const item of missing.get(row.id) ?? []) item.username = row.username
+  for(const [event,item] of creators) if(item.username) event.creatorUsername=item.username
 }

@@ -299,6 +299,10 @@ async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Respo
     headers.delete('Authorization')
     headers.set('X-Player-ID',payload.userId)
     headers.set('X-Username',payload.username)
+    const board=url.searchParams.get('table') ?? '1'
+    if(!/^[1-4]$/.test(board))return new Response('Invalid table number',{status:400})
+    headers.set('X-Spectator-Table',board)
+    headers.set('X-Browser-Close',url.searchParams.get('browser')==='1'?'1':'0')
     headers.set('X-Table-ID',tableId)
     headers.set('X-Session-ID',payload.sessionId)
     headers.set('X-Roles','player')

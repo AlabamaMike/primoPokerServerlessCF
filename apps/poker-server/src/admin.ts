@@ -427,7 +427,7 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
         rooms.map(({ room }) =>
           table(room).fetch('https://internal/staff/disconnect', {
             method: 'POST',
-            body: JSON.stringify({ playerId: target }),
+            body: JSON.stringify({ playerId: target, expiresAt: expires }),
           })
         )
       );

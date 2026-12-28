@@ -165,7 +165,7 @@ async function social(a, b) {
   await send(a, crypto.randomUUID(), 404);
   await api('friends/request', a.token, {}, 400);
   const first = await send(a, found.playerId);
-  await send(a, b.id, 409);
+  assert.equal((await send(a,b.id,409)).code,'FRIENDSHIP_CONFLICT');
   await send(b, a.id, 409);
   assert.deepEqual(await requests(a), []);
   for (const path of ['requests/sent', 'outgoing', 'sent'])
@@ -194,7 +194,7 @@ async function social(a, b) {
 
   const withdrawn = await send(a, b.id);
   await api('friends/' + withdrawn.id, b.token, null, 404, 'DELETE');
-  await api('friends/' + withdrawn.id, a.token, null, 200, 'DELETE');
+  assert.equal((await api('friends/' + withdrawn.id, a.token, null, 200, 'DELETE')).outcome,'withdrawn');
   assert.deepEqual((await api('friends/requests/sent', a.token)).requests, []);
   assert.deepEqual(await requests(b), []);
   const third = await send(a, b.id);
@@ -211,7 +211,8 @@ async function social(a, b) {
   assert.equal((await byName()).players[0].displayName,name);
   await api('players/search?q=t', a.token);
   await api('notes', null, null, 401);
-  await api('notes', a.token, {subjectId:b.id,note:'n'.repeat(1001)},400);
+  const tooLong=await api('notes', a.token, {subjectId:b.id,note:'n'.repeat(1001)},400);
+  assert.equal(tooLong.limit,1000);assert.equal(tooLong.field,'note');
   await api('notes', a.token, { subjectId: b.id, note: 'private text' }, 201);
   assert.equal((await api('notes', a.token)).notes[0].note, 'private text');
   assert.deepEqual((await api('notes', b.token)).notes, []);
@@ -341,6 +342,47 @@ async function wait(u, kind) {
   }
   throw Error('Missing ' + kind + '; events: ' + u.messages.map(x => x.type));
 }
+async function policyCloses(table, busy) {
+  const {token}=await extraUser();
+  const tabs=Array.from({length:4},()=>({token}));
+  const closed=socket=>new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('Missing policy close')),15000);
+    socket.once('close',code=>{clearTimeout(timer);resolve(code)});
+  });
+  try{
+    await Promise.all(tabs.map(tab=>connect(tab,table)));
+    const url=host.replace(/^http/,'ws')+'/?tableId='+table+'&token='+token;
+    await new Promise((resolve,reject)=>{
+      const fifth=new WebSocket(url,{agent,handshakeTimeout:9000});
+      fifth.once('unexpected-response',(_,res)=>{
+        res.resume();
+        if(res.statusCode===429 && Number(res.headers['retry-after'])>0)resolve();
+        else reject(Error('Unexpected connection cap response'));
+      });
+      fifth.once('open',()=>{fifth.close();reject(Error('Connection cap was exceeded'))});
+      fifth.on('error',reject);
+    });
+    const fifth=new WebSocket(url+'&browser=1',{agent,handshakeTimeout:9000});
+    const cap=closed(fifth);
+    const frames=[];
+    fifth.on('error',()=>{});
+    fifth.on('message',raw=>frames.push(JSON.parse(raw)));
+    assert.equal(await cap,4008);
+    assert.equal(frames[0]?.payload.code,'CONNECTION_LIMIT');
+    assert(!frames.some(f=>f.type==='table_state_update'||f.type==='hole_cards'));
+    for(const [index,code] of [1009,1008].entries()){
+      const tab=tabs[index];
+      const done=closed(tab.socket), start=Date.now();
+      if(code===1009)tab.socket.send('é'.repeat(4097));
+      else for(let i=0;i<11;i++) tab.socket.send(JSON.stringify({type:'request_state_sync',payload:{compact:true}}));
+      assert.equal(await done,code);
+      const elapsed=Date.now()-start;
+      const policy=tab.messages.find(x=>x.type==='policy_close')?.payload;
+      if(process.argv[2]==='stage')assert.equal(policy?.code,code);
+      console.log('PASS socket close',JSON.stringify({busy,code,elapsed,serverMs:policy && policy.closingAt-policy.receivedAt}));
+    }
+  }finally{for(const tab of tabs)tab.socket?.terminate()}
+}
 async function play(players, table) {
   const route = 'tables/' + table;
   const state = () => api(route);
@@ -373,6 +415,7 @@ async function play(players, table) {
       console.log('PASS compact sync and stale action rejection');
       console.log('PASS public spectator sync without private cards');
     } finally { viewer.socket.close(); }
+    await policyCloses(table,true);
     for (const u of players) await connect(u, table);
     const tab = {token: players[1].token};
     await connect(tab, table);
@@ -772,18 +815,24 @@ async function multiTableEvents() {
   for (const invalid of [{prizePercentages:[60,39]},{maxPlayers:13},{minPlayers:5},{startsAt:future(-1000)}])
     await create(invalid,400);
   const queue = 'tournaments/'+(await create({startsAt:future(120000),maxPlayers:2})).id;
+  assert((await api(queue)).creatorUsername);
   await api(queue+'/pause',b.token,{},403);
   await api(queue+'/pause',a.token,{});
+  assert.equal((await api(queue)).waitlistOpen,false);
   await api(queue+'/register',c.token,{},409);
   await api(queue+'/resume',a.token,{});
   for (const user of [a,b]) await api(queue+'/register',user.token,{});
   await api(queue+'/start',a.token,{},409);
+  const full=await api(queue);
+  assert.equal(full.registrationOpen,false);
+  assert.equal(full.waitlistOpen,true);
   await api(queue+'/waitlist',c.token,{});
   await api(queue+'/waitlist',d.token,{});
   await api(queue+'/waitlist',c.token,{},409);
   assert.equal((await wallet(c)).pending,0);
   await api(queue+'/registrations',null,null,401);
   const waiting = await api(queue+'/registrations',d.token);
+  assert.equal(waiting.waitlistOpen,false);
   assert.equal(waiting.waitlistPosition,2);
   assert(!waiting.waitlist && !waiting.waitlistDetails);
   const details=(await api(queue+'/registrations',a.token)).waitlistDetails;
@@ -824,7 +873,16 @@ async function multiTableEvents() {
   await api(table+'?table=3',null,null,404);
   const connected = views.map(v=>user(v.activePlayerId));
   try {
-    await Promise.all(connected.map(u=>connect(u,event.id)));
+    await Promise.all([...field.map(u=>connect(u,event.id)),connect(e,event.id+'&table=2')]);
+    assert.equal((await wait(e,'table_state_update')).tableNumber,2);
+    e.socket.send(JSON.stringify({type:'spectate_table',payload:{tableNumber:1}}));
+    assert.equal((await wait(e,'spectator_joined')).tableState.tableNumber,1);
+    e.socket.send(JSON.stringify({type:'spectate_table',payload:{tableNumber:2}}));
+    e.socket.send(JSON.stringify({type:'request_state_sync'}));
+    assert.equal((await wait(e,'state_sync_response')).tableState.tableNumber,2);
+    e.socket.send(JSON.stringify({type:'chat_message',payload:{message:'test'}}));
+    assert.equal((await wait(e,'error')).code,'SPECTATOR_CHAT_DISABLED');
+    assert(!e.messages.some(m=>m.type==='hole_cards'));
     for (const [i,u] of connected.entries()) {
       const cards = await wait(u,'hole_cards');
       assert.equal(cards.gameId,views[i].gameState.gameId);
@@ -876,10 +934,20 @@ async function multiTableEvents() {
     const ledger=(await api('wallet/transactions',a.token)).transactions.filter(t=>t.tableId===event.id);
     assert.equal(ledger.length,2);
     assert(ledger.every(t=>t.tournament && t.description.includes(event.name)));
+    assert(!e.messages.some(m=>m.type==='hole_cards'));
+    assert(e.messages.some(m=>m.type==='table_state_update'&&m.payload.tableNumber===1));
+    const move=field.flatMap(u=>u.messages).find(m=>m.type==='tournament_moved')?.payload;
+    assert(move && move.eventId===event.id && move.fromTable===2 && move.toTable===1 && move.stateVersion);
     assert.deepEqual(finish.prizes,[263,141]);
     assert.equal(finish.finishes.reduce((sum,p)=>sum+p.prize,0),404);
     for (const u of field) {
       const place = finish.finishes.find(f=>f.playerId===u.id);
+      if(place.place>1){
+        const eliminated=await wait(u,'tournament_eliminated');
+        assert.equal(eliminated.place,place.place);
+        assert.equal(eliminated.prize,place.prize);
+        assert.equal(eliminated.eventId,event.id);
+      }
       const notification=(await api('notifications',u.token)).items.find(i=>i.kind==='tournament_result'&&i.ref===event.id);
       assert.deepEqual(notification?.detail,{place:place.place,prize:place.prize});
       const funds = await wallet(u);
@@ -893,7 +961,7 @@ async function multiTableEvents() {
     }
     console.log('PASS final table consolidation, exact ranked prizes, wallet conservation, histories and wins');
   } finally {
-    for (const u of connected) u.socket?.terminate();
+    for (const u of players) u.socket?.terminate();
   }
 }
 
@@ -986,7 +1054,12 @@ async function phaseTwo() {
   assert.deepEqual((await api(path,b.token)).history[0],hand);
   await api(path,viewer.token,null,404);
   await api(path,null,null,401);
-  await api('players/me/hands?limit=0',a.token,null,400);
+  const query='players/me/hands?';
+  assert.deepEqual((await api(query+'format=tournament&gameType=texas_holdem&tableId='+event.id+'&limit=1',a.token)).history,[hand]);
+  for(const filter of ['format=cash','gameType=omaha','tableId='+crypto.randomUUID()])
+    assert.deepEqual((await api(query+filter,a.token)).history,[]);
+  for(const filter of ['limit=0','format=omaha','gameType=stud','tableId=..','unknown=x','limit=1&limit=2'])
+    await api(query+filter,a.token,null,400);
   const health = await api('monitoring/summary');
   assert(health.handsLastHour > 0 && health.checkedAt > 0);
   console.log('PASS participant history, outsider isolation and aggregate monitoring');
@@ -1015,6 +1088,7 @@ async function main() {
   });
   const id = table.tableId;
   assert.ok(id, 'table created');
+  await policyCloses(id,false);
   await omaha(table.config);
   await discovery(a, b, table);
   await api('players/me', a.token, {username:b.username.toUpperCase()}, 409, 'PUT');
@@ -1120,8 +1194,9 @@ async function checkRedeploy(expected) {
     const initial = await state();
     assert(initial.gameState.gameId && initial.activePlayerId);
     console.log('READY funded staging hand underway');
+    process.send?.('funded');
     let consecutive = 0;
-    for (let i = 0; i < 45 && consecutive < 3; i++) {
+    for (let i = 0; i < 80 && consecutive < 3; i++) {
       consecutive = (await version()) === expected ? consecutive + 1 : 0;
       if (consecutive < 3) await pause(500);
     }

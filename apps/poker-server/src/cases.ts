@@ -1,10 +1,22 @@
 import { z } from 'zod';
 export const success = (data: unknown) =>
   Response.json({ success: true, data }, { headers: { 'Cache-Control': 'private, no-store' } });
-export const failure = (status: number, message: string) =>
+export const failure = (
+  status: number,
+  message: string,
+  code = String(status),
+  field?: string,
+  retryAfter?: number
+) =>
   Response.json(
-    { success: false, error: { code: String(status), message } },
-    { status, headers: { 'Cache-Control': 'private, no-store' } }
+    { success: false, error: { code, message, field, retryAfter } },
+    {
+      status,
+      headers: {
+        ...(retryAfter ? { 'Retry-After': String(retryAfter) } : {}),
+        'Cache-Control': 'private, no-store',
+      },
+    }
   );
 const uuid = z.string().uuid();
 const message = z.string().trim().min(1).max(2000);
@@ -102,9 +114,15 @@ export async function cases(
         )
         .bind(now, staff, staff, text, Number(!!agent), ticket),
     ]);
-    return created[0]?.meta.changes
-      ? success({ id: ticket, revision: 1, state: 'open' })
-      : failure(429, 'Daily case limit reached');
+    if (created[0]?.meta.changes) return success({ id: ticket, revision: 1, state: 'open' });
+    const oldest = await db
+      .prepare(
+        "SELECT MIN(created) oldest FROM support_cases WHERE owner=? AND created>? AND kind!='investigation'"
+      )
+      .bind(player, now - 86400000)
+      .first<number>('oldest');
+    const retry = Math.max(1, Math.ceil((Number(oldest ?? now) + 86400000 - now) / 1000));
+    return failure(429, 'Daily case limit reached', 'DAILY_CASE_LIMIT', undefined, retry);
   }
   const limit = Number(url.searchParams.get('limit') ?? 20),
     offset = Number(url.searchParams.get('offset') ?? 0);
@@ -130,7 +148,7 @@ export async function cases(
     .bind(
       ...(agent ? [] : [owner]),
       ...(id ? [id] : filter ? [filter, filter, filter] : []),
-      id ? 1 : limit,
+      id ? 1 : limit + 1,
       id ? 0 : offset
     )
     .all<Row>();
@@ -142,12 +160,23 @@ export async function cases(
           kind: r.kind,
           subject: r.subject,
           game: r.game,
+          ...(r.kind === 'report' ? { target: r.target } : {}),
           state: r.state,
           created: r.created,
           revision: r.revision,
           updated: r.updated,
         };
-  if (!id) return success(result.results.map(display));
+  if (!id) {
+    const hasMore = result.results.length > limit;
+    return Response.json(
+      {
+        success: true,
+        data: result.results.slice(0, limit).map(display),
+        pagination: { limit, offset, hasMore, nextOffset: hasMore ? offset + limit : null },
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
+  }
   const row = result.results[0];
   if (!row || (restricted && row.kind !== 'appeal')) return failure(404, 'Case not found');
   if (!write) {

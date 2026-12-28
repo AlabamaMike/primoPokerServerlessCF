@@ -1,6 +1,6 @@
 const { readFileSync } = require('node:fs');
 const { createHash } = require('node:crypto');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, fork } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const upload = require('./upload.cjs');
 const uploadObserver = require('./upload-observer.cjs');
@@ -41,6 +41,33 @@ async function current(stage, staff = false) {
   if (versions.length !== 1 || versions[0].percentage !== 100)
     throw Error('Unexpected traffic split');
   return versions[0].version_id;
+}
+// Test the real upgrade boundary on staging. The probe gets no deployment
+// credentials. Its ready signal means two funded seats have an active hand.
+async function stagingUpgrade(sha, publish) {
+  const settings = await request({
+    method: 'GET',
+    path: base + '/workers/scripts/' + name(true) + '/settings',
+  });
+  const expected = sha.slice(0, 12);
+  if (settings.result.bindings.find(b => b.name === 'VERSION')?.text === expected) return publish();
+  const child = fork(__dirname + '/staging.cjs', ['stage', 'redeploy', expected], {
+    cwd: __dirname,
+    env: { PATH: process.env.PATH },
+    timeout: 120000,
+  });
+  const done = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', code =>
+      code === 0 ? resolve() : reject(Error('Funded staging upgrade failed'))
+    );
+  });
+  const ready = new Promise(resolve => child.once('message', resolve));
+  if ((await Promise.race([ready, done])) !== 'funded') throw Error('Staging hand was not ready');
+  const [published, probe] = await Promise.allSettled([publish(), done]);
+  if (published.status === 'rejected') throw published.reason;
+  if (probe.status === 'rejected') throw probe.reason;
+  return published.value;
 }
 async function ready(stage, sha) {
   let passes = 0;
@@ -196,7 +223,7 @@ async function release() {
   if (!alreadyLive) {
     const query = await operationsDB(request, base, true, stage);
     await uploadObserver(request, base, true, observerJS, sha);
-    console.log(await upload(request, base, true, js, sha, stage));
+    console.log(await stagingUpgrade(sha, () => upload(request, base, true, js, sha, stage)));
     await schedule(true);
     console.log(await uploadConsole(request, base, true, consoleJS, consoleSHA, consoleStage));
     await ready(true, sha);
@@ -215,7 +242,7 @@ async function release() {
   execFileSync(process.execPath, ['staging.cjs', 'stage'], {
     cwd: __dirname,
     stdio: 'inherit',
-    timeout: 360000,
+    timeout: 480000,
     env: { PATH: process.env.PATH },
   });
   if (testedConsole !== (await current(true, true)) || tested !== (await current(true)))

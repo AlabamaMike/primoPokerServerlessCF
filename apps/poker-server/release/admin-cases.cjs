@@ -110,7 +110,7 @@ module.exports = async function adminCases(
   const staff = (path, ...args) => request('admin/' + path, ...args);
   const player = 'players/' + a.id;
   const reason = 'Synthetic support test';
-  let socket;
+  let socket, adminKey;
   try {
     for (const [role, user] of Object.entries(roles)) {
       const accessKey = 'ops_' + randomBytes(32).toString('hex');
@@ -124,6 +124,7 @@ module.exports = async function adminCases(
           Date.now() + 600000,
         ]
       );
+      if(role==='admin')adminKey=accessKey;
       const identity = await staff('login', user, { username: user.username, accessKey });
       assert.deepEqual(identity, { staffId: user.id, username: user.username, role });
       assert.deepEqual(await staff('me', user), identity);
@@ -260,6 +261,8 @@ module.exports = async function adminCases(
     assert.equal(heldReport.finance.gross, heldReport.finance.available + heldReport.finance.held);
     assert.equal(heldReport.finance.invalid, 0);
     assert.equal(heldReport.finance.discrepancies, 0);
+    assert.equal((await staff('ledger?id='+a.id,finance)).counts.verified,1)
+    console.log('Ledger coverage',JSON.stringify(heldReport.finance.history))
     const state = await staff(table, moderator);
     assert.equal(state.tables[0].players.length, 2);
     assert(!/holeCards|deck|password|holdId|socketId/.test(JSON.stringify(state)));
@@ -309,6 +312,9 @@ module.exports = async function adminCases(
     send();
     assert.equal((await muted).error, 'Chat muted');
     await staff(player + '/unmute', moderator, { reason });
+    const blocked=wait('error')
+    socket.send(JSON.stringify({type:'chat_message',payload:{message:'https://example.invalid'}}))
+    assert.equal((await blocked).error,'Chat blocked')
     const chat = wait('chat_message');
     send();
     assert.equal((await chat).message, 'test');
@@ -356,6 +362,7 @@ module.exports = async function adminCases(
     console.log(
       'PASS durable staff audit for sensitive reads, changes, denials and rejected wallet operations'
     );
+    await require('./safety-cases.cjs')({request,staff,roles,register,query,accessKey:adminKey})
     await staff('logout', moderator, {});
     await staff('me', moderator, null, 401);
     await query('UPDATE staff_sessions SET expires_at=0 WHERE staff_id=?', [finance.id]);

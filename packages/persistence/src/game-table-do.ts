@@ -1,3 +1,4 @@
+import {chatAllowed} from './safety'
 import { boardState, saveBoard, startTournament, validSettings, type EventSettings, prepareTournamentHand, settleTournament, tournamentView, type SitAndGo } from './sit-and-go'
 import {
   PlayerStatus,
@@ -88,6 +89,7 @@ interface Identity {
   sessionId?: string
   windowStart?: number
   messages?: number
+  chats?: number
   syncs?: number
   synced?: number
 }
@@ -1129,6 +1131,7 @@ export class GameTableDurableObject {
         info.windowStart=now
         info.messages=0
         info.syncs=0
+        info.chats=0
       }
       info.messages=(info.messages ?? 0)+1
       if(info.messages>60)return ws.close(1008,'Message rate exceeded')
@@ -1219,6 +1222,9 @@ export class GameTableDurableObject {
         }
         case 'chat_message':
           if (typeof data.message === 'string' && data.message.length <= 200) {
+            info.chats=(info.chats??0)+1
+            ws.serializeAttachment(info)
+            if(info.chats>5||!chatAllowed(data.message))return this.send(ws,'error',{error:'Chat blocked'})
             this.broadcast('chat_message', {
               playerId: id,
               username,

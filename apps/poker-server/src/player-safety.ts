@@ -1,0 +1,278 @@
+import { AuthenticationManager, PasswordManager, PasswordSchema } from '@primo-poker/security';
+import { z } from 'zod';
+import { cases, success, failure } from './cases';
+import { digest } from './mfa';
+import { loginLimit } from './auth-limit';
+type Env = { DB: D1Database; JWT_SECRET: string; RESEND_API_KEY?: string; MAIL_FROM?: string };
+const random = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, '0')).join(
+    ''
+  );
+const code = z.string().regex(/^[a-f0-9]{48}$/);
+const credentials = z.object({
+  username: z.string().min(1).max(255),
+  password: z.string().min(1).max(1000),
+});
+const invalid = () => failure(400, 'Invalid request or expired code');
+const denied = () => failure(401, 'Authentication required');
+type Account = { id: string; email: string; password_hash: string; password_salt: string };
+async function authenticate(db: D1Database, input: unknown, id?: string) {
+  const parsed = credentials.safeParse(input);
+  if (!parsed.success) return null;
+  const account = await db
+    .prepare(
+      'SELECT id,email,password_hash,password_salt FROM players WHERE ' +
+        (id ? 'id=?' : 'username=?')
+    )
+    .bind(id ?? parsed.data.username)
+    .first<Account>();
+  const valid = await PasswordManager.verifyPassword(
+    parsed.data.password,
+    account?.password_hash ?? '0'.repeat(64),
+    account?.password_salt ?? '0'.repeat(32)
+  );
+  return valid ? account : null;
+}
+export async function deliver(
+  env: Env,
+  player: string,
+  email: string,
+  purpose: 'verify' | 'reset'
+) {
+  if (!env.MAIL_FROM || !env.RESEND_API_KEY) return false;
+  const token = random();
+  const inserted = await env.DB.prepare(
+    `INSERT INTO security_codes VALUES(?,?,?,?,?)
+    ON CONFLICT(player,purpose) DO UPDATE SET email=excluded.email,digest=excluded.digest,expires=excluded.expires
+    WHERE security_codes.expires<=?`
+  )
+    .bind(player, purpose, email, await digest(token), Date.now() + 900000, Date.now() + 840000)
+    .run();
+  if (!inserted.meta.changes) return true;
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
+    headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from: env.MAIL_FROM,
+      to: [email],
+      subject:
+        purpose === 'verify' ? 'Verify your Primo Poker email' : 'Reset your Primo Poker password',
+      text:
+        'Enter this one-time code in Primo Poker within 15 minutes. Never share it with staff.\n\n' +
+        token +
+        '\n\nIf you did not request this, ignore this message.',
+    }),
+  });
+  if (!response.ok)
+    await env.DB.prepare('DELETE FROM security_codes WHERE player=? AND digest=?')
+      .bind(player, await digest(token))
+      .run();
+  return response.ok;
+}
+async function reset(db: D1Database, input: unknown) {
+  const parsed = z
+    .object({ code, password: PasswordSchema.refine(p => p.length <= 128) })
+    .strict()
+    .safeParse(input);
+  if (!parsed.success) return invalid();
+  const key = await digest(parsed.data.code);
+  const { hash, salt } = await PasswordManager.hashPassword(parsed.data.password);
+  // The freshly salted hash identifies the successful writer within this
+  // transaction. A stale or reused code cannot revoke someone else's sessions.
+  const affected = '(SELECT id FROM players WHERE password_hash=? AND password_salt=?)';
+  const result = await db.batch([
+    db
+      .prepare(
+        `UPDATE players SET password_hash=?,password_salt=?,updated_at=datetime('now') WHERE id IN (
+    SELECT player FROM player_security WHERE recovery_hash=? UNION ALL
+    SELECT c.player FROM security_codes c JOIN player_security s ON c.player=s.player JOIN players p ON c.player=p.id
+    WHERE c.digest=? AND c.purpose='reset' AND c.expires>? AND c.email=s.verified_email AND c.email=p.email)`
+      )
+      .bind(hash, salt, key, key, Date.now()),
+    db.prepare('DELETE FROM sessions WHERE player_id IN ' + affected).bind(hash, salt),
+    db.prepare('DELETE FROM security_codes WHERE player IN ' + affected).bind(hash, salt),
+    db
+      .prepare('UPDATE player_security SET recovery_hash=NULL WHERE player IN ' + affected)
+      .bind(hash, salt),
+  ]);
+  return result[0]?.meta.changes === 1 ? success({ reset: true }) : invalid();
+}
+export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext) {
+  const db = env.DB,
+    path = new URL(req.url).pathname.slice(5),
+    post = req.method === 'POST';
+  if (req.method === 'OPTIONS')
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      },
+    });
+  if (!post && req.method !== 'GET') return failure(405, 'Method not allowed');
+  if (post && Number(req.headers.get('Content-Length') ?? Infinity) > 16384)
+    return failure(413, 'Request too large');
+  const read = () => req.json().catch(() => null);
+  if (
+    post &&
+    [
+      'account/reset',
+      'account/forgot',
+      'account/appeal',
+      'account/recovery-key',
+      'account/verify',
+    ].includes(path)
+  ) {
+    const limited = await loginLimit(req, db, false);
+    if (limited) return limited;
+  }
+  if (post && path === 'account/reset') return reset(db, await read());
+  if (post && path === 'account/forgot') {
+    const parsed = z
+      .object({ email: z.string().email().max(254) })
+      .strict()
+      .safeParse(await read());
+    if (!parsed.success) return invalid();
+    if (!env.MAIL_FROM || !env.RESEND_API_KEY)
+      return failure(503, 'Email delivery unavailable. Use a saved recovery key.');
+    ctx.waitUntil(
+      (async () => {
+        const player = await db
+          .prepare(
+            'SELECT id FROM players JOIN player_security ON player=id WHERE email=? AND verified_email=email'
+          )
+          .bind(parsed.data.email)
+          .first<string>('id');
+        if (player) await deliver(env, player, parsed.data.email, 'reset');
+      })().catch(() => console.warn('Account email unavailable'))
+    );
+    return success({ accepted: true });
+  }
+  // Restricted users can file an appeal with password proof. No session is minted.
+  if (post && path === 'account/appeal') {
+    const data = (await read()) as {
+      subject?: string;
+      message?: string;
+      id?: string;
+      revision?: number;
+    };
+    const account = await authenticate(db, data);
+    if (!account) return denied();
+    if (data.id !== undefined) {
+      if (!z.string().uuid().safeParse(data.id).success) return invalid();
+      const url = new URL('/api/cases/' + data.id, req.url);
+      const options =
+        data.message === undefined
+          ? {}
+          : {
+              method: 'POST',
+              body: JSON.stringify({
+                action: 'reply',
+                revision: data.revision,
+                message: data.message,
+              }),
+            };
+      return cases(db, new Request(url, options), account.id, undefined, true);
+    }
+    return cases(
+      db,
+      new Request(new URL('/api/cases', req.url), {
+        method: 'POST',
+        body: JSON.stringify({ kind: 'appeal', subject: data.subject, message: data.message }),
+      }),
+      account.id,
+      undefined,
+      true
+    );
+  }
+  const token = /^Bearer (\S+)$/i.exec(req.headers.get('Authorization') ?? '')?.[1];
+  if (!token) return denied();
+  const { valid, payload } = await new AuthenticationManager(env.JWT_SECRET, db).verifyAccessToken(
+    token
+  );
+  if (!valid || !payload) return denied();
+  const id = payload.userId;
+  if (/^cases(\/[^/]+)?$/.test(path)) return cases(db, req, id);
+  if (!post && path === 'account/sessions') {
+    const sessions = await db
+      .prepare(
+        "SELECT id,created_at createdAt,expires_at expiresAt FROM sessions WHERE player_id=? AND expires_at>datetime('now') ORDER BY created_at DESC LIMIT 100"
+      )
+      .bind(id)
+      .all();
+    const info = await db
+      .prepare(
+        `SELECT verified_email=email verified,recovery_hash IS NOT NULL recovery FROM players LEFT JOIN player_security ON player=id WHERE id=?`
+      )
+      .bind(id)
+      .first();
+    return success({
+      sessions: sessions.results.map(s => ({ ...s, current: s.id === payload.sessionId })),
+      emailVerified: !!info?.verified,
+      recoveryKeySet: !!info?.recovery,
+      emailAvailable: !!env.MAIL_FROM && !!env.RESEND_API_KEY,
+    });
+  }
+  if (post && path === 'account/revoke') {
+    const data = z
+      .object({ sessionId: z.union([z.string().uuid(), z.literal('others'), z.literal('all')]) })
+      .strict()
+      .safeParse(await read());
+    if (!data.success) return invalid();
+    const target = data.data.sessionId;
+    const result = await db
+      .prepare(
+        "DELETE FROM sessions WHERE player_id=? AND (?='all' OR (?='others' AND id<>?) OR id=?)"
+      )
+      .bind(id, target, target, payload.sessionId, target)
+      .run();
+    return success({ revoked: result.meta.changes });
+  }
+  if (post && ['account/verify', 'account/recovery-key'].includes(path)) {
+    const data = z
+      .object({ password: z.string().max(1000) })
+      .strict()
+      .safeParse(await read());
+    if (!data.success) return invalid();
+    const account = await authenticate(db, { username: id, password: data.data.password }, id);
+    if (!account) return failure(403, 'Password required');
+    if (path === 'account/verify') {
+      return (await deliver(env, id, account.email, 'verify'))
+        ? success({ sent: true })
+        : failure(503, 'Email delivery unavailable');
+    }
+    const key = random();
+    const saved = await db
+      .prepare(
+        `INSERT INTO player_security(player,recovery_hash) SELECT id,? FROM players WHERE id=? AND password_hash=?
+      ON CONFLICT(player) DO UPDATE SET recovery_hash=excluded.recovery_hash`
+      )
+      .bind(await digest(key), id, account.password_hash)
+      .run();
+    return saved.meta.changes ? success({ recoveryKey: key }) : denied();
+  }
+  if (post && path === 'account/confirm') {
+    const data = z
+      .object({ code })
+      .strict()
+      .safeParse(await read());
+    if (!data.success) return invalid();
+    const hash = await digest(data.data.code);
+    const updated = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO player_security(player,verified_email) SELECT c.player,c.email FROM security_codes c JOIN players p ON p.id=c.player
+        WHERE c.player=? AND c.digest=? AND c.purpose='verify' AND c.expires>? AND c.email=p.email
+        ON CONFLICT(player) DO UPDATE SET verified_email=excluded.verified_email`
+        )
+        .bind(id, hash, Date.now()),
+      db
+        .prepare("DELETE FROM security_codes WHERE player=? AND digest=? AND purpose='verify'")
+        .bind(id, hash),
+    ]);
+    return updated[0]?.meta.changes ? success({ verified: true }) : invalid();
+  }
+  return failure(404, 'Unknown account request');
+}

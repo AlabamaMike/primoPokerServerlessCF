@@ -345,3 +345,103 @@ test('a failed integrity check cannot record a healthy daily D1 backup or touch 
   await assert.rejects(inspect(req, true), /Foreign key/);
   assert.equal(writes, 0);
 });
+const { inspectLedger, chatAllowed, pairSignals } = load(
+  '../../../packages/persistence/src/safety.ts'
+);
+test('legacy gross holds and linked fractional correction reconcile without modifying history', () => {
+  const rows = [
+    ['deposit', 10000, 10000],
+    ['deposit', 10.5, 10010.5],
+    ['buy_in', -200, 10010.5],
+    ['cash_out', 200, 10010.5],
+    ['adjustment', -0.5, 10010],
+  ].map(([type, amount, balance], i) => ({ playerId: 'a', id: String(i), type, amount, balance }));
+  Object.assign(rows.at(-1), { frozenAmount: 0, totalBalance: 10010 });
+  const s = {
+    wallets: new Map([['a', { balance: 10010 }]]),
+    transactions: new Map([['a', rows]]),
+    frozenAmounts: new Map(),
+  };
+  assert.equal(inspectLedger(s, 1000).counts.legacyVerified, 1);
+  assert.equal(inspectLedger(s, 5).counts.partial, 1);
+  rows[2].id = '1';
+  assert.equal(inspectLedger(s, 1000).counts.anomalies, 1);
+  rows[2].id = '2';
+  rows[3].amount = 199;
+  assert.equal(inspectLedger(s, 1000).counts.anomalies, 1);
+});
+test('review signals exclude tournaments and avoid assigning multi-way losses', () => {
+  const hand = {
+    format: 'cash',
+    gameId: 'game',
+    bigBlind: 2,
+    players: [
+      { id: 'a', paid: 20, award: 0 },
+      { id: 'b', paid: 20, award: 40 },
+    ],
+    actions: [{ action: 'fold', playerId: 'a' }],
+  };
+  const repeat = (h, n) => Array.from({ length: n }, (_, i) => ({ ...h, gameId: String(i) }));
+  assert.deepEqual(pairSignals(repeat(hand, 2)), []);
+  const [p] = pairSignals(repeat(hand, 3));
+  assert.equal(p.largeFolds, 3);
+  assert.equal(p.netBB, -30);
+  assert.deepEqual(pairSignals(repeat({ ...hand, format: 'tournament' }, 50)), []);
+  const other = { ...hand, players: [...hand.players, { paid: 10, id: 'c', award: 0 }] };
+  assert.equal(pairSignals(repeat(other, 20), 'b').length, 2);
+  assert.equal(pairSignals(repeat(other, 20))[0].netBB, 0);
+  assert.equal(chatAllowed('Good hand!'), true);
+  assert.equal(chatAllowed('hTTPs://example.invalid'), false);
+  assert.equal(chatAllowed('s\u200bhit'), false);
+});
+test('account mail adapter sends an expiring secret to a mocked recipient and persists only a digest', async t => {
+  const { buildSync } = require('esbuild');
+  const file = buildSync({
+    entryPoints: ['../src/player-safety.ts'],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    alias: { zod: require.resolve('zod') },
+    external: ['@primo-poker/security'],
+  }).outputFiles[0];
+  const target = { exports: {} };
+  new Function('module', 'require', file.text)(target, name =>
+    name === '@primo-poker/security' ? {} : require(name)
+  );
+  const { deliver } = target.exports;
+  const db = new DatabaseSync(':memory:');
+  db.exec(
+    "CREATE TABLE players(id TEXT PRIMARY KEY); INSERT INTO players VALUES ('test'); CREATE TABLE sessions(player_id,expires_at); CREATE TABLE staff_restrictions(player_id,applied_at);"
+  );
+  db.exec(require('node:fs').readFileSync('../migrations/0016_player_safety.sql', 'utf8'));
+  const env = {
+    DB: {
+      prepare: sql => ({
+        bind: (...args) => ({ run: () => ({ meta: db.prepare(sql).run(...args) }) }),
+      }),
+    },
+    MAIL_FROM: 'staff@example.invalid',
+    RESEND_API_KEY: 'mock',
+  };
+  let sent = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    sent++;
+    assert.equal(url, 'https://api.resend.com/emails');
+    const { to, text } = JSON.parse(options.body);
+    assert.deepEqual(to, ['player@example.invalid']);
+    const key = text.match(/[a-f0-9]{48}/)[0];
+    const row = db
+      .prepare("SELECT digest,expires FROM security_codes WHERE player='test' AND purpose=?")
+      .get(sent === 1 ? 'verify' : 'reset');
+    assert.equal(row.digest, require('node:crypto').createHash('sha256').update(key).digest('hex'));
+    assert(row.expires > Date.now() && row.expires <= Date.now() + 900000);
+    return new Response(null, { status: sent === 1 ? 200 : 403 });
+  });
+  assert(await deliver(env, 'test', 'player@example.invalid', 'verify'));
+  assert(await deliver(env, 'test', 'player@example.invalid', 'verify'));
+  assert.equal(sent, 1);
+  assert.equal(await deliver(env, 'test', 'player@example.invalid', 'reset'), false);
+  assert.equal(db.prepare('SELECT count(*) n FROM security_codes').get().n, 1);
+  db.close();
+});

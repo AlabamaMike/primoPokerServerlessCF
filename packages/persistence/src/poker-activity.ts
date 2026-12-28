@@ -61,8 +61,11 @@ export function recordDetail(sql: SqlStorage, room: string, r: Result) {
       Number(pre.some(a => a.raised)), Number(shown), Number(shown && award > 0))
   }
   const cutoff = Date.now() - retention
-  sql.exec('DELETE FROM dealt WHERE played < ?', cutoff)
-  sql.exec('DELETE FROM hands WHERE played < ?', cutoff)
+  // Skip both write statements when the indexed oldest hand is still current.
+  if (sql.exec('SELECT 1 FROM hands WHERE played < ? LIMIT 1',cutoff).toArray().length){
+    sql.exec('DELETE FROM dealt WHERE played < ?', cutoff)
+    sql.exec('DELETE FROM hands WHERE played < ?', cutoff)
+  }
 }
 
 export function readScores(sql: SqlStorage, start: number, end: number, player: string | null, filter: string) {

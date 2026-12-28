@@ -1,3 +1,4 @@
+import { checkMfa } from './mfa';
 import { loginLimit } from './auth-limit';
 import { z } from 'zod';
 
@@ -7,6 +8,10 @@ const login = z
       .string()
       .trim()
       .regex(/^[a-zA-Z0-9_.-]{3,64}$/),
+    code: z
+      .string()
+      .regex(/^\d{6}$/)
+      .optional(),
     accessKey: z.string().regex(/^ops_[a-f0-9]{64}$/),
   })
   .strict();
@@ -40,7 +45,8 @@ function reply(status: number, data: unknown, session?: string) {
 export async function staffSession(
   req: Request,
   db: D1Database,
-  environment: string
+  environment: string,
+  encryptionKey: string
 ): Promise<Identity | Response> {
   const url = new URL(req.url);
   const expected =
@@ -85,15 +91,28 @@ export async function staffSession(
       .bind(input.data.username, await hash(input.data.accessKey), now)
       .first<Identity>();
     if (!account) return reply(401, 'Invalid staff credentials');
+    const step = await checkMfa(db, account.staffId, encryptionKey, input.data.code);
+    if (step === false) return reply(401, 'Invalid staff credentials');
     const token = hex(crypto.getRandomValues(new Uint8Array(32)));
-    await db.batch([
+    const issued = await db.batch([
       db
         .prepare('DELETE FROM staff_sessions WHERE expires_at<=? OR token_hash=?')
         .bind(now, cookie ? await hash(cookie) : ''),
       db
-        .prepare('INSERT INTO staff_sessions(token_hash,staff_id,expires_at) VALUES(?,?,?)')
-        .bind(await hash(token), account.staffId, now + ttl * 1000),
+        .prepare(
+          `INSERT INTO staff_sessions(token_hash,staff_id,expires_at)
+          SELECT ?,id,? FROM staff_accounts WHERE id=? AND key_hash=?
+          AND coalesce((SELECT last_step FROM staff_mfa WHERE staff=staff_accounts.id),-1)=?`
+        )
+        .bind(
+          await hash(token),
+          now + ttl * 1000,
+          account.staffId,
+          await hash(input.data.accessKey),
+          step
+        ),
     ]);
+    if (!issued[1]?.meta.changes) return reply(401, 'Invalid staff credentials');
     return reply(200, account, token);
   }
   if (post && url.pathname === '/api/admin/logout') {

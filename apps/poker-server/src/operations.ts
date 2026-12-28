@@ -32,6 +32,7 @@ type Platform = {
   events: EventDay[];
 };
 type Finance = {
+  history?: { anomalies: number };
   invalid: number;
   discrepancies: number;
   held: number;
@@ -84,50 +85,66 @@ export async function report(
   const to = new Date(start);
   to.setUTCMonth(to.getUTCMonth() + 1);
   const db = env.DB;
-  const [data, settings, provider, sampled, recent, snapshots, invoice, recovery, freshness] =
-    await Promise.all([
-      liveData(env, actor, scheduled ? undefined : month),
-      db
-        .prepare(
-          'SELECT effective,settings FROM ops_policy WHERE effective<=? ORDER BY effective DESC LIMIT 1'
-        )
-        .bind(month)
-        .first<{ effective: string; settings: string }>(),
-      db
-        .prepare('SELECT * FROM ops_meter WHERE day>=? AND day<? ORDER BY day')
-        .bind(month + '-01', to.toISOString().slice(0, 10))
-        .all<{ day: string; collected: number; usage: string }>(),
-      db
-        .prepare('SELECT * FROM ops_hour WHERE hour>=? AND hour<? ORDER BY hour')
-        .bind(start / H, to.getTime() / H)
-        .all<Hour>(),
-      db
-        .prepare(
-          `SELECT hour,sum(calls) calls,sum(errors) errors FROM ops_hour WHERE hour>=? GROUP BY hour ORDER BY hour DESC`
-        )
-        .bind(Math.floor(now / H) - 25)
-        .all<{ hour: number; calls: number; errors: number }>(),
-      scheduled
-        ? Promise.resolve({ results: [] })
-        : db
-            .prepare(
-              'SELECT * FROM ops_snapshot WHERE hour>=? AND hour<? ORDER BY hour DESC LIMIT 744'
-            )
-            .bind(start / H, to.getTime() / H)
-            .all<{ created: number; release: string; summary: string; alerts: string }>(),
-      db
-        .prepare('SELECT collected,json_extract(months,?) AS summary FROM ops_billing WHERE id=1')
-        .bind('$."' + month + '"')
-        .first<{ collected: number; summary: string | null }>(),
-      db
-        .prepare(
-          `SELECT max(checked) checked,max(objects_checked) objectsChecked FROM ops_recovery WHERE verified=1 OR objects_checked IS NOT NULL`
-        )
-        .first<{ checked: number | null; objectsChecked: number | null }>(),
-      db
-        .prepare('SELECT collected FROM ops_meter ORDER BY day DESC LIMIT 1')
-        .first<number>('collected'),
-    ]);
+  const [
+    data,
+    settings,
+    provider,
+    sampled,
+    recent,
+    snapshots,
+    invoice,
+    recovery,
+    freshness,
+    previous,
+  ] = await Promise.all([
+    liveData(env, actor, scheduled ? undefined : month),
+    db
+      .prepare(
+        'SELECT effective,settings FROM ops_policy WHERE effective<=? ORDER BY effective DESC LIMIT 1'
+      )
+      .bind(month)
+      .first<{ effective: string; settings: string }>(),
+    db
+      .prepare('SELECT * FROM ops_meter WHERE day>=? AND day<? ORDER BY day')
+      .bind(month + '-01', to.toISOString().slice(0, 10))
+      .all<{ day: string; collected: number; usage: string }>(),
+    db
+      .prepare('SELECT * FROM ops_hour WHERE hour>=? AND hour<? ORDER BY hour')
+      .bind(start / H, to.getTime() / H)
+      .all<Hour>(),
+    db
+      .prepare(
+        `SELECT hour,sum(calls) calls,sum(errors) errors FROM ops_hour WHERE hour>=? GROUP BY hour ORDER BY hour DESC`
+      )
+      .bind(Math.floor(now / H) - 25)
+      .all<{ hour: number; calls: number; errors: number }>(),
+    scheduled
+      ? Promise.resolve({ results: [] })
+      : db
+          .prepare(
+            'SELECT * FROM ops_snapshot WHERE hour>=? AND hour<? ORDER BY hour DESC LIMIT 744'
+          )
+          .bind(start / H, to.getTime() / H)
+          .all<{ created: number; release: string; summary: string; alerts: string }>(),
+    db
+      .prepare('SELECT collected,json_extract(months,?) AS summary FROM ops_billing WHERE id=1')
+      .bind('$."' + month + '"')
+      .first<{ collected: number; summary: string | null }>(),
+    db
+      .prepare(
+        `SELECT max(checked) checked,max(objects_checked) objectsChecked FROM ops_recovery WHERE verified=1 OR objects_checked IS NOT NULL`
+      )
+      .first<{ checked: number | null; objectsChecked: number | null }>(),
+    db
+      .prepare('SELECT collected FROM ops_meter ORDER BY day DESC LIMIT 1')
+      .first<number>('collected'),
+    scheduled
+      ? null
+      : db
+          .prepare('SELECT json_extract(months,?) AS summary FROM ops_billing WHERE id=1')
+          .bind('$."' + new Date(start - 1).toISOString().slice(0, 7) + '"')
+          .first<{ summary: string | null }>(),
+  ]);
   const policy = settings ? policySchema.parse(JSON.parse(settings.settings)) : defaults(month);
   if (policy.month !== month) {
     policy.month = month;
@@ -147,6 +164,7 @@ export async function report(
   const billing = {
     collected: invoice?.collected ?? null,
     stale: !invoice || now - invoice.collected > 36 * H,
+    previous: previous?.summary ? JSON.parse(previous.summary) : null,
     summary: invoice?.summary ? JSON.parse(invoice.summary) : null,
   };
   if (billing.stale) alerts.push('Cloudflare billing missing or stale');
@@ -154,7 +172,7 @@ export async function report(
   if (!data.finance) alerts.push('Wallet unavailable');
   if (data.live?.staleTournaments) alerts.push('Tournament progression stalled');
   if (data.platform?.rooms.stalledRooms) alerts.push('Check inactive running tables');
-  if (data.finance?.discrepancies || data.finance?.invalid)
+  if (data.finance?.history?.anomalies || data.finance?.discrepancies || data.finance?.invalid)
     alerts.push('Wallet reconciliation mismatch');
   if (data.pending) alerts.push('Wallet operation pending over five minutes');
   const hour = Math.floor(now / H);
@@ -208,6 +226,7 @@ export async function capture(env: StaffEnv, now = Date.now()) {
     tables: r.platform?.rooms.runningTables,
     tournaments: r.live?.runningTournaments,
     gross: r.finance?.gross,
+    history: r.finance?.history,
     held: r.finance?.held,
     sockets: r.platform?.rooms.sockets,
     seats: r.platform?.rooms.activeSeats,
@@ -221,7 +240,11 @@ export async function capture(env: StaffEnv, now = Date.now()) {
     JSON.stringify(summary),
     JSON.stringify(r.alerts)
   );
-  const batch = [stmt, env.DB.prepare('DELETE FROM auth_windows WHERE until_ms<=?').bind(now)];
+  const batch = [
+    stmt,
+    env.DB.prepare('DELETE FROM security_codes WHERE expires<=?').bind(now),
+    env.DB.prepare('DELETE FROM auth_windows WHERE until_ms<=?').bind(now),
+  ];
   if (hour % 24 === 0)
     batch.push(env.DB.prepare("DELETE FROM ops_recovery WHERE day<date('now','-30 days')"));
   if (hour % 24 === 0)

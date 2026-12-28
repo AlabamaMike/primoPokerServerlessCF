@@ -1,3 +1,4 @@
+import {pairSignals} from './safety'
 import { platformReport } from './operations'
 import { initializeActivity, activityQuery, publishEvent, readScores, recordDetail } from './poker-activity'
 import type { tournamentView } from './sit-and-go'
@@ -112,6 +113,11 @@ export class LobbyDirectory {
          (json_extract(summary,'$.status')='registering' AND json_extract(summary,'$.startsAt')>?)
          ORDER BY updated DESC,id LIMIT ? OFFSET ?`,Date.now()-86400000,Date.now(),limit,offset)
         .toArray().map(row=>({...JSON.parse(row.summary),updated:row.updated})))
+      if(kind==='integrity'){
+        const hands=this.sql.exec<{data:string}>('SELECT data FROM hands WHERE played>=? ORDER BY played DESC LIMIT 1000',Date.now()-7*86400000)
+        function* recent(){ for(const row of hands)yield JSON.parse(row.data) }
+        return Response.json(pairSignals(recent(),id).slice(offset,offset+limit))
+      }
       if (kind === 'hands') return Response.json(this.sql.exec<{data:string}>(
         `SELECT data FROM hands WHERE played>=? AND (?='' OR game=? OR game IN
           (SELECT game FROM dealt WHERE player=?) OR json_extract(data,'$.tableId')=?)
@@ -129,7 +135,9 @@ export class LobbyDirectory {
         event?: ReturnType<typeof tournamentView>
       }>()
       this.state.storage.transactionSync(() => {
-        if (summary) this.sql.exec('INSERT OR REPLACE INTO staff_rooms VALUES(?,?,?)',
+        if (summary) this.sql.exec(`INSERT INTO staff_rooms VALUES(?,?,?)
+          ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,updated=excluded.updated
+          WHERE staff_rooms.summary<>excluded.summary OR staff_rooms.updated<excluded.updated-60000`,
           room,Date.now(),JSON.stringify(summary))
         if (event) publishEvent(this.sql, event)
         // Stable presence needs no writes even if every hand republishes.

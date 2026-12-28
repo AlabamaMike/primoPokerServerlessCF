@@ -486,13 +486,16 @@ describe('RateLimiter', () => {
   });
 
   it('should provide reset time', () => {
-    const before = Date.now();
-    rateLimiter.isAllowed('user1');
-    
-    const resetTime = rateLimiter.getResetTime('user1');
-    expect(resetTime).not.toBeNull();
-    expect(resetTime!.getTime()).toBeGreaterThan(before);
-    expect(resetTime!.getTime()).toBeLessThanOrEqual(before + 100);
+    const started = 1_700_000_000_000;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(started);
+    try {
+      rateLimiter.isAllowed('user1');
+      expect(rateLimiter.getResetTime('user1')?.getTime()).toBe(started + 100);
+      clock.mockReturnValue(started + 101);
+      expect(rateLimiter.getResetTime('user1')).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('should manually reset attempts', () => {

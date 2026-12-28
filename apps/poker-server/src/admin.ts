@@ -1,3 +1,5 @@
+import { cases } from './cases';
+import { mfa } from './mfa';
 import { staffSession } from './staff-session';
 import { sendWallet } from '@primo-poker/persistence';
 import { z } from 'zod';
@@ -5,6 +7,7 @@ import { z } from 'zod';
 import { checkpoint, report } from './operations';
 import { policySchema } from './costs';
 export interface StaffEnv {
+  DATABASE_ENCRYPTION_KEY: string;
   VERSION?: string;
   DB: D1Database;
   ENVIRONMENT: string;
@@ -22,6 +25,7 @@ const duration = z
   .min(1)
   .max(365 * 86400);
 const actions = {
+  escalate: z.object({ reason }).strict(),
   mute: z.object({ reason, durationSeconds: duration }).strict(),
   suspend: z.object({ reason, durationSeconds: duration }).strict(),
   ban: z.object({ reason }).strict(),
@@ -64,7 +68,7 @@ export async function admin(request: Request, env: StaffEnv): Promise<Response> 
 
 async function handle(request: Request, env: StaffEnv): Promise<Response> {
   const db = env.DB;
-  const session = await staffSession(request, db, env.ENVIRONMENT);
+  const session = await staffSession(request, db, env.ENVIRONMENT, env.DATABASE_ENCRYPTION_KEY);
   if (session instanceof Response) return session;
   const { staffId: actor, role } = session;
   const now = Date.now();
@@ -112,12 +116,17 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     return res;
   };
   const table = (id: string) => env.GAME_TABLES.get(env.GAME_TABLES.idFromName(id));
+  if (path === 'mfa') return mfa(request, db, actor, env.DATABASE_ENCRYPTION_KEY);
+  if (/^cases(\/[^/]+)?$/.test(path)) {
+    if (!['admin', 'moderator'].includes(role)) return denied('cases', filter);
+    return cases(db, request, '', session);
+  }
   if (get && path === 'me') return ok(session);
-  if (write && path==='operations/checkpoint') {
-    if(role!=='admin')return denied(path,'');
-    await log(path,'').run();
-    await checkpoint(env,now);
-    return ok({checked:true});
+  if (write && path === 'operations/checkpoint') {
+    if (role !== 'admin') return denied(path, '');
+    await log(path, '').run();
+    await checkpoint(env, now);
+    return ok({ checked: true });
   }
   if (path === 'operations' || path === 'operations/policy') {
     if (role !== 'admin') return denied(path, '');
@@ -165,6 +174,32 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     await log(path, filter).run();
     return ok(await res.json());
   }
+  if (get && path === 'integrity') {
+    if (!['admin', 'moderator', 'auditor'].includes(role)) return denied(path, filter);
+    await log(path, filter).run();
+    return ok(await (await directory(path)).json());
+  }
+  if (get && path === 'ledger') {
+    if (!['admin', 'finance', 'auditor'].includes(role)) return denied(path, filter);
+    await log(path, filter).run();
+    const ns = env.WALLET_DO;
+    const result = await sendWallet(
+      ns.get(ns.idFromName('global-wallet')),
+      new Request('https://wallet/wallet/staff', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'reviewLedger',
+          actor,
+          playerId: filter,
+          id: crypto.randomUUID(),
+        }),
+      }),
+      env
+    );
+    if (!result.ok) throw Error('Ledger unavailable');
+    const data = (await result.json<{ data: { findings: unknown[]; counts: object } }>()).data;
+    return ok({ counts: data.counts, findings: data.findings.slice(offset, offset + limit) });
+  }
   if (get && path === 'audit') {
     if (role !== 'admin' && role !== 'auditor') return denied(path, filter);
     const audit = await db
@@ -202,7 +237,25 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
       .bind(target, now)
       .all();
     await log('player', target).run();
-    return ok({ ...player, restrictions: restrictions.results });
+    const history = await db
+      .prepare(
+        'SELECT type,reason,status,applied_at appliedAt,expires_at expiresAt FROM account_restrictions WHERE player_id=? ORDER BY applied_at DESC LIMIT 50'
+      )
+      .bind(target)
+      .all();
+    const recent =
+      (await db
+        .prepare(
+          "SELECT count(*) n FROM staff_restrictions WHERE player_id=? AND applied_at>=? AND status='ACTIVE'"
+        )
+        .bind(target, now - 30 * 86400000)
+        .first<number>('n')) ?? 0;
+    return ok({
+      ...player,
+      restrictions: restrictions.results,
+      history: history.results,
+      escalation: escalation(recent),
+    });
   }
   const finance = action === 'adjust' || action === 'refund' || action === 'wallet';
   const allowed =
@@ -269,6 +322,55 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     return res.ok ? ok(result.data) : fail(res.status, result.error ?? 'Wallet operation rejected');
   }
 
+  if (action === 'escalate') {
+    const recent =
+      (await db
+        .prepare(
+          "SELECT count(*) n FROM staff_restrictions WHERE player_id=? AND applied_at>=? AND status='ACTIVE'"
+        )
+        .bind(target, now - 30 * 86400000)
+        .first<number>('n')) ?? 0;
+    const step = escalation(recent);
+    const id = crypto.randomUUID();
+    const changes = [
+      db
+        .prepare(
+          `INSERT INTO staff_restrictions(id,player_id,type,reason,applied_by,applied_at,expires_at)
+      SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM account_restrictions WHERE player_id=? AND ${active}) AND
+      (SELECT count(*) FROM staff_restrictions WHERE player_id=? AND applied_at>=? AND status='ACTIVE')=?`
+        )
+        .bind(
+          id,
+          target,
+          step.type,
+          body.reason,
+          actor,
+          now,
+          now + step.seconds * 1000,
+          target,
+          now,
+          target,
+          now - 30 * 86400000,
+          recent
+        ),
+      db
+        .prepare(
+          `INSERT INTO staff_audit(id,created,actor,role,action,target,reason,details,outcome)
+        SELECT ?,?,?,?,'escalate',?,?,?,CASE WHEN EXISTS(SELECT 1 FROM staff_restrictions WHERE id=?) THEN 'applied' ELSE 'rejected' END`
+        )
+        .bind(id, now, actor, role, target, body.reason, JSON.stringify(step), id),
+    ];
+    if (step.type === 'BAN')
+      changes.push(
+        db
+          .prepare(
+            'DELETE FROM sessions WHERE player_id=? AND EXISTS(SELECT 1 FROM staff_restrictions WHERE id=?)'
+          )
+          .bind(target, id)
+      );
+    const result = await db.batch(changes);
+    return result[0]?.meta.changes ? ok(step) : fail(409, 'Active restriction or changed history');
+  }
   const mute = action === 'mute' || action === 'unmute';
   const permanent = action === 'ban' || action === 'unban';
   const remove = action.startsWith('un');
@@ -315,4 +417,10 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     }
   }
   return ok({ id, action, playerId: target, expiresAt: expires });
+}
+
+function escalation(recent: number) {
+  if (recent === 0) return { type: 'MUTE', seconds: 600 };
+  if (recent === 1) return { type: 'MUTE', seconds: 3600 };
+  return { type: 'BAN', seconds: recent === 2 ? 86400 : 604800 };
 }

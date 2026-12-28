@@ -206,11 +206,62 @@ async function release() {
     throw Error('Staging changed after verification');
   if (!(await matches(true))) throw Error('Staging settings changed');
   if (!alreadyLive) {
-    await operationsDB(request, base, false, prod);
-    await uploadObserver(request, base, false, observerJS, sha);
-    console.log(await upload(request, base, false, js, sha, prod));
-    await schedule(false);
-    console.log(await uploadConsole(request, base, false, consoleJS, consoleSHA, consoleProd));
+    execFileSync(process.execPath, ['capacity.cjs', 'active', '12'], {
+      cwd: __dirname,
+      stdio: 'inherit',
+      timeout: 360000,
+      env: { PATH: process.env.PATH },
+    });
+    if (
+      testedConsole !== (await current(true, true)) ||
+      tested !== (await current(true)) ||
+      !(await matches(true))
+    )
+      throw Error('Staging changed during active load test');
+    const settings = await request({
+      method: 'GET',
+      path: base + '/workers/scripts/' + name(false) + '/settings',
+    });
+    const previousBuild = settings.result.bindings.find(b => b.name === 'VERSION')?.text;
+    if (!previousBuild) throw Error('Unknown previous release');
+    const query = await operationsDB(request, base, false, prod);
+    const observer = 'primo-poker-observer';
+    const before = (
+      await request({ method: 'GET', path: base + '/workers/scripts/' + observer + '/deployments' })
+    ).result.deployments[0].versions[0].version_id;
+    return require('./rollback.cjs')(
+      request,
+      base,
+      [
+        {
+          name: observer,
+          before,
+          upload: () => uploadObserver(request, base, false, observerJS, sha),
+          matches: () => checkModule(observer, observerSHA, 'observer.mjs'),
+        },
+        {
+          name: name(false),
+          before: prod,
+          upload: () => upload(request, base, false, js, sha, prod),
+          matches: () => checkModule(name(false), sha, 'backend.mjs'),
+        },
+        {
+          name: consoleName(false),
+          before: consoleProd,
+          upload: () => uploadConsole(request, base, false, consoleJS, consoleSHA, consoleProd),
+          matches: () => checkModule(consoleName(false), consoleSHA, 'console.mjs'),
+        },
+      ],
+      async () => {
+        await schedule(false);
+        if (!(await matches(false))) throw Error('Unexpected production artifact');
+        await ready(false, sha);
+        await require('./monitor.cjs')(url(false), 'production');
+      },
+      async () =>
+        previousBuild !== 'e3d69ecefb10' ||
+        !(await query('SELECT 1 FROM staff_mfa WHERE last_step IS NOT NULL LIMIT 1')).length
+    );
   } else if (consoleProd !== (await current(false, true)) || prod !== (await current(false)))
     throw Error('Production changed during verification');
   if (!(await matches(false))) throw Error('Unexpected production artifact');

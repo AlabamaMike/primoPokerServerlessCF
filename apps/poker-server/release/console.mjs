@@ -48,6 +48,7 @@ td small{display:block;color:#59716b}p,small{color:#516d65}#notice{background:#f
 <main><div role="status" id="notice"></div><section id="login"><h1>Staff sign in</h1><p>Enter the credentials issued for the operations console.</p>
 <form id="signin" method="post"><label>Staff username<input name="username" autocomplete="username" required></label>
 <label>Staff access key<input name="accessKey" type="password" autocomplete="current-password" required></label>
+<label>Authenticator code if enabled<input name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
 <button class="primary">Sign in</button></form></section>
 <div id="workspace" hidden><nav id="nav"></nav>
 <section><div class="row"><h1 id="title"></h1><small id="stamp"></small></div>
@@ -73,13 +74,15 @@ function reset(){role=selection='';pending=undefined;seq++;$('workspace').hidden
  $('role').textContent='Staff operations';for(const key of ['detail','nav','rows'])$(key).replaceChildren();$('search').value=''}
 $('logout').onclick=()=>run(async()=>{await api('admin/logout',{});reset()});
 $('signin').onsubmit=e=>{e.preventDefault();run(async()=>{
- const form=e.target,credentials=Object.fromEntries(new FormData(form));form.reset();
+ const form=e.target,credentials=Object.fromEntries(new FormData(form));form.reset();if(!credentials.code)delete credentials.code;
  await show(await api('admin/login',credentials))
 })};
 async function show(account){
  reset();role=account.role;
  $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
- for(const name of ['Tables','Players','Hands',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Operations','Costs']:[])])
+ for(const name of ['Tables','Players','Hands',
+ ...(['admin','moderator'].includes(role)?['Cases']:[]),
+ ...(role!=='finance'?['Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Operations','Costs']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
 }
@@ -147,7 +150,10 @@ function accountBilling(out,billing){
    const group=lines.filter(x=>x.currency===currency);
    const total=k=>group.reduce((sum,x)=>sum+x[k],0);
    const amount=k=>currency+' '+format(total(k),group[0].decimals);
-   cards(out,{'Invoiced':amount('amount'),'Remaining per Cloudflare':amount('remaining'),'Invoices':total('count')})
+   const last=billing.previous?.lines.filter(x=>x.currency===currency&&x.decimals===group[0].decimals);
+   const delta=last?.length?currency+' '+format(total('amount')-last.reduce((n,x)=>n+x.amount,0),group[0].decimals):'—';
+   cards(out,{'Invoiced':amount('amount'),'Remaining per Cloudflare':amount('remaining'),'Invoices':total('count'),'Change from prior month · account-wide':delta});
+   out.append(node('small','Open months may be incomplete. Invoice changes include other services.'))
  }
  reportTable(out,'Invoice breakdown',['UTC month','Currency','Status','Invoices','Invoiced','Remaining'],
    lines.map(x=>[month,x.currency,x.status,x.count,format(x.amount,x.decimals),format(x.remaining,x.decimals)]))
@@ -165,9 +171,9 @@ function operations(out,r){
    out.append(button('Check object backups',()=>run(async()=>{await api('admin/operations/checkpoint',{});await refresh()})));
    reportTable(out,'Incident history',['UTC','Build','Alerts'],r.trend.filter(x=>x.alerts.length).map(x=>[new Date(x.created).toISOString().slice(0,16),x.release,x.alerts.join(' · ')]));
    reportTable(out,'Hourly capacity',['UTC','Online','Sockets','Active seats','Tables','Events'],r.trend.map(x=>[new Date(x.created).toISOString().slice(0,16),x.online,x.sockets,x.seats,x.tables,x.tournaments]));
-   out.append(node('h2','Play chips'),node('p','Latest wallet ledger rows compared with current balances and holds. Unverified wallets predate full ledger detail.'));
+   out.append(node('h2','Play chips'),node('p','Latest snapshots compared with balances and holds. See Ledger for the full retained history and legacy checks.'));
    if(f){
-     cards(out,{'Gross':count(f.gross),'Available':count(f.available),'Held':count(f.held),'Open holds':f.holds,'Ledger differences':f.discrepancies,'Invalid balances':f.invalid,'Unverified':f.unverified,'Pending over 5 min':r.pending});
+     cards(out,{'Gross':count(f.gross),'Available':count(f.available),'Held':count(f.held),'Open holds':f.holds,'Ledger differences':f.discrepancies,'Invalid balances':f.invalid,'Missing modern snapshot':f.unverified,'History anomalies':f.history?.anomalies,'Pending over 5 min':r.pending});
      const fields=['issuance','deposit','withdrawal','buy_in','cash_out','adjustment','refund','received','sent'];
      reportTable(out,'Daily chip flows',['UTC day',...fields],Object.entries(f.flows).filter(([day])=>day.startsWith(month)).sort().reverse().map(([day,v])=>[day,...fields.map(k=>v[k]??0)]))
    }
@@ -198,9 +204,9 @@ function operations(out,r){
 }
 
 function openTab(name){
- $('search').disabled=$('pager').hidden=['Operations','Costs'].includes(name);
+ $('search').disabled=$('pager').hidden=['Operations','Costs','Security'].includes(name);
  tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables'||$('search').disabled;
- $('search').placeholder=name==='Players'?'Username or player ID':name==='Audit'?'Target ID':'Hand, player or table ID';
+ $('search').placeholder=name==='Players'?'Username or player ID':name==='Cases'?'Case or player ID':['Integrity','Ledger','Audit'].includes(name)?'Player ID':'Hand, player or table ID';
  $('title').textContent=name==='Tables'?'Tables and tournaments':name==='Hands'?'Hand history':name==='Audit'?'Audit log':name;
  for(const b of $('nav').children)b.setAttribute('aria-pressed',String(b.textContent===name));
  return refresh()
@@ -212,6 +218,11 @@ let loading=false;
 async function refresh(){
  const ticket=++seq;loading=true;
  try{
+ if(tab==='Security'){
+   const status=await api('admin/mfa');
+   if(ticket===seq)security(status);
+   return
+ }
  if(['Operations','Costs'].includes(tab)){
    const r=await api('admin/operations?month='+month);
    if(ticket!==seq||role!=='admin')return;
@@ -220,9 +231,20 @@ async function refresh(){
  }
  const params=new URLSearchParams({limit:'20',offset:String(offset)});
  if(filter)params.set(tab==='Players'?'q':'id',filter);
- const rows=await api('admin/'+tab.toLowerCase()+'?'+params);
+ const result=await api('admin/'+tab.toLowerCase()+'?'+params);
  if(ticket!==seq)return;
  const out=$('rows');out.replaceChildren();
+ const rows=tab==='Ledger'?result.findings:result;
+ if(tab==='Ledger'){
+   cards(out,{'Verified':result.counts.verified,'Legacy balances matched':result.counts.legacyVerified,'Partial histories':result.counts.partial,'Anomalies':result.counts.anomalies});
+   out.append(node('p','Findings from the retained journal. Search a player ID to include verified balances.'));
+   grid(out,['Player','Finding','Entries','Transaction'],rows.map(x=>[button(x.playerId,()=>go('Players',x.playerId)),x.status,x.rows,x.transactionId]))
+ }
+ if(tab==='Cases')grid(out,['Updated','Subject','Kind','State','Assigned staff'],rows.map(x=>[when(x.updated),button(x.subject,()=>caseView(x.id)),x.kind,x.state,x.assignee||'Unassigned']));
+ if(tab==='Integrity'){
+   out.append(node('p','Review signals from up to 1,000 recent hands in seven days. Co-play alone is common. Net big blinds count heads-up cash hands from the first player’s perspective.'));
+   grid(out,['Pair','Hands','Net BB','Large folds','Evidence'],rows.map(x=>[button(x.first+' / '+x.second,()=>reviewPair(x)),x.hands,x.netBB.toFixed(1),x.largeFolds,button('Hand',()=>go('Hands',x.examples[0]))]))
+ }
  $('prev').disabled=offset===0;$('next').disabled=rows.length<20;
  $('stamp').textContent=(tab==='Tables'?'Live · ':'')+new Date().toLocaleTimeString();
  if(tab==='Tables')grid(out,['Name','Format','Status','Players','Updated'],rows.map(x=>[button(x.name,()=>room(x.id)),x.format,x.status,x.players,when(x.updated)]));
@@ -233,6 +255,58 @@ async function refresh(){
  }finally{if(ticket===seq)loading=false}
 }
 setInterval(()=>{if(role&&tab==='Tables'&&!loading&&!document.hidden)run(refresh)},10000);
+async function go(name,id){
+ await openTab(name);if(tab!==name)return;
+ $('search').value=filter=id;await refresh()
+}
+function security(status){
+ const out=$('rows');out.replaceChildren(node('h2','Two-step sign-in'));$('stamp').textContent='';
+ if(status.enabled){out.append(node('p','Authenticator enabled. Sign-in requires your access key and a fresh code.'));return}
+ out.append(node('p','Add a time-based authenticator. Keep a secure copy of the setup key. Confirmation signs out all sessions.'));
+ const form=node('form',''),key=node('input',''),code=node('input',''),seed=node('p',''),submit=node('button','Start setup');
+ key.type='password';key.autocomplete='current-password';key.placeholder='Staff access key';key.required=true;
+ code.hidden=true;code.placeholder='Six-digit code';code.pattern='[0-9]{6}';code.autocomplete='one-time-code';
+ form.append(key,seed,code,submit);out.append(form);
+ form.onsubmit=e=>{e.preventDefault();run(async()=>{
+   submit.disabled=true;
+   try{
+     const r=await api('admin/mfa',{accessKey:key.value,...(code.hidden?{}:{code:code.value})});
+     if(r.enabled){reset();$('notice').textContent='Authenticator enabled. Sign in with the next code.';return}
+     seed.textContent='Enter this setup key in your authenticator app · '+r.secret;
+     code.hidden=false;code.required=true;submit.textContent='Confirm setup';code.focus()
+   }finally{submit.disabled=false}
+ })}
+}
+function reviewPair(x){
+ const d=panel('Review pair');
+ for(const id of [x.first,x.second])d.append(button('Player '+id,()=>go('Players',id)));
+ for(const id of x.examples)d.append(button('Hand '+id,()=>go('Hands',id)));
+ if(role==='auditor')return;
+ const note=node('textarea','');note.placeholder='Evidence and follow-up';note.maxLength=1600;
+ d.append(note,button('Open private investigation',async()=>{
+   if(!note.value.trim())throw Error('Add investigation details.');
+   const r=await api('admin/cases',{kind:'investigation',subject:'Pair review',target:x.first,game:x.examples[0],message:x.second+' · '+x.examples.join(', ')+' · '+note.value});
+   await go('Cases',r.id);await caseView(r.id)
+ }))
+}
+async function caseView(id){
+ selection=id;const c=await api('admin/cases/'+id);if(tab!=='Cases'||selection!==id)return;
+ const d=panel(c.subject);
+ d.append(node('p',c.kind+' · '+c.state+' · '+id),button('Player '+c.owner,()=>go('Players',c.owner)));
+ if(c.target&&c.target!==c.owner)d.append(button('Reported player',()=>go('Players',c.target)));
+ if(c.game)d.append(button('Hand',()=>go('Hands',c.game)));
+ for(const e of c.events){
+   d.append(node('small',when(e.created)+' · '+(e.staff||'Player')+' · '+e.state+(e.internal?' · Internal':'')),node('p',e.message))
+ }
+ const input=node('textarea','');input.maxLength=2000;input.placeholder='Reply, resolution or private note';d.append(input);
+ const actions=c.state==='resolved'?['reopen']:['claim','release','note',...(c.kind==='investigation'?[]:['reply']),'resolve'];
+ for(const action of actions)d.append(button(action==='note'?'Private note':action,async()=>{
+   const message=['claim','release'].includes(action)?undefined:input.value.trim();
+   if(!message&&message!==undefined)throw Error('Enter a message.');
+   if(message&&action!=='note'&&c.kind!=='investigation'&&!confirm('Send this message to the player?'))return;
+   await api('admin/cases/'+id,{action,revision:c.revision,message});await refresh();await caseView(id)
+ }))
+}
 function panel(title,scroll=true){const d=$('detail');d.hidden=false;d.replaceChildren(node('h2',title));if(scroll)d.scrollIntoView({block:'nearest'});return d}
 async function room(id,scroll=true){
  selection=id;const t=await api('admin/tables/'+id);if(selection!==id||tab!=='Tables')return;
@@ -256,8 +330,10 @@ async function person(id){
  const p=await api(route);if(selection!==id||tab!=='Players')return;
  const d=panel(p.username);d.append(node('p',id));
  for(const r of p.restrictions)d.append(node('p',r.type+' · '+r.reason+' · '+(r.expiresAt?when(r.expiresAt):'Permanent')));
+ if(p.history?.length)grid(d,['Date','Action','Status','Reason'],p.history.map(r=>[when(r.appliedAt),r.type,r.status==='ACTIVE'&&r.expiresAt&&r.expiresAt<Date.now()?'Expired':r.status,r.reason]));
+ if(p.escalation)d.append(node('p','Next escalation · '+p.escalation.type+' for '+p.escalation.seconds/60+' minutes. Requires operator approval.'));
  const options=[];
- if(['moderator','admin'].includes(role))options.push('mute','unmute','suspend','unsuspend');
+ if(['moderator','admin'].includes(role))options.push('escalate','mute','unmute','suspend','unsuspend');
  if(role==='admin')options.push('ban','unban');
  if(['finance','admin'].includes(role))options.push('adjust','refund');
  if(options.length){
@@ -272,7 +348,7 @@ async function person(id){
  f.onsubmit=e=>{e.preventDefault();run(async()=>{
  const action=op.value,body={reason:reason.value.trim()};if(field())body[field()]=value.type==='number'?Number(value.value):value.value;
  const signature=JSON.stringify([id,action,body]);
- if(!confirm('Apply '+action+' '+value.value+' to '+p.username+' ('+id+')? '+body.reason))return;
+ if(!confirm('Apply '+(action==='escalate'?p.escalation.type+' for '+p.escalation.seconds/60+' minutes':action)+' '+value.value+' to '+p.username+' ('+id+')? '+body.reason))return;
  if(['adjust','refund'].includes(action)){
  if(pending&&pending.signature!==signature)throw Error('Resolve the prior wallet request before making a different change.');
  pending=pending||{signature,key:crypto.randomUUID()};body.idempotencyKey=pending.key}

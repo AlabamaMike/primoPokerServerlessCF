@@ -118,7 +118,7 @@ export class AuthenticationManager {
         email: user?.email ?? 'user@example.com',
         roles: ['player'],
         sessionId: refreshPayload.sessionId,
-      });
+      }, false);
 
       return { success: true, tokens };
     } catch (error) {
@@ -180,7 +180,7 @@ export class AuthenticationManager {
     return tokens;
   }
 
-  private async generateTokens(payload: Omit<TokenPayload, 'iat' | 'exp'>): Promise<JWTTokens> {
+  private async generateTokens(payload: Omit<TokenPayload, 'iat' | 'exp'>, createSession = true): Promise<JWTTokens> {
     const now = Math.floor(Date.now() / 1000);
     const accessTokenExp = now + this.accessTokenTTL;
     const refreshTokenExp = now + this.refreshTokenTTL;
@@ -202,7 +202,7 @@ export class AuthenticationManager {
       .sign(this.secretKey);
 
     // Use a shared session id across isolates. Never persist bearer credentials.
-    if (this.db) {
+    if (this.db && createSession) {
       await this.db.prepare(`
         INSERT INTO sessions(id, player_id, access_token, refresh_token, expires_at)
         VALUES (?, ?, '', '', datetime(?, 'unixepoch')) ON CONFLICT(id) DO NOTHING

@@ -37,6 +37,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     '0013_operations_telemetry.sql',
     '0014_cloudflare_billing.sql',
     '0015_reliability.sql',
+    '0016_player_safety.sql',
   ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
@@ -51,7 +52,17 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
       await query(stmt);
     await query('INSERT INTO d1_migrations(name) VALUES(?)', [migration]);
   }
-  for (const table of ['ops_hour', 'ops_meter', 'ops_snapshot', 'ops_policy'])
+  for (const table of [
+    'ops_hour',
+    'ops_meter',
+    'ops_snapshot',
+    'ops_policy',
+    'support_cases',
+    'case_events',
+    'staff_mfa',
+    'security_codes',
+    'player_security',
+  ])
     await query('SELECT * FROM ' + table + ' LIMIT 0');
   await query('SELECT checked,bookmark,verified,wallet,directory FROM ops_recovery LIMIT 0');
   await query('SELECT bucket,attempts,until_ms FROM auth_windows LIMIT 0');
@@ -62,5 +73,5 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
   await query('SELECT id,outcome,result FROM staff_audit LIMIT 0');
   if ((await query('PRAGMA foreign_key_check')).length) throw Error('D1 integrity check failed');
   console.log('PASS', stage ? 'staging' : 'production', 'D1 operations schema and foreign keys');
-  if (stage) return query;
+  return query;
 };

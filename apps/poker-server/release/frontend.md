@@ -191,3 +191,24 @@ A full response carries `tableState`, `currentVersion`, and `syncResult.type` eq
 Include `expectedGameId` and `expectedVersion` in a player_action payload using the latest game and stateVersion. On RESYNC_REQUIRED, discard the pending action, sync and prompt again. Never replay a bet silently. A lost response might represent a committed action.
 
 Reconnect with jittered backoff starting near 500 ms and capped at 8 s within the 30 s cash grace period. Recheck credentials on close 4003. Stop on revocation or a restriction. Close 1008 can indicate an expired seat or message limit. Each socket permits 60 application messages including at most 10 syncs per 10 seconds. Binary and oversized messages close with 1009. Avoid polling. Refresh REST access tokens normally. Password sign-in is limited to 60 attempts per five-minute network window. Honor HTTP 429 and Retry-After.
+
+## Phase 4D player support and security
+
+Use JSON under /api, the normal success/data or error envelope, and a player bearer token unless stated otherwise. Do not send credentials in URLs, ticket text or client analytics. The staff console is a separate origin.
+
+| Method and path | Request and result |
+| --- | --- |
+| POST /cases | Send kind (support, report or appeal), subject (3–120), message (1–2,000), optional game UUID and target player UUID. A report requires a different player. Returns id, revision and state. Ten new cases per rolling day. |
+| GET /cases | Own cases only. Use limit (1–100, default 20), offset and optional id. |
+| GET /cases/{id} | Case details and chronological public events, including replies and resolution. |
+| POST /cases/{id} | Send current revision, action (reply or reopen) and message. On 409 reload first. Reopen applies to resolved cases only. |
+| POST /account/appeal | Without bearer, send username and password with subject and message. Retain the returned id. Send the same credentials plus id to read that appeal or add revision and message to reply. No login session is created. |
+| GET /account/sessions | Active sessions with current marker, emailVerified, recoveryKeySet and emailAvailable. |
+| POST /account/revoke | Send sessionId as a UUID, others or all. Revocation affects refresh and access tokens and the next authenticated socket input. |
+| POST /account/recovery-key | Send current password. Show recoveryKey once for secure offline storage. Issuance replaces any previous key. |
+| POST /account/verify | Send current password to request a verification code. Disable email controls when emailAvailable is false. |
+| POST /account/confirm | Send code to verify the current address. |
+| POST /account/forgot | Without bearer, send email. When enabled, the same accepted response covers unknown or unverified accounts. |
+| POST /account/reset | Without bearer, send code (email code or offline recovery key) and a new strong password. All sessions and recovery codes are invalidated on success. Sign in again and issue a new recovery key. |
+
+Email codes last 15 minutes. Passwords for reset must have 8–128 characters with upper and lower case letters, a digit and punctuation. Avoid common passwords. Treat 429 as a cooldown and respect Retry-After. Show table socket errors Chat blocked and Chat muted without echoing blocked content.

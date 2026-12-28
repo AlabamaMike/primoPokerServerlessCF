@@ -1,3 +1,4 @@
+import {inspectLedger} from './safety'
 import { recordFlow, chipReport, type ChipFlows } from './operations'
 /**
  * WalletManager Durable Object - Phase 2
@@ -654,7 +655,9 @@ export class WalletManagerDurableObject {
     if (action === 'checkpoint' && actor && id && !playerId)
       return this.createSuccessResponse({ bookmark:await this.durableObjectState.storage.getCurrentBookmark() })
     if (action === 'reconcile' && actor && id && !playerId)
-      return this.createSuccessResponse(chipReport(this.state))
+      return this.createSuccessResponse({...chipReport(this.state),history:inspectLedger(this.state,this.config.maxTransactionsPerPlayer).counts})
+    if(action==='reviewLedger'&&actor&&id)
+      return this.createSuccessResponse(inspectLedger(this.state,this.config.maxTransactionsPerPlayer,playerId))
     if (!playerId || !actor || !id || actor === playerId) return this.createErrorResponse('Invalid target', 400)
     const key = 'staff:' + id
     const frozen = this.calculateFrozenAmount(playerId)

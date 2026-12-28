@@ -2,6 +2,8 @@
 // content, exceptions, headers, query parameters, logs or script identifiers.
 const groups = new Set([
   'auth',
+  'account',
+  'cases',
   'wallet',
   'friends',
   'profiles',

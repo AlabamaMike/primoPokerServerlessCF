@@ -1,3 +1,4 @@
+import { playerSafety } from './player-safety'
 import { loginLimit } from './auth-limit'
 import { capture } from './operations'
 import { WorkerEntrypoint } from 'cloudflare:workers'
@@ -167,10 +168,12 @@ export default {
         (extendedRequest as any).ctx = ctx;
         
         // Get response from API routes
-        const response = await apiRoutes.getRouter().handle(extendedRequest, env, ctx);
+        const response = /^\/api\/(cases|account)(\/|$)/.test(url.pathname)
+          ? await playerSafety(extendedRequest,env,ctx).catch(()=>Response.json({success:false,error:{code:'503',message:'Service unavailable'}},{status:503}))
+          : await apiRoutes.getRouter().handle(extendedRequest, env, ctx);
         
         // Keep live occupancy, friendships and changes to profile visibility out of caches.
-        if (response.status !== 101 && /^\/api\/(auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
+        if (response.status !== 101 && /^\/api\/(account|cases|auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
           const live = new Response(response.body, response);
           live.headers.set('Cache-Control', 'private, no-store');
           live.headers.set('Access-Control-Allow-Origin', '*');

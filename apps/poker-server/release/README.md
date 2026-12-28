@@ -39,3 +39,7 @@ The [operations runbook](phase-4b.md) covers migration 0013, the isolated Tail W
 ## Phase 4C
 
 See [capacity, incident monitoring and recovery](phase-4c.md) and the [mobile reconnect protocol](frontend.md#phase-4c-mobile-recovery).
+
+## Phase 4D
+
+See [player safety and release controls](phase-4d.md) and [player endpoints](frontend.md#phase-4d-player-support-and-security).

@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 const origin = 'https://primo-poker-server-staging.alabamamike.workers.dev';
 const proxy = process.env.HTTPS_PROXY;
 const agent = proxy ? new HttpsProxyAgent(proxy) : undefined;
+const active = process.argv[2] === 'active';
 const clients = [],
   rooms = [];
 const totals = {};
@@ -145,7 +146,7 @@ async function sync(user, compact = false, knownVersion) {
 }
 async function addRoom() {
   const group = [];
-  await parallel(Array.from({ length: 20 }), 5, async () => {
+  await parallel(Array.from({ length: active ? 2 : 20 }), 5, async () => {
     const username = 'perf' + randomUUID().replaceAll('-', '').slice(0, 13);
     const reg = await api('auth/register', null, {
       username,
@@ -183,11 +184,21 @@ async function exercise(room) {
     await api(path + '/join', u, { buyIn: 100 });
     u.joined = true;
   }
-  const { p } = await sync(pair[0], true);
+  // A rapid re-buy can land in the standard 3.5 second inter-hand pause.
+  let { p } = await sync(pair[0], true);
+  for (let retry = 0; active && !p.tableState?.activePlayerId && retry < 6; retry++) {
+    await wait(900);
+    p = (await sync(pair[0], true)).p;
+  }
   const actor = pair.find(u => u.id === p.tableState.activePlayerId);
   check(actor, 'No actor');
+  let next = actor;
+  if (active) {
+    await api(path + '/action', actor, { action: 'raise', amount: 6 });
+    next = pair.find(u => u !== actor);
+  }
   const start = Date.now();
-  await expect(actor, 'hand_complete', {
+  await expect(next, 'hand_complete', {
     type: 'player_action',
     payload: { action: 'fold', expectedGameId: p.tableState.gameState.gameId },
   });
@@ -215,7 +226,7 @@ async function settle(room) {
 }
 async function main() {
   const max = Number(process.argv[2]);
-  check([100, 500, 1000].includes(max), 'Choose 100, 500 or 1000');
+  check(active || [100, 500, 1000].includes(max), 'Choose 100, 500 or 1000');
   const health = await api('health?probe=' + randomUUID());
   check(health.environment === 'staging' && health.status === 'healthy', 'Staging unavailable');
   console.log('Staging build', health.version);
@@ -225,6 +236,30 @@ async function main() {
     for (const u of clients) if (u.ws?.readyState === 1) u.ws.send('ping');
   }, 18000);
   try {
+    if (active) {
+      const count = Number(process.argv[3] ?? 12);
+      check(Number.isInteger(count) && count >= 2 && count <= 40, 'Select 2 to 40 rounds');
+      await parallel(Array.from({ length: 10 }), 5, addRoom);
+      const start = Date.now();
+      for (let round = 1; round <= count; round++) {
+        await parallel(rooms, 10, exercise);
+        check(
+          clients.every(u => u.ws.readyState === 1 && !u.leak),
+          'Active socket failure'
+        );
+      }
+      check(!Object.keys(losses).length, 'Unexpected close');
+      console.log(
+        'PASS simultaneous funded tables',
+        rooms.length,
+        'raise/fold hands',
+        count * rooms.length,
+        'seconds',
+        (Date.now() - start) / 1000,
+        JSON.stringify(metrics())
+      );
+      return;
+    }
     for (const target of [100, 500, 1000].filter(n => n <= max)) {
       await parallel(Array.from({ length: (target - clients.length) / 20 }), 4, addRoom);
       await recoverRamp();

@@ -237,6 +237,7 @@ async function release() {
     throw Error(
       'New releases require CLOUDFLARE_D1_API_TOKEN for isolated staff tests and D1 migrations. No changes made.'
     );
+  let finishCalendar;
   if (!alreadyLive) {
     const query = await operationsDB(request, base, true, stage);
     await uploadObserver(request, base, true, observerJS, sha);
@@ -246,7 +247,7 @@ async function release() {
     await ready(true, sha);
     const staffVersion = await current(true, true);
     const version = await current(true);
-    await require('./admin-cases.cjs')(url(true), query);
+    finishCalendar=await require('./admin-cases.cjs')(url(true), query);
     if (staffVersion !== (await current(true, true)) || version !== (await current(true)))
       throw Error('Staging changed during staff tests');
   } else {
@@ -266,6 +267,7 @@ async function release() {
   if (!(await matches(true))) throw Error('Staging settings changed');
   if (!alreadyLive) {
     await runProbe(['capacity.cjs', 'active', '12'], 360000);
+    await finishCalendar();
     if (
       testedConsole !== (await current(true, true)) ||
       tested !== (await current(true)) ||

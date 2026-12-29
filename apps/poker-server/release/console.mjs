@@ -378,6 +378,15 @@ async function clubView(id){
  d.append(node('p','Lifetime estimate at standard Durable Object rates before allowances. Activity hours measure play time. Shared services and compute are excluded.'));
  grid(d,['Rooms created','Inputs','Socket messages','Alarms','State saves'],[[u.createdRooms,u.inputs,u.socketMessages,u.alarms,u.saves]]);
  grid(d,['Open game','Format','Status','Players','Online','Updated'],u.rooms.map(r=>[r.name,r.format,r.status,r.players,r.online,when(r.updated)]));
+ d.append(node('h3','League totals'));
+ grid(d,['League','Seasons','Games created','Scheduling attempts','Sampled cost'],
+   (u.leagues||[]).map(s=>[s.league,s.seasons,s.games,s.attempts,money(s.sampledObjectUsd)]));
+ d.append(node('h3','League seasons'),node('p','Latest 25 seasons. Player counts reflect completed events. Costs below are included in club totals.'));
+ const seasons=u.seasons||[];
+ grid(d,['League','Season','Status','Events finished','Players','Entries','Scheduling issues','Sampled cost'],
+   seasons.map(s=>[s.league,s.name,s.status,s.completed,s.participants,s.entries,s.failures,money(s.sampledObjectUsd)]));
+ grid(d,['League / season','Start','Status','Entries','Attempts','Last issue','Sampled cost'],
+   seasons.flatMap(s=>s.events.map(e=>[s.league+' / '+s.name,when(e.startsAt),e.status,e.registered,e.attempts,e.error||'—',money(e.sampledObjectUsd)])));
  d.append(node('h3','Roster'));
  grid(d,['Player','Role','State','Updated'],[...c.members,...c.requests].map(m=>[button(m.username,()=>go('Players',m.playerId)),m.role,m.state,when(m.updated)]));
  d.append(node('h3','Club history'));

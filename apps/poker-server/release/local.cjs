@@ -79,7 +79,8 @@ async function run() {
           .prepare(sql)
           .bind(...params)
           .run(),
-      await mf.unsafeGetDirectURL('console')
+      await mf.unsafeGetDirectURL('console'),
+      async () => (await mf.getWorker('player')).scheduled({cron:'*/10 * * * *',scheduledTime:Date.now()})
     );
     const player = await mf.getWorker('player');
     await player.scheduled({ cron: '7 * * * *', scheduledTime: Date.now() });

@@ -1,5 +1,7 @@
 # Phase 5B · Private clubs and home games
 
+[Phase 5C leagues and recurring tournaments](phase-5c.md) covers templates, calendars, points and season controls.
+
 [Phase 5B.1 integration changes](phase-5b1.md) cover silent updates, browser errors, seat watches and API validation.
 
 Use a player bearer token for every club request, including table and tournament reads. Send JSON on POST, including `{}` for empty actions. Read `data` on success. IDs and join codes are UUIDs. Keep codes out of logs, analytics and links to public games.

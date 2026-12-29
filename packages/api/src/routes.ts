@@ -5,6 +5,7 @@ import { IRequest, Router } from 'itty-router';
 import { 
   ApiResponse, 
   TableConfigSchema,
+  TournamentTemplateSchema,
   RandomUtils,
   PlayerStatus,
   PlayerWallet,
@@ -803,19 +804,8 @@ export class PokerAPIRoutes {
     if (req.method === 'POST' && !req.user) return this.errorResponse('Authentication required', 401);
     let body = '{}';
     if (creating) {
-      const result = z.object({
-        clubId:z.string().uuid().optional(),name: z.string().trim().min(1).max(50),
-        gameType: z.enum(['texas_holdem','omaha']).default('texas_holdem'),
-        bettingStructure: z.enum(['no_limit','pot_limit']).default('no_limit'),
-        buyIn: z.number().int().min(10).max(50000),
-        maxPlayers: z.number().int().min(2).max(36).default(6),
-        seatsPerTable: z.number().int().min(3).max(9).default(9),
-        minPlayers: z.number().int().min(2).max(36).default(2),
-        startsAt: z.string().datetime({offset:true}).optional(),
-        prizePercentages: z.array(z.number().int().min(1).max(100)).min(1).max(36).default([100]),
-        bigBlind: z.number().int().min(2).default(2),
-        handsPerLevel: z.number().int().min(1).max(100).default(5),
-        timeBank: z.number().int().min(5).max(120).default(30)
+      const result = TournamentTemplateSchema.extend({
+        clubId:z.string().uuid().optional(),startsAt:z.string().datetime({offset:true}).optional()
       }).strict().safeParse(await req.json().catch(() => null));
       if (!result.success || result.data.bigBlind > result.data.buyIn)
         return this.errorResponse('Invalid tournament settings', 400);

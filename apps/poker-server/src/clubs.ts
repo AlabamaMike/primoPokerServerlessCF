@@ -1,3 +1,4 @@
+import { leagueRoute, leagueUsage, leagueTotals } from './leagues';
 import { rates } from './costs';
 import { z } from 'zod';
 import { failure, success } from './cases';
@@ -127,6 +128,8 @@ async function view(env: Env, c: Club, staff = false) {
   const usage = staff
     ? {
         ...data.usage,
+        leagues: await leagueTotals(env.DB, club),
+        seasons: await leagueUsage(env.DB, club),
         ...counters,
         sampledObjectUsd,
         openRooms: rooms.length,
@@ -224,7 +227,8 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
       ? success({ id: key, ...parsed.data, role: 'owner', joinCode: code })
       : failure(409, 'Club ownership limit reached', 'CLUB_OWNERSHIP_LIMIT');
   }
-  if (!id || path.length > 2) return missing();
+  const leagues = action === 'templates' || action === 'seasons';
+  if (!id || (path.length > 2 && !leagues)) return missing();
   const joining = id === 'join' && post && !action;
   const data = input as Record<string, unknown>;
   const key = uuid.safeParse(joining ? data.code : id);
@@ -240,6 +244,19 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
   const club = c.id,
     role = c.role,
     active = c.state === 'active';
+  if (leagues) {
+    if (!active) return missing();
+    return leagueRoute(
+      env,
+      club,
+      player,
+      manager(role),
+      path.slice(1),
+      post,
+      input,
+      new URL(req.url)
+    );
+  }
   if (!post) {
     if (!active) return missing();
     if (action && !['lobby', 'leaderboard', 'members'].includes(action)) return missing();

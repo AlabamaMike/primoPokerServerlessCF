@@ -171,7 +171,7 @@ export class OpenAPIGenerator {
 
       for (const [key, value] of Object.entries(shape)) {
         properties[key] = this.zodToOpenAPI(value as z.ZodSchema);
-        if (!(value instanceof z.ZodOptional)) {
+        if (!(value instanceof z.ZodOptional || value instanceof z.ZodDefault)) {
           required.push(key);
         }
       }
@@ -196,6 +196,9 @@ export class OpenAPIGenerator {
       };
     }
 
+    if (schema instanceof z.ZodDefault) {
+      return this.zodToOpenAPI(schema.removeDefault());
+    }
     if (schema instanceof z.ZodOptional) {
       return this.zodToOpenAPI(schema.unwrap());
     }

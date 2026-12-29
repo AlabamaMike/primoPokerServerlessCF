@@ -1,4 +1,4 @@
-import { progressionRules, progressionView } from '@primo-poker/persistence';
+import { challengeBoard, challengeCatalog, cosmetics, progressionRules, progressionView } from '@primo-poker/persistence';
 import { z } from 'zod';
 import { createSuccessResponse as successResponse, createErrorResponse as errorResponse } from '../utils/response-helpers';
 import { IRequest, Router } from 'itty-router';
@@ -64,8 +64,8 @@ function profileStore(request: AuthenticatedRequest) {
 }
 
 // Never include internal version data, session information, or account fields.
-function fields({ playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt, featuredBadgeIds = [] }: PlayerProfile) {
-  return { playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt, featuredBadgeIds };
+function fields({ playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt, featuredBadgeIds = [], equippedCosmetics = {title:null,frame:null} }: PlayerProfile) {
+  return { playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt, featuredBadgeIds, equippedCosmetics };
 }
 
 function profileRead(data: Partial<PlayerProfile>) {
@@ -76,7 +76,7 @@ profileRoutes.get('/api/profiles/me', authenticateRequest, async (request: Authe
   const { userId, username } = request.user!;
   const response = await profileStore(request).fetch('http://internal/profile/' + userId);
   if (response.status === 404) {
-    return profileRead({ playerId: userId, displayName: username, bio: '', isPublic: false, featuredBadgeIds: [] });
+    return profileRead({ playerId: userId, displayName: username, bio: '', isPublic: false, featuredBadgeIds: [], equippedCosmetics:{title:null,frame:null} });
   }
   if (!response.ok) return errorResponse('Failed to read profile', response.status);
   return profileRead(fields(await response.json<PlayerProfile>()));
@@ -304,23 +304,72 @@ profileRoutes.get('/api/profiles/:playerId/sessions', publicOnly, async (request
 
 profileRoutes.get('/api/achievements', () => successResponse(progressionRules));
 
+async function progressRecord(req:AuthenticatedRequest) {
+  const lobby=req.env!.LOBBY_COORDINATOR;
+  const response=await lobby.get(lobby.idFromName('main-lobby')).fetch('https://internal/progression',{
+    method:'POST',body:JSON.stringify({player:req.user!.userId})
+  });
+  if(!response.ok)throw Error('Unavailable progression');
+  return response.json<Parameters<typeof progressionView>[0]>();
+}
+
 type Progress = ReturnType<typeof progressionView>;
 async function myProgress(req:AuthenticatedRequest):Promise<Progress>{
  const env=req.env!;
  const player=req.user!.userId;
- const lobby=env.LOBBY_COORDINATOR;
- const [response,titles]=await Promise.all([
-   lobby.get(lobby.idFromName('main-lobby')).fetch('https://internal/progression',{
-    method:'POST',body:JSON.stringify({player})
-   }),
+ const [row,titles]=await Promise.all([
+   progressRecord(req),
    env.DB.prepare(`SELECT count(*) seasonTitles,min(finalized) firstTitleAt FROM club_seasons
      WHERE finalized IS NOT NULL AND json_extract(standings,'$[0].playerId')=?`)
      .bind(player).first<Parameters<typeof progressionView>[1]>()
  ]);
- if(!response.ok||!titles)throw Error('Unavailable progression');
- return progressionView(await response.json<Parameters<typeof progressionView>[0]>(),titles);
+ if(!titles)throw Error('Unavailable progression');
+ return progressionView(row,titles);
 }
 const unavailable=()=>errorResponse('Progress temporarily unavailable',503,'PROGRESSION_UNAVAILABLE');
+
+profileRoutes.get('/api/challenges', (req:IRequest) => new URL(req.url).search
+  ? errorResponse('Challenges use the server clock',400,'INVALID_CHALLENGE_QUERY')
+  : successResponse(challengeCatalog(Date.now())));
+
+async function myChallenges(req:AuthenticatedRequest) {
+  const row=await progressRecord(req);
+  return challengeBoard(row.challenges,Date.now());
+}
+
+profileRoutes.get('/api/players/me/challenges', authenticateRequest, async (req:AuthenticatedRequest)=>{
+  if(new URL(req.url).search)return errorResponse('No challenge filters supported',400,'INVALID_CHALLENGE_QUERY');
+  try{return successResponse(await myChallenges(req))}catch{return unavailable()}
+});
+
+const cosmeticId=z.string().min(1).max(48).nullable();
+const outfit=z.object({title:cosmeticId,frame:cosmeticId}).strict();
+profileRoutes.put('/api/profiles/me/cosmetics',authenticateRequest,async(req:AuthenticatedRequest)=>{
+  const parsed=outfit.safeParse(await req.json().catch(()=>null));
+  if(!parsed.success || new URL(req.url).search)
+    return errorResponse('Provide a title and frame ID or null for each slot',400,'INVALID_COSMETICS');
+  const selected=parsed.data;
+  for(const slot of ['title','frame'] as const){
+    const id=selected[slot];
+    if(id!==null && !cosmetics.some(c=>c.id===id && c.slot===slot))
+      return errorResponse('Unknown cosmetic for this slot',400,'INVALID_COSMETICS',slot);
+  }
+  try {
+    // Ownership is permanent. Validate both slots before replacing either one.
+    const ids=Object.values(selected).filter(id=>id!==null);
+    if(ids.length){
+      const {inventory}=await myChallenges(req);
+      if(ids.some(id=>!inventory.some(c=>c.id===id)))
+        return errorResponse('Earn this cosmetic before equipping it',409,'COSMETIC_LOCKED');
+    }
+    const res=await profileStore(req).fetch('https://internal/cosmetics/'+req.user!.userId,{
+      method:'PUT',body:JSON.stringify(selected)
+    });
+    if(res.status===404)return errorResponse('Create a profile first',404,'PROFILE_NOT_FOUND');
+    if(!res.ok)return unavailable();
+    return successResponse(await res.json());
+  }catch{return unavailable()}
+});
 
 profileRoutes.get('/api/players/me/progression',authenticateRequest,async (req:AuthenticatedRequest)=>{
  try{return successResponse(await myProgress(req))}catch{return unavailable()}

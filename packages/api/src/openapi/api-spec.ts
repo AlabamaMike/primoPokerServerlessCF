@@ -593,6 +593,33 @@ export function generateOpenAPISpec(): string {
   const featured = z.object({featuredBadgeIds:z.array(z.string()).max(3)});
   const totals = z.object({cashHands:z.number(),cashWins:z.number(),tournamentsPlayed:z.number(),
     tournamentsPaid:z.number(),tournamentsWon:z.number(),leagueEvents:z.number(),leagueWins:z.number(),seasonTitles:z.number()});
+  const objective=z.object({id:z.string(),period:z.enum(['daily','weekly','seasonal']),name:z.string(),
+    description:z.string(),metric:z.string(),target:z.number(),rewardId:z.string(),startsAt:z.number(),endsAt:z.number()});
+  const cosmetic=z.object({id:z.string(),name:z.string(),slot:z.enum(['title','frame']),colors:z.array(z.string()).optional()});
+  const milestone=z.object({stars:z.number(),rewardId:z.string()});
+  const outfit=z.object({title:z.string().nullable(),frame:z.string().nullable()});
+  const equipped=z.object({equippedCosmetics:outfit});
+  generator.addEndpoint('/api/challenges','get',{
+    operationId:'challengeCatalog',summary:'Current challenge periods, cosmetic definitions and permanent star milestones',
+    description:'UTC days, Monday weeks and calendar quarters. End timestamps are exclusive. Rewards have no chip value.',
+    tags:['Progression'],security:false,
+    responses:{...ok('Challenge catalog',z.object({version:z.number(),objectives:z.array(objective),
+      cosmetics:z.array(cosmetic),milestones:z.array(milestone)})),400:{description:'No filters supported'}}
+  });
+  generator.addEndpoint('/api/players/me/challenges','get',{
+    operationId:'playerChallenges',summary:'Private progress and automatically earned cosmetics',tags:['Progression'],
+    description:'Each objective earns one permanent star per period. Unlocked cosmetics survive resets and profile deletion.',
+    responses:{...ok('Current objectives and permanent collection',z.object({version:z.number(),stars:z.number(),
+      nextMilestone:milestone.nullable(),inventory:z.array(z.object({id:z.string(),unlockedAt:z.number()})),
+      objectives:z.array(objective.extend({current:z.number(),remaining:z.number(),completedAt:z.number().nullable()}))})),
+      400:{description:'No filters supported'},401:{description:'Player authentication required'},503:{description:'Progress unavailable'}}
+  });
+  generator.addEndpoint('/api/profiles/me/cosmetics','put',{
+    operationId:'equipCosmetics',summary:'Replace both profile slots with earned cosmetic IDs or null to clear',tags:['Progression'],
+    requestBody:{schema:outfit},responses:{...ok('Equipped cosmetics',equipped),
+      400:{description:'Invalid selection or slot'},401:{description:'Player authentication required'},
+      404:{description:'Create a profile first'},409:{description:'Locked cosmetic'},503:{description:'Service unavailable'}}
+  });
   generator.addEndpoint('/api/achievements','get',{
     operationId:'achievementCatalog',summary:'Badge definitions, level rules and XP weights',tags:['Progression'],security:false,
     responses:ok('Catalog',z.object({version:z.number(),maxFeatured:z.number(),levelStep:z.number(),
@@ -623,14 +650,19 @@ export function generateOpenAPISpec(): string {
   });
   const profile = z.object({displayName:z.string(), bio:z.string().optional(), isPublic:z.boolean(),
     countryCode:z.string().optional(),avatarUrl:z.string().optional()});
+  generator.addEndpoint('/api/profiles/{id}','get',{
+    operationId:'readPublicSocialProfile',summary:'Public profile with selected badges and cosmetics',tags:['Profiles'],
+    parameters:[param('id')],security:false,responses:{...ok('Public profile',profile.merge(featured).merge(equipped)),
+      404:{description:'Missing or private profile'}}
+  });
   generator.addEndpoint('/api/profiles/me','get',{
     operationId:'getMySocialProfile',summary:'Get my social profile',tags:['Profiles'],
-    responses:ok('Current profile',profile.merge(featured))
+    responses:ok('Current profile',profile.merge(featured).merge(equipped))
   });
   generator.addEndpoint('/api/profiles/me','put',{
     operationId:'updateMySocialProfile',summary:'Edit my social profile',tags:['Profiles'],
     description:'Use an assigned uppercase ISO country code and an HTTP(S) avatar URL. Send null or an empty string to clear either.',
-    requestBody:{schema:profile.partial().extend({countryCode:z.string().nullable().optional(),avatarUrl:z.string().nullable().optional()})}, responses:ok('Updated profile',profile.merge(featured))
+    requestBody:{schema:profile.partial().extend({countryCode:z.string().nullable().optional(),avatarUrl:z.string().nullable().optional()})}, responses:ok('Updated profile',profile.merge(featured).merge(equipped))
   });
   generator.addEndpoint('/api/profiles/me','delete',{
     operationId:'deleteMySocialProfile',summary:'Delete my social profile',tags:['Profiles'],

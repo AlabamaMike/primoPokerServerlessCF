@@ -173,6 +173,18 @@ export class ProfileDurableObject implements DurableObject {
     const path = url.pathname;
     
     try {
+      // The player API validates both slots and verifies account ownership.
+      if (path.startsWith('/cosmetics/') && request.method === 'PUT') {
+        const id = path.slice('/cosmetics/'.length);
+        const equippedCosmetics = await request.json<NonNullable<PlayerProfile['equippedCosmetics']>>();
+        await this.initialize();
+        const profile = await this.profileManager.getProfile(id);
+        const updatedAt = new Date();
+        await this.state.storage.put('profile:' + id, { ...profile, equippedCosmetics, updatedAt });
+        Object.assign(profile, { equippedCosmetics, updatedAt });
+        return Response.json({ equippedCosmetics });
+      }
+
       // Only the authenticated badge route supplies validated, earned identifiers.
       if (path.startsWith('/featured/') && request.method === 'PUT') {
         const id = path.slice('/featured/'.length);

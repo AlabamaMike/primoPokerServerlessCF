@@ -1149,6 +1149,7 @@ async function main() {
   assert(spec.paths['/api/notifications/watch'].get);
   for (const name of ['achievements','profiles/me/badges','players/me/progression','profiles/{id}/achievements','tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);
+  await require('./challenge-cases.cjs')({api,extraUser,spec});
   await require('./statistics-cases.cjs')({api,extraUser,spec});
   await browserWallet();
   await api('players/me', null, null, 401);
@@ -1280,7 +1281,9 @@ async function checkRedeploy(expected) {
     await join(b);
     await Promise.all([connect(a, tableId), connect(b, tableId)]);
     const existing = await state();
-    const wasTracking = !!(await api('openapi.json')).paths['/api/players/me/progression'];
+    const paths = (await api('openapi.json')).paths;
+    const wasTracking = !!paths['/api/players/me/progression'];
+    const hadChallenges = !!paths['/api/players/me/challenges'];
     await api(path + '/action', seated.find(u => u.id === existing.activePlayerId).token, {action:'fold'});
     let initial = await state();
     for (let i=0;i<30 && (!initial.activePlayerId || initial.gameState?.gameId===existing.gameState.gameId);i++){
@@ -1293,9 +1296,9 @@ async function checkRedeploy(expected) {
     process.send?.('funded');
     await require('./rollout.cjs').waitForRollout(async () => {
       if ((await version()) !== expected) return false;
-      // Probe the exact read route without credentials. A pre-6C edge has no
+      // Probe the exact read route without credentials. A pre-6D edge has no
       // route, while the new Worker must reject anonymous access with 401.
-      const probe = await fetch(host + '/api/games/' + crypto.randomUUID() + '/replay', {
+      const probe = await fetch(host + '/api/players/me/challenges?probe=' + crypto.randomUUID(), {
         cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(6000),
       });
       await probe.body?.cancel();
@@ -1324,6 +1327,8 @@ async function checkRedeploy(expected) {
     for(const u of seated){
       const before=await progress(u);
       assert.equal(before.totals.cashHands,1);
+      const board=await api('players/me/challenges',u.token);
+      assert.equal(board.stars,Number(hadChallenges));
       const report=await api('players/me/statistics/advanced',u.token);
       assert.equal(report.summary.handsPlayed,1);
       assert.equal(report.summary.vpip,0);
@@ -1344,6 +1349,9 @@ async function checkRedeploy(expected) {
     for(const u of seated){
       const current=await progress(u);
       assert.equal(current.totals.cashHands,2);
+      const board=await api('players/me/challenges',u.token);
+      assert.deepEqual(board.inventory.map(c=>c.id),['regular']);
+      if(!hadChallenges)assert.equal(board.stars,1);
       const stats=await api('players/me/statistics/advanced',u.token);
       assert.equal(stats.summary.handsPlayed,2);
       assert.equal(stats.summary.pfr,0);
@@ -1352,6 +1360,7 @@ async function checkRedeploy(expected) {
       assert.equal(current.xp,10+5*current.totals.cashWins);
       assert.equal(current.achievements.find(x=>x.id==='first-hand').imported,!wasTracking);
     }
+    console.log('PASS challenge rollout preserves existing XP and credits the first newly settled hand once');
     console.log('PASS retained hand and first post-deploy hand counted once in advanced statistics');
     console.log('PASS pre-upgrade hand credited once, next hand earned XP and badge history preserved');
     await join(c);

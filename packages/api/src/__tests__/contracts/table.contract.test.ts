@@ -117,11 +117,14 @@ describe('Table API Contract Tests', () => {
   });
 
   describe('GET /api/tables', () => {
-    it('should return list of tables', async () => {
+    it.each(['/api/tables','/api/tables/'])('lists public tables on %s', async path => {
       const request = createMockRequest({
         method: 'GET',
-        url: 'http://localhost/api/tables',
+        url: 'http://localhost'+path,
       });
+      (request.env as any).LOBBY_COORDINATOR={
+        idFromName:jest.fn(),get:()=>({fetch:async()=>Response.json({tables:[]})})
+      };
 
       const response = await router.handle(request);
       const body = await response.json();
@@ -175,11 +178,11 @@ describe('Table API Contract Tests', () => {
           maxPlayers: 9,
         },
         [
-          { data: { name: '', gameType: GameType.TEXAS_HOLDEM, smallBlind: 10, bigBlind: 20, minBuyIn: 100, maxBuyIn: 1000, maxPlayers: 9 }, expectedError: 'too small' },
+          { data: { name: '', gameType: GameType.TEXAS_HOLDEM, smallBlind: 10, bigBlind: 20, minBuyIn: 100, maxBuyIn: 1000, maxPlayers: 9 }, expectedError: 'at least 1 character' },
           { data: { name: 'Table', gameType: 'INVALID', smallBlind: 10, bigBlind: 20, minBuyIn: 100, maxBuyIn: 1000, maxPlayers: 9 }, expectedError: 'Invalid' },
-          { data: { name: 'Table', gameType: GameType.TEXAS_HOLDEM, smallBlind: -10, bigBlind: 20, minBuyIn: 100, maxBuyIn: 1000, maxPlayers: 9 }, expectedError: 'positive' },
-          { data: { name: 'Table', gameType: GameType.TEXAS_HOLDEM, smallBlind: 10, bigBlind: 20, minBuyIn: 100, maxBuyIn: 1000, maxPlayers: 1 }, expectedError: 'too small' },
-          { data: { name: 'Table', gameType: GameType.TEXAS_HOLDEM, smallBlind: 10, bigBlind: 20, minBuyIn: 100, maxBuyIn: 1000, maxPlayers: 10 }, expectedError: 'too small' },
+          { data: { name: 'Table', gameType: GameType.TEXAS_HOLDEM, smallBlind: -10, bigBlind: 20, minBuyIn: 100, maxBuyIn: 1000, maxPlayers: 9 }, expectedError: 'greater than 0' },
+          { data: { name: 'Table', gameType: GameType.TEXAS_HOLDEM, smallBlind: 10, bigBlind: 20, minBuyIn: 100, maxBuyIn: 1000, maxPlayers: 1 }, expectedError: 'greater than or equal to 2' },
+          { data: { name: 'Table', gameType: GameType.TEXAS_HOLDEM, smallBlind: 10, bigBlind: 20, minBuyIn: 100, maxBuyIn: 1000, maxPlayers: 10 }, expectedError: 'less than or equal to 9' },
         ]
       );
     });
@@ -200,7 +203,7 @@ describe('Table API Contract Tests', () => {
 
     it('should create table successfully', async () => {
       const tableConfig = {
-        name: 'High Stakes Table',
+        name: 'High Stakes Table', gameFormat:'cash', bettingStructure:'no_limit',
         gameType: GameType.TEXAS_HOLDEM,
         smallBlind: 50,
         bigBlind: 100,
@@ -262,7 +265,7 @@ describe('Table API Contract Tests', () => {
 
     it('should create password-protected table', async () => {
       const tableConfig = {
-        name: 'Private Table',
+        name: 'Private Table', gameFormat:'cash', bettingStructure:'no_limit',
         gameType: GameType.TEXAS_HOLDEM,
         smallBlind: 10,
         bigBlind: 20,
@@ -298,7 +301,7 @@ describe('Table API Contract Tests', () => {
 
   describe('GET /api/tables/:tableId', () => {
     it('should return table state', async () => {
-      const tableId = 'test-table-id';
+      const tableId = crypto.randomUUID();
       const request = createMockRequest({
         method: 'GET',
         url: `http://localhost/api/tables/${tableId}`,
@@ -307,19 +310,19 @@ describe('Table API Contract Tests', () => {
 
       const mockTableState = {
         tableId,
-        config: createTestTable(),
+        config: createTestTable({id:tableId,gameType:GameType.TEXAS_HOLDEM,gameFormat:'cash',bettingStructure:'no_limit'}),
         playerCount: 2,
         isActive: true,
         currentGame: {
-          id: 'game-id',
+          id: crypto.randomUUID(),
           phase: GamePhase.PRE_FLOP,
           pot: 30,
           currentBet: 20,
           dealerPosition: 0,
         },
         players: [
-          { id: 'player1', username: 'player1', chipCount: 980, seatNumber: 0, isActive: true },
-          { id: 'player2', username: 'player2', chipCount: 990, seatNumber: 2, isActive: true },
+          { id: crypto.randomUUID(), username: 'player1', chipCount: 980, seatNumber: 0, isActive: true },
+          { id: crypto.randomUUID(), username: 'player2', chipCount: 990, seatNumber: 2, isActive: true },
         ],
       };
 
@@ -364,18 +367,12 @@ describe('Table API Contract Tests', () => {
       expectErrorResponse(body, '404', /Table not found/);
     });
 
-    it('should require table ID parameter', async () => {
-      const request = createMockRequest({
-        method: 'GET',
-        url: 'http://localhost/api/tables/',
-        params: {},
-      });
-
-      const response = await router.handle(request);
-      const body = await response.json();
-
-      expect(response.status).toBe(400);
-      expectErrorResponse(body, '400', /Table ID required/);
+    it('does not forward a supplied identity to a club table without a token',async()=>{
+      const request=createMockRequest({method:'GET',url:'http://localhost/api/tables/club',headers:{'X-Player-ID':'owner'}});
+      const fetchState=(request.env as any).GAME_TABLES.get().fetch;
+      fetchState.mockResolvedValueOnce(Response.json({error:'Table not found'},{status:404}));
+      expect((await router.handle(request)).status).toBe(404);
+      expect(fetchState.mock.calls[0][1].headers['X-Player-ID']).toBe('');
     });
   });
 
@@ -387,8 +384,8 @@ describe('Table API Contract Tests', () => {
           buyIn: 500,
         },
         [
-          { data: { buyIn: 0 }, expectedError: 'positive' },
-          { data: { buyIn: -100 }, expectedError: 'positive' },
+          { data: { buyIn: 0 }, expectedError: 'greater than 0' },
+          { data: { buyIn: -100 }, expectedError: 'greater than 0' },
           { data: {}, expectedError: 'Required' },
         ]
       );
@@ -457,7 +454,7 @@ describe('Table API Contract Tests', () => {
       // Mock durable object response
       const mockEnv = request.env as any;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
-        new Response('Table is full', { status: 400 })
+        Response.json({error:'Table is full'}, { status: 400 })
       );
 
       const response = await router.handle(request);
@@ -479,7 +476,7 @@ describe('Table API Contract Tests', () => {
       // Mock durable object response
       const mockEnv = request.env as any;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
-        new Response('Insufficient funds', { status: 400 })
+        Response.json({error:'Insufficient funds'}, { status: 400 })
       );
 
       const response = await router.handle(request);
@@ -616,8 +613,8 @@ describe('Table API Contract Tests', () => {
       const response = await router.handle(request);
       const body = await response.json();
 
-      expect(response.status).toBe(400);
-      expectErrorResponse(body, '400', /Table ID is required/);
+      expect(response.status).toBe(404);
+      expectErrorResponse(body, '404', /not found/i);
     });
   });
 
@@ -631,7 +628,7 @@ describe('Table API Contract Tests', () => {
         },
         [
           { data: { action: 'INVALID' }, expectedError: 'Invalid' },
-          { data: { action: 'BET', amount: -100 }, expectedError: 'nonnegative' },
+          { data: { action: 'BET', amount: -100 }, expectedError: 'greater than or equal to 0' },
           { data: {}, expectedError: 'Required' },
         ]
       );

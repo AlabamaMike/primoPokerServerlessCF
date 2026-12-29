@@ -7,7 +7,7 @@ module.exports = {
   testMatch: ['**/*.test.ts', '**/*.spec.ts'],
   testPathIgnorePatterns: [
     '/node_modules/',
-    '/__tests__/contracts/',  // Skip contract tests (need proper contract testing framework)
+    '/__tests__/contracts/(?!table[.]contract[.]test[.]ts$)',  // Other legacy contract fixtures require migration.
     'wallet-routes.test.ts',   // Skipping due to timeout issues (needs async debugging)
     'wallet-api.test.ts',      // Skipping due to timeout issues
     'wallet-audit-logs.test.ts', // Skipping due to timeout issues

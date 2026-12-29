@@ -169,8 +169,8 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
     const limited = await db
       .prepare(
         `INSERT INTO club_limits VALUES(?,?,1) ON CONFLICT(player) DO UPDATE SET
-    attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END,window=excluded.window
-    WHERE window<>excluded.window OR attempts<30 RETURNING attempts`
+    attempts=CASE WHEN minute_bucket=excluded.minute_bucket THEN attempts+1 ELSE 1 END,minute_bucket=excluded.minute_bucket
+    WHERE minute_bucket<>excluded.minute_bucket OR attempts<30 RETURNING attempts`
       )
       .bind(player, minute)
       .first();

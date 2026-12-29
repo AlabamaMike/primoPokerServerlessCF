@@ -27,5 +27,5 @@ CREATE TABLE IF NOT EXISTS club_rooms (
 );
 CREATE INDEX IF NOT EXISTS club_rooms_status ON club_rooms(club,closed,created);
 CREATE TABLE IF NOT EXISTS club_limits (
- player TEXT PRIMARY KEY, window INTEGER NOT NULL, attempts INTEGER NOT NULL
+ player TEXT PRIMARY KEY, minute_bucket INTEGER NOT NULL, attempts INTEGER NOT NULL
 );

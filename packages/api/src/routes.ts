@@ -149,6 +149,8 @@ export class PokerAPIRoutes {
     this.router.all('/api/notes/*', auth, playerNotesRoutes.handle);
 
     // Profile routes - mount the sub-router
+    this.router.get('/api/challenges', profileRoutes.handle);
+    this.router.get('/api/players/me/challenges', profileRoutes.handle);
     this.router.get('/api/achievements', profileRoutes.handle);
     this.router.get('/api/players/me/progression', profileRoutes.handle);
     this.router.all('/api/profiles/*', profileRoutes.handle);

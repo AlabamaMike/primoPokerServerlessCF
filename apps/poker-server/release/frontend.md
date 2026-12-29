@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 6D challenges and rewards](phase-6d.md) covers daily, weekly and seasonal goals, titles and avatar frames.
+
 [Phase 6C hand replay](phase-6c.md) covers personal cards, decision history and equity.
 
 [Phase 6B advanced player statistics](phase-6b.md) covers private position, aggression and performance reports.

@@ -150,6 +150,7 @@ module.exports = function register(test, LobbyDirectory) {
     const submit=data=>lobby.fetch(new Request('https://internal/activity',{method:'PUT',body:JSON.stringify({room:'cash',results:[],online:[],...data})}));
     const original=await read();
     assert.equal(original.totals.cashHands,9);
+    assert.equal(original.challenges,undefined);
     assert.equal(original.totals.tournamentsWon,1);
     assert.equal(original.earned['first-hand'],null);
     assert.equal(original.earned['tournament-winner'],null);
@@ -161,6 +162,10 @@ module.exports = function register(test, LobbyDirectory) {
     await submit({room:'old',event:{...event,revision:6}});
     const result=await read();
     assert.equal(result.totals.cashHands,10);
+    assert.equal(result.challenges.stars,1);
+    assert.deepEqual(Object.keys(result.challenges.earned),['regular']);
+    assert.equal(result.challenges.earned.regular,now);
+    assert.deepEqual(alerts[0].cosmeticIds,['regular']);
     assert.equal(result.totals.tournamentsPlayed,1);
     assert.equal(result.earned['ten-hands'],now);
     assert.equal(alerts.length,1);
@@ -173,6 +178,13 @@ module.exports = function register(test, LobbyDirectory) {
     db.exec('DROP TRIGGER reject_save');
     await submit({results:[{...r,hand:2}]});
     assert.equal((await read()).totals.cashHands,11);
-    assert.equal(alerts.length,1);
+    assert.equal((await read()).challenges.stars,2);
+    assert.equal(alerts.length,2);
+    assert.deepEqual(alerts[1].badges,[]);
+    assert.deepEqual(alerts[1].cosmeticIds,['ember']);
+    assert.equal(alerts[1].challengeCompletions[0].id,'daily-pots');
+    await submit({results:[{...r,hand:2}]});
+    assert.equal((await read()).challenges.stars,2);
+    assert.equal(alerts.length,2);
   });
 };

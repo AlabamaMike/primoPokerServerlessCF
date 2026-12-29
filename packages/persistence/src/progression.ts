@@ -1,3 +1,4 @@
+import { advanceChallenges, newChallenges, type ChallengeState } from './challenges';
 // Private account totals. Only the lobby's committed cash and finish records
 // can advance them. An award never authorizes a wallet or standings write.
 type Totals = {
@@ -85,13 +86,15 @@ export const progressionRules = {
   levelStep: 100,
   achievements,
 };
-type Progress = { totals: Totals; earned: Record<string, number | null> };
+type Progress = { challenges?: ChallengeState; totals: Totals; earned: Record<string, number | null> };
 export type ProgressNotice = {
   player: string;
   xp: number;
   level: number;
   levelUp: boolean;
   badges: string[];
+  challengeCompletions?: {id: string; startsAt: number}[];
+  cosmeticIds?: string[];
 };
 function levelInfo(t: Totals) {
   const xp = Object.entries(progressionRules.xp).reduce(
@@ -164,14 +167,15 @@ export function credit(
   const previous = levelInfo(row.totals).level;
   for (const key of Object.keys(delta) as (keyof Totals)[]) row.totals[key] += delta[key]!;
   const badges = unlock(row, time);
+  const rewards = advanceChallenges(row.challenges ??= newChallenges(), time, delta, Date.now());
   const { xp, level } = levelInfo(row.totals);
   sql.exec(
     'INSERT INTO player_progress VALUES(?,?) ON CONFLICT(player) DO UPDATE SET data=excluded.data',
     player,
     JSON.stringify(row)
   );
-  if (badges.length || level > previous)
-    alerts.push({ player, xp, level, levelUp: level > previous, badges });
+  if (badges.length || level > previous || rewards)
+    alerts.push({ player, xp, level, levelUp: level > previous, badges, ...rewards });
 }
 export function readProgress(sql: SqlStorage, player: string) {
   return load(sql, player);

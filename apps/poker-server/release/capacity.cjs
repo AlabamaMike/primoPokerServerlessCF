@@ -258,6 +258,22 @@ async function main() {
         (Date.now() - start) / 1000,
         JSON.stringify(metrics())
       );
+      // Each disposable account was dealt exactly one hand per round.
+      // Check permanent ownership and avoid assuming that no UTC reset ran.
+      if (count >= 10) {
+        await parallel(clients, 5, async user => {
+          const board = await api('players/me/challenges', user);
+          const weekly = board.objectives.find(o => o.id === 'weekly-hands');
+          const seasonal = board.objectives.find(o => o.id === 'season-hands');
+          check(board.inventory.filter(c => c.id === 'regular').length === 1, 'Missing daily title');
+          if (weekly.startsAt <= start) {
+            check(weekly.current === count && weekly.remaining === 0, 'Weekly credit mismatch');
+            check(board.inventory.filter(c => c.id === 'tidal').length === 1, 'Weekly reward mismatch');
+          }
+          if (seasonal.startsAt <= start) check(seasonal.current === count, 'Seasonal credit mismatch');
+        });
+        console.log('PASS challenge totals and unique cosmetic rewards across', clients.length, 'funded seats');
+      }
       return;
     }
     for (const target of [100, 500, 1000].filter(n => n <= max)) {

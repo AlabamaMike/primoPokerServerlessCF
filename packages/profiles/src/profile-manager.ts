@@ -11,6 +11,7 @@ export interface PlayerProfile {
   statistics?: ProfileStatistics | undefined;
   achievements?: Achievement[] | undefined;
   featuredBadgeIds?: string[] | undefined;
+  equippedCosmetics?: { title: string | null; frame: string | null } | undefined;
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date;
@@ -105,6 +106,7 @@ export interface PublicPlayerProfile {
   statistics?: ProfileStatistics | undefined;
   achievements?: Achievement[] | undefined;
   featuredBadgeIds?: string[] | undefined;
+  equippedCosmetics?: { title: string | null; frame: string | null } | undefined;
 }
 
 /**
@@ -235,6 +237,7 @@ export class ProfileManager {
       publicProfile.statistics = profile.statistics;
       publicProfile.achievements = profile.achievements;
       publicProfile.featuredBadgeIds = profile.featuredBadgeIds;
+      publicProfile.equippedCosmetics = profile.equippedCosmetics;
     }
 
     return publicProfile;

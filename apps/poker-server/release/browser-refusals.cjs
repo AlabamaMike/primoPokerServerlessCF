@@ -55,6 +55,9 @@ async function check(origin) {
     assert.equal(new URL(page.url()).origin, url.origin);
     await page.evaluate(
       async ({ token, tableId }) => {
+        const board = await fetch('/api/players/me/challenges', {headers:{Authorization:'Bearer '+token}});
+        if(!board.ok || !board.headers.get('cache-control')?.includes('no-store') || (await board.json()).data.stars!==0)
+          throw Error('Invalid private challenge response in browser');
         const report = await fetch('/api/players/me/statistics/advanced?days=7', {
           headers: {Authorization: 'Bearer ' + token}
         });

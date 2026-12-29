@@ -105,6 +105,12 @@ module.exports = async function leagues({ origin, request, staff, roles, registe
   for (const u of users) {
     const won = u.id === final.champion.playerId;
     const progress = await request('players/me/progression', u);
+    const board=await request('players/me/challenges',u);
+    assert.equal(board.stars,won?2:1);
+    assert.deepEqual(board.inventory.map(c=>c.id),won?['contender','crown']:['contender']);
+    assert.equal(board.objectives.find(o=>o.id==='season-events').current,1);
+    assert.equal(board.objectives.find(o=>o.id==='weekly-event').remaining,0);
+    assert.equal(board.objectives.find(o=>o.id==='daily-deal').current,0);
     assert.equal(progress.totals.leagueEvents, 1);
     assert.equal(progress.totals.cashHands, 0);
     assert.equal(progress.totals.tournamentsPlayed, 1);
@@ -121,6 +127,7 @@ module.exports = async function leagues({ origin, request, staff, roles, registe
     );
     assert.equal(inbox.filter(i => i.detail.levelUp).length, Number(won));
   }
+  console.log('PASS weekly tournament and seasonal payout cosmetics, no cash credit or cancelled event credit');
   console.log('PASS completed tournament XP, level-up and season champion after archive');
   const usage = (await staff(path, roles.admin)).usage;
   const review = usage.seasons[0];

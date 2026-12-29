@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 6D challenges and rewards](phase-6d.md) covers daily, weekly and seasonal goals, titles and avatar frames.
+
 [Phase 6C hand replay](phase-6c.md) covers personal cards, decision history and equity.
 
 [Phase 6B advanced player statistics](phase-6b.md) covers private position, aggression and performance reports.
@@ -63,3 +65,8 @@ See [Cloudflare Email Sending](email.md) for staging setup, delivery monitoring 
 ## Phase 5A
 
 See the [player inbox and notification guide](phase-5a.md) for the lobby socket, read receipts, quiet mode, public seat alerts, administrator notices and delivery measurements.
+
+## Remaining Phase 6 roadmap
+
+- **6E · Scalability and cost optimization**. Expand concurrency tests, optimize storage and lower Cloudflare costs.
+- **6F · Production readiness**. Exercise disaster recovery, review security and validate launch readiness.

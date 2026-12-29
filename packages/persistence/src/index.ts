@@ -135,3 +135,5 @@ export * from './lobby-directory';
 export { sendWallet } from './signed-wallet';
 export { progressionRules, progressionView } from './progression';
 export type { ProgressNotice } from './progression';
+
+export { challengeBoard, challengeCatalog, cosmetics } from './challenges';

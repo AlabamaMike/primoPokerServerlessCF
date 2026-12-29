@@ -61,13 +61,12 @@ async function current(stage, staff = false) {
 }
 // Test the real upgrade boundary on staging. The probe gets no deployment
 // credentials. Its ready signal means two funded seats have an active hand.
-async function stagingUpgrade(sha, publish) {
-  const settings = await request({
-    method: 'GET',
-    path: base + '/workers/scripts/' + name(true) + '/settings',
-  });
+async function stagingUpgrade(sha, versionId, publish) {
   const expected = sha.slice(0, 12);
-  if (settings.result.bindings.find(b => b.name === 'VERSION')?.text === expected) return publish();
+  const get = async path => (await request({ method: 'GET', path })).result;
+  const target = base + '/workers/scripts/' + name(true);
+  if ((await require('./rollout.cjs').activeRelease(get, target, versionId)) === expected)
+    return publish();
   const child = fork(__dirname + '/staging.cjs', ['stage', 'redeploy', expected], {
     cwd: __dirname,
     env: { PATH: process.env.PATH },
@@ -241,7 +240,7 @@ async function release() {
   if (!alreadyLive) {
     const query = await operationsDB(request, base, true, stage);
     await uploadObserver(request, base, true, observerJS, sha);
-    console.log(await stagingUpgrade(sha, () => upload(request, base, true, js, sha, stage)));
+    console.log(await stagingUpgrade(sha, stage, () => upload(request, base, true, js, sha, stage)));
     await schedule(true);
     console.log(await uploadConsole(request, base, true, consoleJS, consoleSHA, consoleStage));
     await ready(true, sha);

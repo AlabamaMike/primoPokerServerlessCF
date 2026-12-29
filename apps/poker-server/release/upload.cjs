@@ -52,6 +52,7 @@ async function upload(request, base, stage, js, sha, expectedVersion, testRecipi
     throw Error('Set a controlled staging inbox before release');
   if (
     find('VERSION')?.text === sha.slice(0, 12) &&
+    (await require('./rollout.cjs').activeRelease(get, target, expectedVersion)) === sha.slice(0, 12) &&
     currentMail &&
     JSON.stringify(currentMail.allowed_sender_addresses?.slice().sort()) ===
       JSON.stringify(allowed_sender_addresses.slice().sort()) &&

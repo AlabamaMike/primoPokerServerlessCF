@@ -80,7 +80,7 @@ export interface GameTableState {
   totals?: TableSummary['totals']
   results?: Result[]
   tournament?: SitAndGo
-  actions?: { playerId: string; phase: string; action: string; chips: number; raised: boolean; automatic: boolean }[]
+  actions?: { playerId: string; phase: string; action: string; chips: number; raised: boolean; automatic: boolean; decisionMs?: number }[]
   actionsTruncated?: boolean
   retryActivity?: number
   nextHand?: number

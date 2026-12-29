@@ -272,7 +272,15 @@ export function foldOnExit(t: Table, p: Seat) {
 
 function recordAction(t: Table, playerId: string, action: string, chips: number, automatic: boolean, raised = false) {
   const actions = t.actions ??= []
-  if (actions.length < (t.tournament?.boards ? 40 : 128)) actions.push({ playerId, action, chips, raised, phase: t.game!.phase, automatic })
+  // Use the authoritative turn clock, including network delay. Forced actions
+  // and historical turns without a deadline aren't player timing samples.
+  const deadline = t.game!.deadline
+  const budget = 1000 * Math.max(1, Math.min(120, t.config.timeBank || 30))
+  const ms = deadline && !automatic ? Date.now() - (deadline - budget) : -1
+  if (actions.length < (t.tournament?.boards ? 40 : 128)) actions.push({
+    playerId, action, chips, raised, phase: t.game!.phase, automatic,
+    ...(ms >= 0 && ms < budget ? { decisionMs: ms } : {}),
+  })
   else t.actionsTruncated = true
 }
 

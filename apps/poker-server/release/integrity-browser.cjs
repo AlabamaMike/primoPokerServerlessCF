@@ -1,0 +1,76 @@
+// Use the disposable staff session in a fresh browser. Never pass Cloudflare
+// credentials to Chromium or print the cookie, hand data or staff identity.
+const { chromium } = require('playwright-core');
+const { existsSync } = require('node:fs');
+const assert = require('node:assert/strict');
+
+module.exports = async function consoleCheck(ops, account, player) {
+  assert(
+    ops.hostname === '127.0.0.1' ||
+      ops.origin === 'https://primo-poker-admin-staging.alabamamike.workers.dev'
+  );
+  const executablePath = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].find(p => existsSync(p));
+  const browser = await chromium.launch({ executablePath, env: { PATH: process.env.PATH } });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(12000);
+    const errors = [];
+    page.on('pageerror', () => errors.push('Error'));
+    if (ops.hostname === '127.0.0.1') {
+      // Local Miniflare serves HTTP. Scope this test cookie to the console API.
+      await page.route(ops.origin + '/api/admin/**', async route => {
+        const response = await route.fetch({
+          headers: { cookie: account.cookie },
+          maxRedirects: 0,
+        });
+        await route.fulfill({ response });
+      });
+    } else
+      await page
+        .context()
+        .addCookies([
+          {
+            name: '__Host-primo_staff',
+            value: account.cookie.split('=')[1],
+            url: ops.origin + '/',
+            secure: true,
+            httpOnly: true,
+            sameSite: 'Strict',
+          },
+        ]);
+    await page.goto(ops.origin);
+    const click = name => page.getByRole('button', { name, exact: true }).click();
+    await click('Integrity');
+    await page.getByText('Investigation queue', { exact: true }).waitFor();
+    await click('Thresholds');
+    await page.getByLabel('Alert score').waitFor();
+    await page.locator('#search').fill(player);
+    await Promise.all([
+      page.waitForResponse(r => r.url().includes('/integrity/review?') && r.url().includes(player)),
+      click('Refresh'),
+    ]);
+    await page.locator('#rows').getByRole('button', { name: player, exact: true }).click();
+    await page
+      .locator('#detail')
+      .getByRole('button', { name: /^Replay / })
+      .first()
+      .click();
+    await page.getByText('Hand replay', { exact: true }).waitFor();
+    await click('Next step');
+    await page.getByText(/^Action 1 of /).waitFor();
+    await click('Settlement');
+    await page.locator('#detail').getByText('Net', { exact: true }).waitFor();
+    await click('Back to review');
+    await page.locator('#detail').getByText('Open private investigation').waitFor();
+    assert.equal(errors.length, 0);
+    console.log(
+      'PASS Chromium investigation queue, thresholds, filtered signals and stepwise staff replay'
+    );
+  } finally {
+    await browser.close();
+  }
+};

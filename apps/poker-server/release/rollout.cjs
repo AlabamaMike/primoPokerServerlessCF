@@ -10,7 +10,7 @@ async function activeRelease(get, target, versionId) {
 // Different edges can answer consecutive requests during propagation. Require
 // a stable window within the funded turn. Never retry game actions or assertions.
 async function waitForRollout(ready, pause, now = Date.now) {
-  const deadline = now() + 65000;
+  const deadline = now() + 90000;
   let since;
   let passes = 0;
   while (now() < deadline) {

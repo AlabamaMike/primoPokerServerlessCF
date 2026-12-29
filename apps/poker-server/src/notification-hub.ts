@@ -1,3 +1,4 @@
+import { initializeReview, review } from './integrity';
 import {
   LobbyDirectory as Directory,
   type TableSummary,
@@ -21,6 +22,7 @@ export class LobbyDirectory extends Directory {
     private readonly env: InboxEnv
   ) {
     super(state);
+    initializeReview(this.sql);
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS quiet_delivery(player TEXT PRIMARY KEY, due INTEGER NOT NULL)'
     );
@@ -288,6 +290,10 @@ export class LobbyDirectory extends Directory {
   }
   async fetch(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
+    if (path === '/staff/integrity' && req.method === 'POST') {
+      const input = await req.json<Parameters<typeof review>[1]>();
+      return this.state.storage.transactionSync(() => review(this.sql, input));
+    }
     if (path === '/club') {
       // Only the authenticated player and staff services supply the roster.
       const { id, players } = await req.json<{ id: string; players: string[] }>();

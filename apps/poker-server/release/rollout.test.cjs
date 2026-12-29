@@ -40,7 +40,7 @@ test('a missing route times out and unexpected failures propagate immediately', 
     ),
     /stabilize/
   );
-  assert.equal(clock, 65000);
+  assert.equal(clock, 90000);
   await assert.rejects(
     waitForRollout(async () => {
       throw Error('invalid status');

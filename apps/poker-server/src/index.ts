@@ -242,6 +242,11 @@ export default {
         ctx.waitUntil(capture(env));
         break;
       case '*/10 * * * *':
+        ctx.waitUntil(lobby(env).fetch('https://internal/staff/integrity', {
+          method: 'POST', body: JSON.stringify({ mode: 'scheduled' })
+        }).then(response => {
+          if (!response.ok) throw Error('Integrity scan unavailable');
+        }));
         ctx.waitUntil(runCalendar(env));
         ctx.waitUntil(reminders(env));
         break;

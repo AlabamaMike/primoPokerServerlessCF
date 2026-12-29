@@ -73,10 +73,22 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
     bigBlind: 2,
     timeBank: 90,
   };
-  await request('tables', d, config, 403);
+  assert.equal((await request('tables', d, config, 403)).code, 'CLUB_FORBIDDEN');
+  assert.equal(
+    (await request('tables', a, { ...config, password: 'invalid' }, 400)).code,
+    'CLUB_PASSWORD_UNSUPPORTED'
+  );
   const { tableId } = await request('tables', b, config);
   const table = 'tables/' + tableId;
   await request(table, null, null, 404);
+  assert.equal(
+    (await request('notifications/watch', c, { tableId, enabled: true }, 404)).code,
+    'TABLE_UNAVAILABLE'
+  );
+  assert.equal(
+    (await request('notifications/invite', b, { tableId, playerId: c.id }, 404)).code,
+    'TABLE_UNAVAILABLE'
+  );
   await request(table, outsider, null, 404);
   await request(table + '/seats', outsider, null, 404);
   await request(table + '/join', outsider, { buyIn: 100 }, 404);
@@ -111,6 +123,27 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
   try {
     await connect(outsider, 404);
     const spectator = await connect(d, 101);
+    const inbox = new WebSocket(
+      origin.origin.replace(/^http/, 'ws') + '/api/notifications/socket',
+      ['primo.notifications.v1', d.token]
+    );
+    sockets.push(inbox);
+    const frames = [];
+    inbox.on('message', data => frames.push(JSON.parse(data)));
+    inbox.on('error', () => {});
+    async function received(test) {
+      for (let i = 0; i < 100; i++) {
+        if (frames.some(test)) return;
+        await sleep(80);
+      }
+      throw Error('Missing club notification');
+    }
+    await received(m => m.type === 'notification_sync');
+    await op('role', a, { ...player(d), role: 'moderator' });
+    await received(m => m.type === 'club_changed' && m.action === 'role' && m.clubId === id);
+    frames.length = 0;
+    await op('role', a, { ...player(d), role: 'member' });
+    await received(m => m.type === 'club_changed' && m.action === 'role' && m.silent);
     assert((await lobby(b)).members.find(p => p.playerId === d.id).isOnline);
     for (const u of [a, c]) await request(table + '/join', u, { buyIn: 100 });
     assert.equal((await wallet(c)).pending, 100);
@@ -119,7 +152,7 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
     assert.deepEqual((await request(table + '/seats', a)).availableSeats, []);
     assert.equal((await lobby(b)).tables[0].inputs, undefined);
     await request(table + '/close', b, {}, 409);
-    await op('archive', a, {}, 409);
+    assert.equal((await op('archive', a, {}, 409)).code, 'CLUB_GAMES_OPEN');
     await request(table + '/action', a.id === state.activePlayerId ? a : c, { action: 'fold' });
     assert(!spectator.frames.some(m => m.type === 'hole_cards'));
     await request(table + '/leave', c, {});
@@ -136,6 +169,7 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
     assert((await op('ban', b, player(d))).synchronized);
     assert.equal(await Promise.race([spectator.closed, sleep(35000, 0, { ref: false })]), 4003);
     assert(spectator.frames.some(m => m.type === 'club_access_revoked'));
+    await received(m => m.type === 'club_changed' && m.action === 'ban');
     await request('clubs/join', d, { code: joinCode }, 404);
     await request(table, d, null, 404);
     await op('unban', b, player(d));
@@ -143,6 +177,9 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
     await op('accept', d);
     await request(table + '/join', d, { buyIn: 50 });
     await op('remove', c, player(d));
+    await received(
+      m => m.type === 'club_changed' && m.action === 'remove' && Number.isInteger(m.unread)
+    );
     assert.equal((await wallet(d)).pending, 0);
     assert.equal((await wallet(d)).balance, 10000);
   } finally {
@@ -168,7 +205,11 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
   );
   for (const u of [a, b]) await request(tour + '/register', u, {});
   assert((await lobby(c)).tournaments.some(t => t.id === event.id && t.registered === 2));
-  await request(tour + '/pause', c, {}, 403);
+  assert.equal((await request(tour, b)).canManage, true);
+  assert.equal((await request(tour + '/registrations', c)).canManage, false);
+  assert.equal((await lobby(c)).tournaments.find(t => t.id === event.id).canManage, false);
+  assert.equal((await lobby(b)).tournaments.find(t => t.id === event.id).canManage, true);
+  assert.equal((await request(tour + '/pause', c, {}, 403)).code, 'CLUB_FORBIDDEN');
   await request(tour + '/pause', b, {});
   await request(tour + '/resume', b, {});
   await request(table + '/join', c, { buyIn: 100 });
@@ -230,6 +271,25 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
   await op('archive', b);
   await request(route, c, null, 404);
   assert((await staff(route, admin)).history.some(h => h.action === 'transfer'));
+  // Use an isolated owner. No other player receives the test room notices.
+  const owned = [];
+  for (let i = 0; i < 10; i++)
+    owned.push((await request('clubs', outsider, { name: name + ' ' + i })).id);
+  assert.equal((await request('clubs', outsider, { name }, 409)).code, 'CLUB_OWNERSHIP_LIMIT');
+  const hosted = { ...config, clubId: owned[0] };
+  const rooms = [];
+  for (let i = 0; i < 20; i++) rooms.push((await request('tables', outsider, hosted)).tableId);
+  assert.equal((await request('tables', outsider, hosted, 409)).code, 'CLUB_GAME_LIMIT');
+  assert.equal(
+    (await request('tournaments', outsider, { name, clubId: owned[0], buyIn: 100 }, 409)).code,
+    'CLUB_GAME_LIMIT'
+  );
+  for (const room of rooms)
+    assert.equal((await request('tables/' + room + '/close', outsider, {})).closed, true);
+  for (const key of owned) await request('clubs/' + key + '/archive', outsider, {});
+  console.log(
+    'PASS ownership and open-room caps for cash and tournaments, all test clubs archived'
+  );
   console.log(
     'PASS private tournaments, club usage, suspension refunds, restoration, final prizes, transfer and archive'
   );

@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 5B.1 integration changes](phase-5b1.md) cover silent updates, browser errors, seat watches and API validation.
+
 [Phase 5B private clubs and home games](phase-5b.md) covers the player API, game access, notifications and staff console.
 
 [Production health](https://primo-poker-server.alabamamike.workers.dev/api/health) and [staging health](https://primo-poker-server-staging.alabamamike.workers.dev/api/health) expose the deployed bundle digest prefix in `data.version`. Check the host the browser calls.
@@ -46,7 +48,7 @@ All friend routes require an access token. Refresh both lists after a change.
 | Outgoing | `GET /api/friends/requests/sent` | `data.requests[]` contains the recipient. Aliases include `/sent` and `/outgoing` under `/api/friends`. |
 | Withdraw | `DELETE /api/friends/<friendshipId>` | The sender receives `data.outcome` equal to `withdrawn` on cancellation or `removed` for an accepted friendship. Recipients use reject or decline. |
 | Respond | `POST /api/friends/<friendshipId>/accept` or `/reject` (also `/decline`) with `{}` | Only the recipient can respond. A rejected invitation can be sent again with a new ID. |
-| List | `GET /api/friends` | `data.friends[]` includes `userId`, `username` and `friendshipId`. The display name here uses the account username. |
+| List | `GET /api/friends` | `data.friends[]` includes `userId`, `username` and `friendshipId`. Read `displayName` for the public profile name with a username fallback. |
 | Remove | `DELETE /api/friends/<userId>` | Also accepts `friendshipId`. An unknown or unrelated ID returns 404. |
 
 Self-invites and malformed requests return 400. Blocked invitations return 403. Unknown players, stale invitations and invitations belonging to another recipient return 404. A pending invitation in either direction or an existing friendship returns 409 with `FRIENDSHIP_CONFLICT`. Check incoming requests before inviting again.
@@ -92,7 +94,7 @@ Cash tables accept `texas_holdem` and `omaha` (High), with `no_limit` or `pot_li
 
 `GET /api/wallet/transactions` returns `data.transactions`. A new row's signed `amount` changes spendable chips. Its `balance` is the spendable amount after that change, equal to `totalBalance - frozenAmount`. For example, reserving 1,000 of 10,000 chips shows amount −1,000, balance 9,000, totalBalance 10,000 and frozenAmount 1,000. At settlement the amount is the chips returned, including any remaining stake. Use `tableId`, `tableName`, `tournament` and `description` to identify the event. Render names as text. Legacy rows without `totalBalance` recorded a gross balance and may lack names.
 
-On a deposit above the daily limit, read `error.code` as `"400"`. A conflicting idempotency key returns `"409"`. Both include `error.message`.
+On a deposit above the daily limit, read `error.code` as `DAILY_DEPOSIT_LIMIT` with `limit` and `resetAt` in UTC epoch milliseconds. A conflicting idempotency key returns `"409"`. Both include `error.message`.
 
 ## Scheduled and on-demand tournaments
 
@@ -122,7 +124,7 @@ Only `name` and `buyIn` are required. Default capacity is six entrants and the w
 
 ### Registration
 
-List public events with `GET /api/tournaments?status=registering&limit=20&offset=0`. Read current state with `GET /api/tournaments/{id}`. Cash lobby results exclude tournament tables. All operations below use the same event URL plus the indicated suffix and require authentication. Send an empty JSON object on POST unless a body is specified.
+When a scheduled event is full, `waitlistOpen` also requires a queue shorter than the field capacity. List public events with `GET /api/tournaments?status=registering&limit=20&offset=0`. Read current state with `GET /api/tournaments/{id}`. Cash lobby results exclude tournament tables. All operations below use the same event URL plus the indicated suffix and require authentication. Send an empty JSON object on POST unless a body is specified.
 
 | Method and suffix | Effect |
 | --- | --- |
@@ -137,13 +139,13 @@ List public events with `GET /api/tournaments?status=registering&limit=20&offset
 
 ### Table routing
 
-Use the same `tableId` for the entire tournament. Resolve a player's current `tableNumber` from `tables[].playerIds`, then read `GET /api/tables/{id}?table=2` for the second table. Numbers start at one. Spectators default to table one. Add `&table=2` to the socket URL or send `{"type":"spectate_table","payload":{"tableNumber":2}}`. Read `spectator_joined.payload.tableState` and discard cached snapshots for the old board. A missing board on switch returns `INVALID_TABLE_NUMBER`. A closed board falls back to one. Spectators receive public state only. Spectator chat is disabled during a live cash hand or running tournament (`SPECTATOR_CHAT_DISABLED`). Each player's existing socket follows their assignment, including moves to the final table. Request a state sync on reconnect. The action endpoint chooses the player's table from their authenticated identity. A disconnected player continues posting blinds. The clock checks when free and folds when facing a bet.
+Use the same `tableId` for the entire tournament. Resolve a player's current `tableNumber` from `tables[].playerIds`, then read `GET /api/tables/{id}?table=2` for the second table. The selection is the one-based position in the current list of tables. Cash spectators may select one. A cash switch to two returns `INVALID_TABLE_NUMBER`. Spectators default to table one. Add `&table=2` to the socket URL or send `{"type":"spectate_table","payload":{"tableNumber":2}}`. Read `spectator_joined.payload.tableState` and discard cached snapshots for the old board. A missing board on switch returns `INVALID_TABLE_NUMBER`. A closed board falls back to one. Spectators receive public state only. Spectator chat is disabled during a live cash hand or running tournament (`SPECTATOR_CHAT_DISABLED`). Each player's existing socket follows their assignment, including moves to the final table. Request a state sync on reconnect. The action endpoint chooses the player's table from their authenticated identity. A disconnected player continues posting blinds. The clock checks when free and folds when facing a bet.
 
 Eliminations appear before the next deal. During the delay between rounds the old table numbers may still be visible. Refresh assignments after each round and on a table 404. A retired table number returns 404 after consolidation.
 
 Use `creatorUsername` for the host. `registrationOpen` means a direct seat is available. `waitlistOpen` means a full scheduled event accepts more names. Both flags describe the event. Check the player's `registeredMe` and `waitlistPosition` separately. A paused, full or ineligible queue can return 409 “Waitlist unavailable”.
 
-A player's `tournament_moved` payload includes `eventId`, `round`, `fromTable`, `toTable` and `stateVersion`. The player's `tournament_eliminated` includes `eventId`, `round`, `tableNumber`, `playerId`, `place`, `prize` and `stateVersion`. On reconnect read the event's current assignments and finishes. Equal starting stacks eliminated in the same round share the affected prize slots. Display the supplied ranks.
+Only the moved player receives `tournament_moved`. Only the eliminated player receives `tournament_eliminated` for places below first. The `tournament_moved` payload includes `eventId`, `round`, `fromTable`, `toTable` and `stateVersion`. The player's `tournament_eliminated` includes `eventId`, `round`, `tableNumber`, `playerId`, `place`, `prize` and `stateVersion`. On reconnect read the event's current assignments and finishes. Equal starting stacks eliminated in the same round share the affected prize slots. Display the supplied ranks.
 
 Each table deals independently. All tables finish the round before balancing, consolidation and the next deal. The live `handNumber` counts rounds. Multi-table history identifies each hand by `gameId`, `round` and `tableNumber` with a tournament-wide completion sequence in `handNumber`. History retains up to 40 actions per multi-table hand and reports any truncation.
 
@@ -206,7 +208,7 @@ Reconnect with jittered backoff starting near 500 ms and capped at 8 s within th
 
 Table close 1008 carries “Seat expired”, “Message rate exceeded” or “Sync rate exceeded”. Close 1009 carries “Message too large” for binary or over 8,192 UTF-8 bytes. Close 4003 carries “Session expired” or “Account restricted”. Notification sockets have their own limits.
 
-On `account_restricted` stop reconnecting. After password proof, `POST /api/auth/login` can return 403 with `error.code` equal to `ACCOUNT_RESTRICTED`. The notice payload and login error both contain `restriction.type` (`ban` or `suspension`), `restriction.expiresAt` (Unix milliseconds or null) and `appealPath`. No tokens are issued. A generic 401 alone does not establish a restriction. Offer sign-in or appeal when the last frame was missed.
+Read `error.appealPath` alongside `error.restriction`. It is an API path for a POST request. On `account_restricted` stop reconnecting. After password proof, `POST /api/auth/login` can return 403 with `error.code` equal to `ACCOUNT_RESTRICTED`. The notice payload and login error both contain `restriction.type` (`ban` or `suspension`), `restriction.expiresAt` (Unix milliseconds or null) and `appealPath`. No tokens are issued. A generic 401 alone does not establish a restriction. Offer sign-in or appeal when the last frame was missed.
 
 ## Phase 4D player support and security
 

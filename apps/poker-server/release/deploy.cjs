@@ -257,6 +257,7 @@ async function release() {
   const tested = await current(true);
   if (!(await matches(true))) throw Error('Unexpected staging artifact');
   await runProbe(['staging.cjs', 'stage'], 480000);
+  await runProbe(['browser-refusals.cjs'], 90000);
   if (testedConsole !== (await current(true, true)) || tested !== (await current(true)))
     throw Error('Staging changed during tests');
   await ready(true, sha);

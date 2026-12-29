@@ -50,7 +50,7 @@ describe('LobbyTablesRoute', () => {
     const createMockTable = (id: number): LobbyTable => ({
       id: `table-${id}`,
       name: `Table ${id}`,
-      gameType: 'holdem',
+      gameType: 'texas_holdem',
       stakes: {
         smallBlind: id * 10,
         bigBlind: id * 20,
@@ -177,7 +177,7 @@ describe('LobbyTablesRoute', () => {
       expect(mockDurableObject.fetch).toHaveBeenCalledWith(
         'http://internal/tables',
         expect.objectContaining({
-          body: expect.stringContaining('"gameType":"holdem"'),
+          body: expect.stringContaining('"gameType":"texas_holdem"'),
         })
       );
     });
@@ -219,7 +219,7 @@ describe('LobbyTablesRoute', () => {
         json: async () => mockResponse,
       });
 
-      const request = createMockRequest('?cursor=abc123&limit=2');
+      const request = createMockRequest('?cursor=10&limit=2');
       const response = await route.handleGetTables(request);
 
       expect(response.status).toBe(200);
@@ -230,31 +230,16 @@ describe('LobbyTablesRoute', () => {
       expect(mockDurableObject.fetch).toHaveBeenCalledWith(
         'http://internal/tables',
         expect.objectContaining({
-          body: expect.stringContaining('"cursor":"abc123"'),
+          body: expect.stringContaining('"cursor":"10"'),
         })
       );
     });
 
-    it('should limit max results to 100', async () => {
-      const mockResponse: LobbyTablesResponse = {
-        tables: [],
-        pagination: { hasMore: false, total: 0 },
-      };
-
-      mockDurableObject.fetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => mockResponse,
-      });
-
-      const request = createMockRequest('?limit=200');
-      await route.handleGetTables(request);
-
-      expect(mockDurableObject.fetch).toHaveBeenCalledWith(
-        'http://internal/tables',
-        expect.objectContaining({
-          body: expect.stringContaining('"limit":100'),
-        })
-      );
+    it.each(['limit=101','limit=0','seats_available=x','seats_available=6-2','game_type=invalid','sort=nope','stakes=zzz','cursor=abc'])('rejects invalid query %s',async query=>{
+      const response=await route.handleGetTables(createMockRequest('?'+query));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({error:{field:query.split('=')[0],code:'INVALID_LOBBY_QUERY'}});
+      expect(mockDurableObject.fetch).not.toHaveBeenCalled();
     });
 
     it('should handle multiple filters and sorting', async () => {
@@ -275,7 +260,7 @@ describe('LobbyTablesRoute', () => {
         filters: {
           stakes: ['high'],
           seatsAvailable: '1-3',
-          gameType: 'holdem',
+          gameType: 'texas_holdem',
         },
         sort: {
           field: 'avgPot',
@@ -360,23 +345,5 @@ describe('LobbyTablesRoute', () => {
       expect(logger.clearContext).toHaveBeenCalled();
     });
 
-    it('should validate sort parameters', async () => {
-      const mockResponse: LobbyTablesResponse = {
-        tables: [],
-        pagination: { hasMore: false, total: 0 },
-      };
-
-      mockDurableObject.fetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => mockResponse,
-      });
-
-      // Invalid sort field should be ignored
-      const request = createMockRequest('?sort=invalid_desc');
-      await route.handleGetTables(request);
-
-      const [, init] = mockDurableObject.fetch.mock.calls[0];
-      expect(JSON.parse(init.body)).not.toHaveProperty('sort');
-    });
   });
 });

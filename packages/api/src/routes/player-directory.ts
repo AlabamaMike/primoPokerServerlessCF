@@ -9,7 +9,7 @@ import {
 
 export async function directory(req: IRequest, env: WorkerEnvironment) {
   const uid = req.user?.userId;
-  if (!uid) return error('Authentication required', 401);
+  if (!uid) return error('Authentication required', 401, 'AUTH_REQUIRED');
   const db = env.DB;
   const url = new URL(req.url);
   const params = url.searchParams;
@@ -18,26 +18,41 @@ export async function directory(req: IRequest, env: WorkerEnvironment) {
       const q = (params.get('q') ?? params.get('query') ?? params.get('search') ?? '').trim();
       const limit = Number(params.get('limit') ?? 20);
       if (q.length < 1 || q.length > 64 || !Number.isInteger(limit) || limit < 1 || limit > 50)
-        return error('Invalid query or limit');
-      const ns = (env as WorkerEnvironment & {PROFILE_DO: DurableObjectNamespace}).PROFILE_DO;
+        return error('Invalid query or limit', 400, 'INVALID_SEARCH');
+      const ns = (env as WorkerEnvironment & { PROFILE_DO: DurableObjectNamespace }).PROFILE_DO;
       const response = await ns.get(ns.idFromName('profiles')).fetch('http://internal/profiles');
-      if (!response.ok) return error('Profiles unavailable', 503);
-      const profiles = await response.json<Array<{
-        playerId:string; displayName:string; isPublic:boolean; deletedAt?:string;
-      }>>();
-      const names = new Map(profiles.filter(p => p.isPublic && !p.deletedAt)
-        .map(p => [p.playerId, p.displayName]));
-      const matches = [...names].filter(([,name]) => name.toLowerCase().includes(q.toLowerCase()))
+      if (!response.ok) return error('Profiles unavailable', 503, 'PROFILES_UNAVAILABLE');
+      const profiles = await response.json<
+        Array<{
+          playerId: string;
+          displayName: string;
+          isPublic: boolean;
+          deletedAt?: string;
+        }>
+      >();
+      const names = new Map(
+        profiles.filter(p => p.isPublic && !p.deletedAt).map(p => [p.playerId, p.displayName])
+      );
+      const matches = [...names]
+        .filter(([, name]) => name.toLowerCase().includes(q.toLowerCase()))
         .map(([id]) => id);
       // Apply block and self exclusions before LIMIT for both kinds of matches.
-      const rows = await db.prepare(
-        'SELECT id as playerId, username FROM players p WHERE id<>?1 AND ' +
-        '(instr(lower(username),lower(?2))>0 OR id IN (SELECT value FROM json_each(?3))) ' +
-        'AND NOT EXISTS(SELECT 1 FROM block_list WHERE ' +
-        '(blocker_id=?1 AND blocked_id=p.id) OR (blocked_id=?1 AND blocker_id=p.id)) ' +
-        'ORDER BY username COLLATE NOCASE, id LIMIT ?4'
-      ).bind(uid, q, JSON.stringify(matches), limit).all<{playerId:string;username:string}>();
-      return ok({players:rows.results.map(row => ({...row,displayName:names.get(row.playerId) ?? row.username}))});
+      const rows = await db
+        .prepare(
+          'SELECT id as playerId, username FROM players p WHERE id<>?1 AND ' +
+            '(instr(lower(username),lower(?2))>0 OR id IN (SELECT value FROM json_each(?3))) ' +
+            'AND NOT EXISTS(SELECT 1 FROM block_list WHERE ' +
+            '(blocker_id=?1 AND blocked_id=p.id) OR (blocked_id=?1 AND blocker_id=p.id)) ' +
+            'ORDER BY username COLLATE NOCASE, id LIMIT ?4'
+        )
+        .bind(uid, q, JSON.stringify(matches), limit)
+        .all<{ playerId: string; username: string }>();
+      return ok({
+        players: rows.results.map(row => ({
+          ...row,
+          displayName: names.get(row.playerId) ?? row.username,
+        })),
+      });
     }
     if (req.method === 'GET') {
       const rows = await db
@@ -51,7 +66,8 @@ export async function directory(req: IRequest, env: WorkerEnvironment) {
     }
     const body = await req.json<Record<string, unknown>>().catch(() => null);
     const id = req.params?.playerId ?? body?.blockedId ?? body?.playerId;
-    if (typeof id !== 'string' || !id || id === uid) return error('Invalid player');
+    if (typeof id !== 'string' || !id || id === uid)
+      return error('Invalid player', 400, 'INVALID_PLAYER');
     if (req.method === 'DELETE') {
       const result = await db
         .prepare('DELETE FROM block_list WHERE blocker_id=? AND blocked_id=?')
@@ -59,12 +75,13 @@ export async function directory(req: IRequest, env: WorkerEnvironment) {
         .run();
       return result.meta.changes
         ? ok({ blockedId: id, blocked: false })
-        : error('Block not found', 404);
+        : error('Block not found', 404, 'BLOCK_NOT_FOUND');
     }
     const reason = body?.reason ?? null;
     if (reason !== null && (typeof reason !== 'string' || reason.length > 500))
-      return error('Invalid reason');
-    if (!(await new FriendRepository(db).playerExists(id))) return error('Player not found', 404);
+      return error('Invalid reason', 400, 'INVALID_BLOCK_REASON');
+    if (!(await new FriendRepository(db).playerExists(id)))
+      return error('Player not found', 404, 'PLAYER_NOT_FOUND');
     await db.batch([
       db
         .prepare('INSERT OR IGNORE INTO block_list (blocker_id,blocked_id,reason) VALUES (?,?,?)')
@@ -75,9 +92,9 @@ export async function directory(req: IRequest, env: WorkerEnvironment) {
         )
         .bind(uid, id),
     ]);
-    await syncSocial(env,[uid,id]);
+    await syncSocial(env, [uid, id]);
     return ok({ blockedId: id, blocked: true });
   } catch {
-    return error('Directory operation failed', 500);
+    return error('Directory operation failed', 500, 'DIRECTORY_FAILED');
   }
 }

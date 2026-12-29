@@ -749,6 +749,7 @@ export function generateOpenAPISpec(): string {
     ['/preferences','get','notificationPreferences','Read in-app and quiet settings'],
     ['/preferences','post','saveNotificationPreferences','Update in-app and quiet settings'],
     ['/invite','post','inviteFriend','Invite an accepted friend to a public table'],
+    ['/watch','get','listWatches','List active one-shot seat watches with tableId and expiresAt'],
     ['/watch','post','watchSeat','Watch a full public table for a free seat'],
   ] as const)generator.addEndpoint('/api/notifications'+path,method,{
     operationId,summary,responses:{200:{description:'Authenticated player notification data'},401:{description:'Sign in required'}}

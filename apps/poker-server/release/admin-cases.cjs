@@ -208,9 +208,18 @@ module.exports = async function adminCases(
     console.log('PASS staff permissions, session identity, protected targets and player search');
 
     assert.equal((await request('wallet/balance', a)).balance, 10000);
-    await request('wallet/withdraw', a, { method: 'bank', amount: 40 });
+    const hour = new Date().getUTCHours()
+    const review = hour>=2 && hour<6
+    const withdrawal=await request('wallet/withdraw', a, { method: 'bank', amount: 40 },review?400:200);
     const original = await staff(player + '/wallet', finance);
     const tx = original.transactions.find(t => t.type === 'withdrawal');
+    if(review){
+      assert.equal(withdrawal.message,'Transaction requires review')
+      assert.equal(original.balance,10000)
+      assert(!tx)
+      await staff(player+'/refund',finance,{reason,transactionId:crypto.randomUUID(),idempotencyKey:crypto.randomUUID()},404)
+      console.log('PASS overnight review, unchanged wallet and rejection of unbacked refund')
+    }else{
     assert.equal(original.balance, 9960);
     const refund = { reason, transactionId: tx.id, idempotencyKey: crypto.randomUUID() };
     const refundCall = () => staff(player + '/refund', finance, refund);
@@ -223,6 +232,8 @@ module.exports = async function adminCases(
       { ...refund, idempotencyKey: crypto.randomUUID() },
       409
     );
+    console.log('PASS concurrent withdrawal refund replay and duplicate rejection')
+    }
     const adjust = { reason, amount: 75, idempotencyKey: crypto.randomUUID() };
     for (const amount of [0, 1.5, 50001])
       await staff(player + '/adjust', admin, { ...adjust, amount }, 400);
@@ -241,7 +252,7 @@ module.exports = async function adminCases(
       10000
     );
     console.log(
-      'PASS concurrent withdrawal refund replay, duplicate rejection and signed wallet corrections'
+      'PASS signed wallet corrections and idempotency'
     );
 
     const config = {
@@ -378,7 +389,7 @@ module.exports = async function adminCases(
       'PASS mute and unmute, live socket eviction, session revocation, suspension expiry and permanent ban'
     );
     const logs = await staff('audit?id=' + a.id + '&limit=100', auditor);
-    assert.equal(logs.filter(l => l.action === 'refund' && l.outcome === 'applied').length, 1);
+    assert.equal(logs.filter(l => l.action === 'refund' && l.outcome === 'applied').length, review?0:1);
     assert(logs.some(l => l.action === 'adjust' && l.outcome === 'rejected'));
     assert(logs.some(l => l.action === 'ban' && l.outcome === 'denied'));
     assert(

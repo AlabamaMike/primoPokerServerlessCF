@@ -912,7 +912,7 @@ export class WalletManagerDurableObject {
       if (!await this.checkDailyLimit(playerId, 'deposits', amount)) {
         return new Response(JSON.stringify({
           success: false,
-          error: {code:'400',message:'Daily deposit limit exceeded'}
+          error: {code:'DAILY_DEPOSIT_LIMIT',message:'Daily deposit limit exceeded',limit:this.config.dailyDepositLimit,resetAt:(Math.floor(Date.now()/86400000)+1)*86400000}
         }), {
           status: 400,
           headers: { 'Content-Type': 'application/json' }

@@ -56,7 +56,7 @@ async function directory(env: Env, id: string, players: string[]) {
   return result.json<{
     online: string[];
     leaderboard: Record<string, unknown>[];
-    tournaments: unknown[];
+    tournaments: Record<string, unknown>[];
     usage: Record<string, number>;
   }>();
 }
@@ -149,7 +149,10 @@ async function view(env: Env, c: Club, staff = false) {
         )
       )
     ),
-    tournaments: data.tournaments,
+    tournaments: data.tournaments.map(event => ({
+      ...event,
+      canManage: !staff && manager(c.role),
+    })),
     leaderboard: data.leaderboard.map(r => ({ ...r, username: names.get(String(r.playerId)) })),
     reports,
     usage,
@@ -219,7 +222,7 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
     ]);
     return result[0]?.meta.changes
       ? success({ id: key, ...parsed.data, role: 'owner', joinCode: code })
-      : failure(409, 'Club ownership limit reached');
+      : failure(409, 'Club ownership limit reached', 'CLUB_OWNERSHIP_LIMIT');
   }
   if (!id || path.length > 2) return missing();
   const joining = id === 'join' && post && !action;
@@ -287,7 +290,7 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
         .bind(club)
         .first()
     )
-      return failure(409, 'Close open games first');
+      return failure(409, 'Close open games first', 'CLUB_GAMES_OPEN');
     column = ",status='archived'";
   } else if (op === 'announce' || op === 'report') {
     const parsed = message.safeParse(data.message);
@@ -357,7 +360,7 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
           .bind(club)
           .first()
       )
-        return failure(409, 'Club roster full');
+        return failure(409, 'Club roster full', 'CLUB_ROSTER_FULL');
       next = self ? 'pending' : 'invited';
       notice = self ? 'club_request' : 'club_invite';
     } else if (op === 'accept' || op === 'approve') {
@@ -401,7 +404,12 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
         )
       );
     else writes.push(q('DELETE FROM club_members WHERE club=? AND player=?', club, target));
-    if ((refresh && op !== 'role') || op === 'decline' || op === 'reject' || op === 'accept')
+    if (
+      (refresh && op !== 'role' && op !== 'transfer') ||
+      op === 'decline' ||
+      op === 'reject' ||
+      op === 'accept'
+    )
       writes.push(
         q("DELETE FROM player_inbox WHERE player=? AND ref=? AND kind LIKE 'club_%'", target, club)
       );
@@ -450,10 +458,42 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
     ...writes,
     q('INSERT INTO club_audit SELECT ?,?,?,?,?,? WHERE 1', stamp, club, player, op, target, now),
   ]);
-  if (!result[0]?.meta.changes) return stale();
+  if (!result[0]?.meta.changes) {
+    if (
+      op === 'transfer' &&
+      (await db
+        .prepare(
+          `SELECT 1 FROM club_members m JOIN poker_clubs c ON m.club=c.id
+      WHERE m.player=? AND m.role='owner' AND c.status!='archived' LIMIT 1 OFFSET 9`
+        )
+        .bind(target)
+        .first())
+    )
+      return failure(409, 'Club ownership limit reached', 'CLUB_OWNERSHIP_LIMIT');
+    return stale();
+  }
   if (notice) ctx.waitUntil(pushClub(env, stamp));
+  if (refresh || op === 'archive' || op === 'reject' || op === 'decline')
+    ctx.waitUntil(refreshMembers(env, club, op, target));
   const synchronized = refresh ? await refreshRooms(env, club) : true;
   return success({ id: club, action: op, playerId: target, joinCode: newCode, synchronized });
+}
+
+async function refreshMembers(
+  env: Env,
+  clubId: string,
+  action: string,
+  target: string | null = null
+) {
+  const rows =
+    target && action !== 'transfer'
+      ? { results: [] }
+      : await env.DB.prepare("SELECT player FROM club_members WHERE club=? AND state='active'")
+          .bind(clubId)
+          .all<{ player: string }>();
+  const players = new Set(rows.results.map(row => row.player));
+  if (target) players.add(target);
+  await fanout(env, [...players], false, { type: 'club_changed', clubId, action });
 }
 
 async function pushClub(env: InboxEnv, stamp: string) {
@@ -556,6 +596,7 @@ export async function staffClubs(
       ),
   ]);
   if (!result[0]?.meta.changes) return stale();
+  if (action !== 'resolve') await refreshMembers(env, key, action);
   return success({
     id: key,
     action,

@@ -45,6 +45,16 @@ function walletFixture() {
 }
 
 describe('Wallet idempotency', () => {
+  beforeEach(()=>jest.useFakeTimers({now:new Date(2026,0,1,12)}))
+  afterEach(()=>jest.useRealTimers())
+  it('leaves the wallet intact when a nighttime withdrawal needs review',async()=>{
+    jest.setSystemTime(new Date(2026,0,1,3))
+    const {post}=walletFixture()
+    await post(deposit)
+    expect(await post(keyed,'withdraw')).toMatchObject({status:400,error:{message:'Transaction requires review'}})
+    jest.setSystemTime(new Date(2026,0,1,12))
+    expect((await post({...keyed,idempotencyKey:'daytime'},'withdraw')).status).toBe(200)
+  })
   const deposit = {amount:100, method:'bank'}
   const keyed = {...deposit, idempotencyKey:'payment-1'}
   it('accepts an unkeyed deposit', async () => {

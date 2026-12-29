@@ -18,6 +18,10 @@ export class LobbyDirectory extends Directory {
   ) {
     super(state);
     this.sql.exec(
+      'CREATE TABLE IF NOT EXISTS quiet_delivery(player TEXT PRIMARY KEY, due INTEGER NOT NULL)'
+    );
+    this.sql.exec('CREATE INDEX IF NOT EXISTS quiet_deadline ON quiet_delivery(due)');
+    this.sql.exec(
       'CREATE TABLE IF NOT EXISTS seat_watch(room TEXT, player TEXT, until_ms INTEGER, PRIMARY KEY(room,player))'
     );
   }
@@ -33,6 +37,16 @@ export class LobbyDirectory extends Directory {
   private owner(socket: WebSocket): Session {
     return socket.deserializeAttachment();
   }
+  private endSession(ws: WebSocket, expired: boolean) {
+    const code = expired ? 'TOKEN_EXPIRED' : 'SESSION_REVOKED';
+    ws.send(
+      JSON.stringify({
+        type: 'error',
+        payload: { code, error: expired ? 'Refresh access token' : 'Sign in again' },
+      })
+    );
+    ws.close(4003, expired ? 'Token expired' : 'Session revoked');
+  }
   private async active(socket: WebSocket) {
     const { player, session, expires } = this.owner(socket);
     if (
@@ -45,29 +59,66 @@ export class LobbyDirectory extends Directory {
         .first())
     )
       return true;
-    socket.close(4003, 'Sign in again');
+    this.endSession(socket, expires <= Date.now());
     return false;
   }
-  private async push(player: string, force = false, only?: WebSocket) {
+  // A single persisted deadline per account survives hibernation. The regular
+  // session alarm is also a safety net if a time preference changes mid-flight.
+  private async scheduleQuiet() {
+    const next = this.sql
+      .exec<{ due: number }>('SELECT due FROM quiet_delivery ORDER BY due LIMIT 1')
+      .toArray()[0];
+    if (!next) return;
+    const alarm = await this.state.storage.getAlarm();
+    if (!alarm || next.due < alarm) await this.state.storage.setAlarm(next.due);
+  }
+  private async push(
+    player: string,
+    force = false,
+    only?: WebSocket,
+    change?: Record<string, unknown>
+  ) {
     const sockets = only ? [only] : this.sockets(player);
     if (!sockets.length) return;
-    if (
-      !force &&
-      (await this.env.DB.prepare('SELECT 1 FROM inbox_settings WHERE player=? AND quiet_until>?')
-        .bind(player, Date.now())
-        .first())
-    ) {
+    const settings = force
+      ? null
+      : await this.env.DB.prepare('SELECT quiet_until FROM inbox_settings WHERE player=?')
+          .bind(player)
+          .first<{ quiet_until: number }>();
+    const quiet = settings && settings.quiet_until > Date.now();
+    if (quiet) {
+      this.sql.exec(
+        `INSERT INTO quiet_delivery VALUES(?,?) ON CONFLICT(player)
+        DO UPDATE SET due=excluded.due WHERE due<>excluded.due`,
+        player,
+        settings.quiet_until
+      );
+      await this.scheduleQuiet();
       await count(this.env.DB, 'quiet');
-      return;
+      if (!change) return;
     }
-    const page = await inboxPage(this.env.DB, player);
-    const frame = JSON.stringify({ type: 'notification_sync', ...page });
+    const page = await inboxPage(this.env.DB, player, quiet ? 1 : 20);
+    // Invalidate cached controls without exposing held items or private details.
+    const notice = change ? JSON.stringify({ ...change, unread: page.unread, silent: true }) : null;
+    const snapshot = quiet ? null : JSON.stringify({ type: 'notification_sync', ...page });
     let sent = 0;
-    for (const ws of sockets)
-      if (ws.readyState === 1 && (await this.active(ws))) {
-        ws.send(frame);
+    for (const ws of sockets) {
+      if (ws.readyState !== 1 || !(await this.active(ws)) || ws.readyState !== 1) continue;
+      if (notice) {
+        ws.send(notice);
         sent++;
       }
+      if (snapshot) {
+        ws.send(snapshot);
+        sent++;
+      }
+    }
+    if (!force && !quiet) {
+      if (change?.type === 'preferences_changed')
+        this.sql.exec('DELETE FROM quiet_delivery WHERE player=?', player);
+      else
+        this.sql.exec('DELETE FROM quiet_delivery WHERE player=? AND due<=?', player, Date.now());
+    }
     await count(this.env.DB, 'frames', sent);
   }
   private async presence(player: string, online: boolean) {
@@ -149,8 +200,23 @@ export class LobbyDirectory extends Directory {
   }
   async alarm() {
     const all = this.sockets();
-    if (!all.length) return;
+    if (!all.length) {
+      this.sql.exec('DELETE FROM quiet_delivery');
+      return;
+    }
     await this.state.storage.setAlarm(Date.now() + minute);
+    const due = this.sql
+      .exec<{
+        player: string;
+        due: number;
+      }>('SELECT player,due FROM quiet_delivery WHERE due<=? ORDER BY due LIMIT 50', Date.now())
+      .toArray();
+    for (const row of due) {
+      if (!this.sockets(row.player).length)
+        this.sql.exec('DELETE FROM quiet_delivery WHERE player=? AND due=?', row.player, row.due);
+      else await this.push(row.player);
+    }
+    await this.scheduleQuiet();
     // Check idle sessions in batches so an idle tab does not incur its own
     // database round trip every minute. Delivery also validates each session.
     for (let i = 0; i < all.length; i += 100) {
@@ -168,7 +234,7 @@ export class LobbyDirectory extends Directory {
       for (const ws of group) {
         const a = this.owner(ws);
         if (ws.readyState === 1 && (a.expires <= now || !valid.has(a.session)))
-          ws.close(4003, 'Sign in again');
+          this.endSession(ws, valid.has(a.session) && a.expires <= now);
       }
     }
   }
@@ -245,12 +311,18 @@ export class LobbyDirectory extends Directory {
     }
     if (path === '/inbox/socket') return this.connect(req);
     if (path === '/inbox/push') {
-      const { players, force } = await req.json<{ players: string[] | null; force: boolean }>();
+      const { players, force, change } = await req.json<{
+        players: string[] | null;
+        force: boolean;
+        change?: Record<string, unknown>;
+      }>();
       const targets = new Set(players ?? this.sockets().map(s => this.owner(s).player));
       this.defer(
         (async () => {
           for (const player of targets)
-            await this.push(player, force).catch(() => count(this.env.DB, 'push_failed'));
+            await this.push(player, force, undefined, change).catch(() =>
+              count(this.env.DB, 'push_failed')
+            );
         })()
       );
       return new Response(null, { status: 204 });
@@ -260,6 +332,21 @@ export class LobbyDirectory extends Directory {
       return Response.json([
         ...new Set([...online, ...this.sockets().map(s => this.owner(s).player)]),
       ]);
+    }
+    if (path === '/inbox/watches') {
+      const { player } = await req.json<{ player: string }>();
+      const now = Date.now();
+      const watches = this.sql
+        .exec(
+          `SELECT w.room tableId,w.until_ms expiresAt FROM seat_watch w
+        JOIN listings l ON l.id=w.room WHERE w.player=? AND w.until_ms>? AND l.activity>?
+        ORDER BY w.until_ms,w.room`,
+          player,
+          now,
+          now - 86400000
+        )
+        .toArray();
+      return Response.json({ watches });
     }
     if (path === '/inbox/table') {
       const { player, table, enabled } = await req.json<{

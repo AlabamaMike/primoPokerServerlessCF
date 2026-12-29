@@ -536,9 +536,10 @@ export class PokerAPIRoutes {
       logger.debug('Durable Object response received', { status: createResponse.status });
 
       if (!createResponse.ok) {
-        const error = (await createResponse.json<{error?: string}>().catch(() => null))?.error;
+        const rejected=await createResponse.json<{error?:string;code?:string}>().catch(()=>null);
+        const error=rejected?.error;
         logger.error('Durable Object returned error', { status: createResponse.status, error });
-        return this.errorResponse(error || 'Failed to create table', createResponse.status);
+        return this.errorResponse(error || 'Failed to create table', createResponse.status,rejected?.code);
       }
 
       const tableData = await createResponse.json() as any;
@@ -764,20 +765,21 @@ export class PokerAPIRoutes {
     const offset = Number(params.get('offset') ?? 0);
     const status = params.get('status');
     const format=params.get('format'),gameType=params.get('gameType'),tableId=params.get('tableId');
+    const invalid=(field:string)=>this.errorResponse('Invalid activity query',400,'INVALID_ACTIVITY_QUERY',field)
     if(kind==='history'){
-      let invalid=false;
+      const fields:string[]=[]
       params.forEach((_,key)=>{
-        if(!['limit','offset','format','gameType','tableId'].includes(key)||params.getAll(key).length!==1) invalid=true;
-      });
-      if(invalid || (format!==null && !['cash','tournament'].includes(format)) ||
-        (gameType!==null && !['texas_holdem','omaha'].includes(gameType)) ||
-        (tableId!==null && !/^[a-zA-Z0-9_-]{1,96}$/.test(tableId))) return this.errorResponse('Invalid activity query',400);
+        if(!['limit','offset','format','gameType','tableId'].includes(key)||params.getAll(key).length!==1) fields.push(key)
+      })
+      if(fields[0]!==undefined)return invalid(fields[0].slice(0,64))
+      if(format!==null && !['cash','tournament'].includes(format))return invalid('format')
+      if(gameType!==null && !['texas_holdem','omaha'].includes(gameType))return invalid('gameType')
+      if(tableId!==null && !/^[a-zA-Z0-9_-]{1,96}$/.test(tableId))return invalid('tableId')
     }
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
-        !Number.isSafeInteger(offset) || offset < 0 || offset > 1000000 ||
-        (game && !z.string().uuid().safeParse(game).success) ||
-        (status !== null && !['registering','running','completed','cancelled','settling'].includes(status)))
-      return this.errorResponse('Invalid activity query', 400);
+    if(!Number.isSafeInteger(limit)||limit<1||limit>50)return invalid('limit')
+    if(!Number.isSafeInteger(offset)||offset<0||offset>1000000)return invalid('offset')
+    if(game&&!z.string().uuid().safeParse(game).success)return invalid('gameId')
+    if(status!==null&&!['registering','running','completed','cancelled','settling'].includes(status))return invalid('status')
     try {
       const response = await lobby.get(lobby.idFromName('main-lobby')).fetch('https://internal/' + kind, {
         method: 'POST',
@@ -844,9 +846,9 @@ export class PokerAPIRoutes {
       const res = await tables.get(tables.idFromName(id)).fetch('https://internal/' + path, {
         method: 'POST', headers, body,
       });
-      const data = await res.json<EventNames & { error?: string | { message?: string } }>();
+      const data = await res.json<EventNames & { code?:string;error?: string | { message?: string } }>();
       if (!res.ok) return this.errorResponse(
-        (typeof data.error === 'string' ? data.error : data.error?.message) || 'Tournament operation rejected', res.status);
+        (typeof data.error === 'string' ? data.error : data.error?.message) || 'Tournament operation rejected', res.status,data.code);
       await fillMissingNames(req.env?.DB, [], [data]);
       return this.successResponse(data);
     } catch {
@@ -1121,11 +1123,11 @@ export class PokerAPIRoutes {
     }
   }
 
-  private errorResponse(message: string, status: number = 500): Response {
-    const response: ApiResponse = {
+  private errorResponse(message: string, status: number = 500,code=String(status),field?:string): Response {
+    const response = {
       success: false,
       error: {
-        code: status.toString(),
+        code,field,
         message,
       },
       timestamp: new Date().toISOString(),

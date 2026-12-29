@@ -23,7 +23,7 @@ const defaults = {
 const integer = z.number().int().safe().positive();
 const uuid = z.string().uuid();
 const tableId = z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/);
-const invalid = () => failure(400, 'Invalid notification request');
+const invalid = () => failure(400, 'Invalid notification request', 'INVALID_INPUT');
 const block = `NOT EXISTS (SELECT 1 FROM block_list WHERE (blocker_id=i.player AND blocked_id=i.actor) OR (blocked_id=i.player AND blocker_id=i.actor))`;
 
 export function lobby(env: InboxEnv) {
@@ -70,11 +70,16 @@ export async function inboxPage(
     nextBefore: rows.length > limit ? rows[limit - 1]!.id : null,
   };
 }
-export async function fanout(env: InboxEnv, players: string[] | null, force = false) {
+export async function fanout(
+  env: InboxEnv,
+  players: string[] | null,
+  force = false,
+  change?: Record<string, unknown>
+) {
   try {
     const res = await lobby(env).fetch('https://internal/inbox/push', {
       method: 'POST',
-      body: JSON.stringify({ players, force }),
+      body: JSON.stringify({ players, force, change }),
     });
     if (!res.ok) throw Error('Push unavailable');
   } catch {
@@ -161,8 +166,17 @@ export async function inboxRoute(
       return invalid();
     return success(await inboxPage(db, player, limit, before));
   }
+  if (!post && path === '/watch') {
+    const response = await lobby(env).fetch('https://internal/inbox/watches', {
+      method: 'POST',
+      body: JSON.stringify({ player }),
+    });
+    return response.ok
+      ? success(await response.json())
+      : failure(503, 'Watches unavailable', 'WATCH_UNAVAILABLE');
+  }
   if (post && !(await limitWrites(db, player))) {
-    const r = failure(429, 'Too many notification updates');
+    const r = failure(429, 'Too many notification updates', 'NOTIFICATION_RATE_LIMIT');
     r.headers.set('Retry-After', String(60 - (Math.floor(Date.now() / 1000) % 60)));
     return r;
   }
@@ -194,6 +208,7 @@ export async function inboxRoute(
       .prepare('INSERT OR REPLACE INTO inbox_settings VALUES(?,?,?)')
       .bind(player, JSON.stringify(parsed.data.inApp), parsed.data.quietUntil)
       .run();
+    ctx.waitUntil(fanout(env, [player], false, { type: 'preferences_changed' }));
     return success(parsed.data);
   }
   if (post && path === '/read') {
@@ -233,7 +248,12 @@ export async function inboxRoute(
         ...('enabled' in data ? { enabled: data.enabled } : {}),
       }),
     });
-    if (!r.ok) return failure(r.status, 'Table unavailable or watch limit reached');
+    if (!r.ok)
+      return r.status === 409
+        ? failure(409, 'Seat watch limit reached', 'WATCH_LIMIT')
+        : r.status === 404
+          ? failure(404, 'Table unavailable', 'TABLE_UNAVAILABLE')
+          : failure(503, 'Table service unavailable', 'TABLE_SERVICE_UNAVAILABLE');
     if ('enabled' in data) return success(await r.json());
     const now = Date.now();
     const inserted = await db
@@ -253,7 +273,36 @@ export async function inboxRoute(
         now
       )
       .run();
-    if (!inserted.meta.changes) return failure(409, 'Invitation unavailable or already sent');
+    if (!inserted.meta.changes) {
+      if (data.playerId === player)
+        return failure(409, 'Cannot invite yourself', 'SELF_INVITE', 'playerId');
+      // Expose only the caller's own recent sends. Blocks and settings stay private.
+      const prior = await db
+        .prepare(
+          `SELECT ref,created FROM player_inbox WHERE actor=? AND player=?
+        AND kind='table_invite' AND created>=? ORDER BY (ref=? AND created>=?) DESC,created DESC LIMIT 1`
+        )
+        .bind(player, data.playerId, now - 300000, data.tableId, Math.floor(now / 300000) * 300000)
+        .first<{ ref: string; created: number }>();
+      if (prior) {
+        const duplicate =
+          prior.ref === data.tableId &&
+          Math.floor(now / 300000) === Math.floor(prior.created / 300000);
+        const end = Math.max(
+          prior.created + 60000,
+          duplicate ? (Math.floor(now / 300000) + 1) * 300000 : 0
+        );
+        if (end > now)
+          return failure(
+            409,
+            prior.ref === data.tableId ? 'Invitation already sent' : 'Wait before inviting again',
+            prior.ref === data.tableId ? 'DUPLICATE_INVITE' : 'INVITE_COOLDOWN',
+            undefined,
+            Math.ceil((end - now) / 1000)
+          );
+      }
+      return failure(409, 'Invitation unavailable', 'INVITE_UNAVAILABLE');
+    }
     ctx.waitUntil(fanout(env, [data.playerId]));
     return success({ sent: true });
   }

@@ -11,6 +11,7 @@ interface ApiErrorResponse {
   success: false;
   error: {
     code?: string;
+    field?: string;
     message: string;
   };
 }
@@ -18,30 +19,32 @@ interface ApiErrorResponse {
 export function createSuccessResponse<T>(data: T, status = 200): Response {
   const body: ApiSuccessResponse<T> = {
     success: true,
-    data
+    data,
   };
-  
+
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' }
+    headers: { 'Content-Type': 'application/json' },
   });
 }
 
 export function createErrorResponse(
-  message: string, 
-  status = 400, 
-  code?: string
+  message: string,
+  status = 400,
+  code?: string,
+  field?: string
 ): Response {
   const body: ApiErrorResponse = {
     success: false,
     error: {
       ...(code && { code }),
-      message
-    }
+      ...(field && { field }),
+      message,
+    },
   };
-  
+
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' }
+    headers: { 'Content-Type': 'application/json' },
   });
 }

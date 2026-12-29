@@ -210,6 +210,13 @@ export class ProfileDurableObject implements DurableObject {
         return new Response(null, { status: 204 });
       }
 
+      if (path === '/public-names' && request.method === 'POST') {
+        const requested = new Set(await request.json<string[]>());
+        const profiles = await this.listProfiles();
+        return Response.json(profiles.filter(p => p.isPublic && !p.deletedAt && requested.has(p.playerId))
+          .map(p => [p.playerId, p.displayName]));
+      }
+
       if (path === '/profiles' && request.method === 'GET') {
         const profiles = await this.listProfiles();
         return new Response(JSON.stringify(profiles), {

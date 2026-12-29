@@ -1,5 +1,7 @@
 # Phase 5A · Player inbox and live notifications
 
+[Phase 5B.1 integration changes](phase-5b1.md) cover silent updates, browser errors, seat watches and API validation.
+
 ## Player integration
 
 Use the current player access token. HTTP routes require a Bearer token and return the normal JSON envelope. Successful results are under `data`. Keep local inbox state scoped to the signed-in account and clear it at sign-out.
@@ -11,6 +13,7 @@ Use the current player access token. HTTP routes require a Bearer token and retu
 | GET /api/notifications/preferences | Read `inApp` and `quietUntil`. |
 | POST /api/notifications/preferences | Replace the settings using the complete object below. Quiet time is an absolute UTC epoch in milliseconds, up to 30 days ahead. Use 0 to turn it off. |
 | POST /api/notifications/invite | Send `tableId` and an accepted friend's `playerId`. Only currently listed public cash tables are eligible. A successful response contains `sent:true`. No seat, wallet hold or password is supplied. |
+| GET /api/notifications/watch | List active watches under `data.watches` with `tableId` and `expiresAt`. |
 | POST /api/notifications/watch | Send `tableId` and boolean `enabled`. A full public table can be watched once for up to 24 hours. A free seat immediately returns `watching:false, available:true`. A player can watch 20 tables. Set enabled to false to cancel. |
 
 ```json
@@ -34,11 +37,13 @@ Disabling a category affects future delivery. Quiet time preserves queued items 
 Open one connection per signed-in device or tab. Supply two WebSocket subprotocol values. The server selects only the first. Never place the token in a URL, persistent client log or analytics event.
 
 ```js
-const url = new URL('/api/notifications/socket', backendOrigin)
+const url = new URL('/api/notifications/socket?browser=1', backendOrigin)
 url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
 const socket = new WebSocket(url, ['primo.notifications.v1', accessToken])
 socket.onmessage = ({ data }) => {
   const frame = JSON.parse(data)
+  if (frame.silent) return refreshAffectedView(frame)
+  if (frame.type === 'error') return handleSocketError(frame.payload)
   if (frame.type === 'notification_sync') replaceLatestPage(frame)
   if (frame.type === 'friend_presence') setOnline(frame.playerId, frame.online)
 }

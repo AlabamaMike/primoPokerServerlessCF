@@ -62,10 +62,57 @@ export class LobbyTablesRoute {
       const url = new URL(request.url);
       const queryParams = url.searchParams;
 
-      // Filters
+      const invalid = (field: string) => this.errorResponse('Invalid lobby parameter', 400, field);
       const hasSeats = queryParams.get('hasSeats');
+      const gameKey = queryParams.has('game_type') ? 'game_type' : 'gameType';
+      const game = queryParams.get(gameKey);
+      if (game !== null && !['holdem', 'texas_holdem', 'omaha'].includes(game))
+        return invalid(gameKey);
       if (hasSeats !== null && !['true', 'false', '1', '0'].includes(hasSeats))
-        return this.errorResponse('Invalid hasSeats', 400);
+        return invalid('hasSeats');
+      for (const key of [
+        'limit',
+        'offset',
+        'cursor',
+        'page',
+        'minStakes',
+        'maxStakes',
+        'hasSeats',
+        'game_type',
+        'gameType',
+        'sort',
+        'stakes',
+        'seats_available',
+      ]) {
+        if (queryParams.getAll(key).length > 1) return invalid(key);
+      }
+      if (queryParams.has('gameType') && queryParams.has('game_type')) return invalid('gameType');
+      for (const key of ['limit', 'offset', 'cursor', 'page', 'minStakes', 'maxStakes']) {
+        const value = queryParams.get(key);
+        if (value !== null && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))))
+          return invalid(key);
+      }
+      const seats = queryParams.get('seats_available');
+      if (seats !== null) {
+        const [min, max] = seats.split('-').map(Number);
+        if (
+          !/^\d{1,2}(-\d{1,2})?$/.test(seats) ||
+          min! > 9 ||
+          (max !== undefined && (max < min! || max > 9))
+        )
+          return invalid('seats_available');
+      }
+      const stakes = queryParams.get('stakes');
+      if (
+        stakes !== null &&
+        stakes.split(',').some(s => !['low', 'medium', 'high'].includes(s) && !/^\d+\/\d+$/.test(s))
+      )
+        return invalid('stakes');
+      if (
+        queryParams.has('sort') &&
+        !/^(players|stakes|avgPot|handsPerHour)(_(asc|desc))?$/.test(queryParams.get('sort')!)
+      )
+        return invalid('sort');
       const filters: LobbyTableFilter = {
         search: queryParams.get('search')?.trim().toLowerCase(),
         hasSeats: hasSeats === null ? undefined : ['true', '1'].includes(hasSeats),
@@ -73,7 +120,7 @@ export class LobbyTablesRoute {
         maxStakes: queryParams.has('maxStakes') ? Number(queryParams.get('maxStakes')) : undefined,
         stakes: queryParams.get('stakes')?.split(','),
         seatsAvailable: queryParams.get('seats_available') || undefined,
-        gameType: queryParams.get('game_type') || queryParams.get('gameType') || undefined,
+        gameType: game === 'holdem' ? 'texas_holdem' : (game ?? undefined),
       };
 
       // Sorting
@@ -91,16 +138,11 @@ export class LobbyTablesRoute {
 
       // Pagination
       const page = Number(queryParams.get('page') ?? 1);
-      if (
-        ![filters.minStakes ?? 0, filters.maxStakes ?? 0, page].every(
-          n => Number.isSafeInteger(n) && n >= 0
-        ) ||
-        page < 1 ||
-        (filters.minStakes ?? 0) > (filters.maxStakes ?? Infinity)
-      )
-        return this.errorResponse('Invalid stakes or page', 400);
-      const limit = Math.min(Number(queryParams.get('limit') || '50'), 100);
-
+      if (page < 1) return invalid('page');
+      if ((filters.minStakes ?? 0) > (filters.maxStakes ?? Infinity)) return invalid('maxStakes');
+      const limit = Number(queryParams.get('limit') ?? 50);
+      if (limit < 1 || limit > 100) return invalid('limit');
+      if (!Number.isSafeInteger((page - 1) * limit)) return invalid('page');
       const cursor =
         queryParams.get('cursor') ??
         queryParams.get('offset') ??
@@ -167,11 +209,12 @@ export class LobbyTablesRoute {
     });
   }
 
-  private errorResponse(message: string, status: number = 500): Response {
-    const response: ApiResponse = {
+  private errorResponse(message: string, status: number = 500, field?: string): Response {
+    const response = {
       success: false,
       error: {
-        code: status.toString(),
+        code: field ? 'INVALID_LOBBY_QUERY' : status.toString(),
+        field,
         message,
       },
       timestamp: new Date().toISOString(),

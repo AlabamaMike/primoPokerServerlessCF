@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 5B.1 integration changes](phase-5b1.md) cover silent updates, browser errors, seat watches and API validation.
+
 [Phase 5B private clubs and home games](phase-5b.md) covers the player API, game access, notifications and staff console.
 
 This directory builds the server from TypeScript sources using package versions pinned independently of the desktop client. Use Node.js 24 and run the following from this directory.

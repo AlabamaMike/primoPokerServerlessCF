@@ -100,8 +100,8 @@ interface Identity {
 }
 const grace = 30_000
 const idle = 120_000
-const failure = (error: string, status = 400) =>
-  Response.json({ success: false, error }, { status })
+const failure = (error: string, status = 400, code?:string) =>
+  Response.json({ success: false, error,code }, { status })
 
 export class GameTableDurableObject {
   private state!: GameTableState
@@ -918,8 +918,10 @@ export class GameTableDurableObject {
             'Use whole-chip no-limit or pot-limit Hold’em or Omaha High cash games without antes'
           )
         if(clubId!==undefined){
-          if(!clubId||!creatorId||config.password||!await openClubRoom(this.env.DB!,clubId,creatorId,config.id))
-            return failure('Club hosting permission required or game limit reached',403)
+          const hosted=clubId&&creatorId?await openClubRoom(this.env.DB!,clubId,creatorId,config.id,!!config.password):'forbidden'
+          if(hosted==='forbidden')return failure('Club owner or manager required',403,'CLUB_FORBIDDEN')
+          if(hosted==='password')return failure('Club games use membership instead of a password',400,'CLUB_PASSWORD_UNSUPPORTED')
+          if(hosted==='limit')return failure('Close an open club game first',409,'CLUB_GAME_LIMIT')
           config.isPrivate=true
           this.roster=await clubRoster(this.env.DB!,clubId)
         }
@@ -947,7 +949,7 @@ export class GameTableDurableObject {
           }
         }
         await this.changed()
-        if (event) return Response.json(tournamentView(this.state))
+        if (event) return Response.json({...tournamentView(this.state),canManage:true})
         return Response.json({
           success: true,
           tableId: config.id,
@@ -981,14 +983,17 @@ export class GameTableDurableObject {
         const t = this.state
         const event = t.tournament
         if (!event) return failure('Tournament not found', 404)
-        if (path === '/tournament') return Response.json(tournamentView(t))
+        const canManage=t.clubId?this.manager(id):event.creatorId===id
+        const denied=()=>t.clubId?failure('Club owner or manager required',403,'CLUB_FORBIDDEN'):
+          failure('Only the creator can manage registration',403)
+        if (path === '/tournament') return Response.json({...tournamentView(t),canManage})
         if (!id || !username) return failure('Missing identity', 401)
         const queue = event.waitlist ??= []
         if (path === '/tournament/registrations') {
           return Response.json({
-            ...tournamentView(t), registeredMe: t.players.has(id),
+            ...tournamentView(t),canManage, registeredMe: t.players.has(id),
             waitlistPosition: queue.findIndex(w => w.id === id) + 1,
-            ...((t.clubId ? this.manager(id) : event.creatorId === id) ? { waitlist: queue.map(w => w.id), waitlistDetails: queue.map(({id,username})=>({id,username})) } : {}),
+            ...(canManage ? { waitlist: queue.map(w => w.id), waitlistDetails: queue.map(({id,username})=>({id,username})) } : {}),
           })
         }
         if (event.status !== 'registering') return failure('Registration closed', 409)
@@ -1004,7 +1009,7 @@ export class GameTableDurableObject {
         } else if (path === '/tournament/unregister' || path === '/tournament/remove') {
           let target = id
           if (path === '/tournament/remove') {
-            if (t.clubId ? !this.manager(id) : event.creatorId !== id) return failure('Only the creator can remove registrations', 403)
+            if(!canManage)return denied()
             target = (await request.json<{playerId: string}>()).playerId
           }
           const index = queue.findIndex(w => w.id === target)
@@ -1016,7 +1021,7 @@ export class GameTableDurableObject {
             if (!result.ok) return result
           }
         } else {
-          if (t.clubId ? !this.manager(id) : event.creatorId !== id) return failure('Only the creator can manage registration', 403)
+          if(!canManage)return denied()
           if (path === '/tournament/cancel') event.status = 'cancelled'
           else if (path === '/tournament/pause') event.paused = true
           else if (path === '/tournament/resume') event.paused = false
@@ -1027,7 +1032,7 @@ export class GameTableDurableObject {
           await this.changed()
           await this.promote()
         }
-        return Response.json(tournamentView(t))
+        return Response.json({...tournamentView(t),canManage})
       }
       if (path === '/state') {
         await this.publishActivity()
@@ -1172,6 +1177,8 @@ export class GameTableDurableObject {
     const t = this.state,
       p = t.players.get(playerId)
     if (!playerId || !username || p?.leaving) return failure('Invalid player', 403)
+    if(!p && tableNumber>(t.tournament?.boards?.length??1))
+      return new Response(null,{status:400,headers:{'X-Poker-Error':'INVALID_TABLE_NUMBER'}})
     if (!p && !t.spectators.has(playerId)) {
       if (!t.clubId && (t.config.isPrivate || t.config.password)) return failure('Join first', 403)
       t.spectators.set(playerId, { id: playerId, username, joinedAt: Date.now() })

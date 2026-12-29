@@ -27,12 +27,21 @@ module.exports = async function calendarProbe({ origin, register, request, query
   assert.equal(first.status, 'registering');
   assert.equal(second.tournamentId, null);
   await call('tournaments/' + first.eventId + '/register', {});
-  // Bring just this disposable occurrence inside the scheduler's due queue.
-  await query('UPDATE league_events SET due=0 WHERE room=? AND season=?', [
-    second.eventId,
+  // Dispatch two jobs on the same tick. Simulate a lost acknowledgement
+  // for the first and bring the second disposable occurrence forward.
+  await query('UPDATE league_events SET due=0 WHERE season=? AND room IN (?,?)', [
     season.id,
+    first.eventId,
+    second.eventId,
   ]);
-  if (cron) await cron();
+  if (cron) {
+    await Promise.race([
+      cron(),
+      sleep(15000, null, { ref: false }).then(() => {
+        throw Error('Calendar dispatch stalled');
+      }),
+    ]);
+  }
   return async () => {
     let fired = false;
     try {

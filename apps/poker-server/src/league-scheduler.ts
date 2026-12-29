@@ -43,13 +43,16 @@ async function provision(env: LeagueEnv, job: Job) {
       settings: { minPlayers, seatsPerTable, prizePercentages, startsAt: starts },
     }),
   });
+  // Finish the subrequest before opening the next room. Leaving multiple
+  // response streams unread can keep the scheduled invocation alive.
+  const receipt = await res.json<{ id?: string }>();
   if (!res.ok)
     return starts <= Date.now()
       ? 'MISSED_START'
       : res.status === 409
         ? 'CLUB_GAME_LIMIT'
         : 'SCHEDULING_FAILED';
-  return null;
+  return receipt.id === room ? null : 'SCHEDULING_FAILED';
 }
 
 // D1 commits the full calendar before any network call. Concurrent dispatches

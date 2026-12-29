@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { PokerAPIRoutes } from '../../routes';
 import {
+  createMockEnv,
   createMockRequest,
   createAuthenticatedRequest,
   verifyContract,
@@ -122,9 +123,12 @@ describe('Table API Contract Tests', () => {
         method: 'GET',
         url: 'http://localhost'+path,
       });
-      (request.env as any).LOBBY_COORDINATOR={
-        idFromName:jest.fn(),get:()=>({fetch:async()=>Response.json({tables:[]})})
-      };
+      Object.assign(request.env, {
+        LOBBY_COORDINATOR: {
+          idFromName: jest.fn(),
+          get: () => ({ fetch: async () => Response.json({ tables: [] }) }),
+        },
+      });
 
       const response = await router.handle(request);
       const body = await response.json();
@@ -149,7 +153,7 @@ describe('Table API Contract Tests', () => {
         isActive: true,
       };
 
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify(mockTable), { status: 200 })
       );
@@ -221,7 +225,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({
           success: true,
@@ -282,7 +286,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({
           success: true,
@@ -327,7 +331,7 @@ describe('Table API Contract Tests', () => {
       };
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify(mockTableState), { status: 200 })
       );
@@ -355,7 +359,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response('Table not found', { status: 404 })
       );
@@ -369,7 +373,7 @@ describe('Table API Contract Tests', () => {
 
     it('does not forward a supplied identity to a club table without a token',async()=>{
       const request=createMockRequest({method:'GET',url:'http://localhost/api/tables/club',headers:{'X-Player-ID':'owner'}});
-      const fetchState=(request.env as any).GAME_TABLES.get().fetch;
+      const fetchState=(request.env as ReturnType<typeof createMockEnv>).GAME_TABLES.get().fetch;
       fetchState.mockResolvedValueOnce(Response.json({error:'Table not found'},{status:404}));
       expect((await router.handle(request)).status).toBe(404);
       expect(fetchState.mock.calls[0][1].headers['X-Player-ID']).toBe('');
@@ -416,7 +420,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({
           success: true,
@@ -452,7 +456,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         Response.json({error:'Table is full'}, { status: 400 })
       );
@@ -474,7 +478,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         Response.json({error:'Insufficient funds'}, { status: 400 })
       );
@@ -496,7 +500,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({
           success: true,
@@ -537,7 +541,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({
           success: true,
@@ -563,7 +567,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({ error: 'Player not at table' }), { status: 400 })
       );
@@ -585,7 +589,7 @@ describe('Table API Contract Tests', () => {
         params: { tableId },
       });
 
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(Response.json({tableId,config:{maxPlayers:9},players:[]}));
       const result = await verifyContract(
         router.handle.bind(router),
@@ -659,7 +663,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({
           success: true,
@@ -689,7 +693,7 @@ describe('Table API Contract Tests', () => {
       });
 
       // Mock durable object response
-      const mockEnv = request.env as any;
+      const mockEnv = request.env as ReturnType<typeof createMockEnv>;
       mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
         new Response(JSON.stringify({
           success: false,
@@ -717,7 +721,7 @@ describe('Table API Contract Tests', () => {
         });
 
         // Mock durable object response
-        const mockEnv = request.env as any;
+        const mockEnv = request.env as ReturnType<typeof createMockEnv>;
         mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(
           new Response(JSON.stringify({ success: true }), { status: 200 })
         );

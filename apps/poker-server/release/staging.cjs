@@ -1241,12 +1241,19 @@ async function checkRedeploy(expected) {
     assert.notEqual(initial.gameState.gameId,existing.gameState.gameId);
     console.log('READY funded staging hand underway');
     process.send?.('funded');
-    let consecutive = 0;
-    for (let i = 0; i < 80 && consecutive < 3; i++) {
-      consecutive = (await version()) === expected ? consecutive + 1 : 0;
-      if (consecutive < 3) await pause(500);
-    }
-    assert.equal(consecutive, 3, 'New staging build did not stabilize');
+    await require('./rollout.cjs').waitForRollout(async () => {
+      if ((await version()) !== expected) return false;
+      // Probe the exact read route without credentials. A pre-5D edge has no
+      // route, while the new Worker must reject anonymous access with 401.
+      const probe = await fetch(host + '/api/players/me/progression?probe=' + crypto.randomUUID(), {
+        cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(6000),
+      });
+      await probe.body?.cancel();
+      if (probe.status === 404) return false;
+      assert.equal(probe.status, 401);
+      return true;
+    }, pause);
+    console.log('PASS staging version and private route stable for 20 seconds');
     for (const u of seated) {
       if (u.socket.readyState !== WebSocket.OPEN) await connect(u, tableId);
     }

@@ -1,3 +1,4 @@
+import { staffClubs } from './clubs';
 import { broadcast, broadcastSchema, signal } from './inbox';
 import { notify } from './mail';
 import { cases } from './cases';
@@ -119,6 +120,10 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     return res;
   };
   const table = (id: string) => env.GAME_TABLES.get(env.GAME_TABLES.idFromName(id));
+  if(path==='clubs'||path.startsWith('clubs/')){
+    if(role==='finance'||(write&&role!=='admin'))return denied('clubs',filter);
+    return staffClubs(request,env,actor,path,filter,limit,offset,log);
+  }
   if (path === 'announcements' && write) {
     if (role !== 'admin') return denied(path, '');
     const input = broadcastSchema.safeParse(await request.json().catch(() => null));

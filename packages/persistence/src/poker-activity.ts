@@ -8,8 +8,13 @@ const retention = 90 * day
 // These tables share the lobby's transaction with its per-room hand watermark.
 // They do not contain a deck, private socket state or mucked cards.
 export function initializeActivity(sql: SqlStorage) {
+  sql.exec(`CREATE TABLE IF NOT EXISTS club_scores(
+    club TEXT, player TEXT, hands INTEGER, wins INTEGER, net INTEGER, PRIMARY KEY(club,player))`)
+  sql.exec(`CREATE TABLE IF NOT EXISTS club_play(
+    club TEXT PRIMARY KEY, hands INTEGER, tableMs INTEGER, seatMs INTEGER)`)
   sql.exec('CREATE TABLE IF NOT EXISTS ops_hands(day INTEGER,format TEXT,hands INTEGER,tableMs INTEGER,seatMs INTEGER,PRIMARY KEY(day,format))')
   sql.exec('CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, status TEXT, created INTEGER, updated INTEGER, revision INTEGER, data TEXT)')
+  sql.exec("CREATE INDEX IF NOT EXISTS club_events ON events(json_extract(data,'$.clubId'),created DESC)")
   sql.exec('CREATE INDEX IF NOT EXISTS events_created ON events(created DESC)')
   sql.exec('CREATE TABLE IF NOT EXISTS hands (game TEXT PRIMARY KEY, played INTEGER, data TEXT)')
   sql.exec('CREATE INDEX IF NOT EXISTS hands_played ON hands(played)')
@@ -44,11 +49,17 @@ export function recordDetail(sql: SqlStorage, room: string, r: Result) {
   sql.exec(`INSERT INTO ops_hands VALUES(?,?,1,?,?)
     ON CONFLICT(day,format) DO UPDATE SET hands=hands+1,tableMs=tableMs+excluded.tableMs,
     seatMs=seatMs+excluded.seatMs`,Math.floor(r.time/day),d.format,ms,ms*r.players.length)
+  if(d.clubId)sql.exec(`INSERT INTO club_play VALUES(?,1,?,?)
+    ON CONFLICT(club) DO UPDATE SET hands=hands+1,tableMs=tableMs+excluded.tableMs,seatMs=seatMs+excluded.seatMs`,d.clubId,ms,ms*r.players.length)
   const data = { ...d, tableId: room, handNumber: r.hand, completedAt: r.time,
     bigBlind: r.blind, players: r.players, pot: r.players.reduce((n, p) => n + p.award, 0) }
   sql.exec('INSERT INTO hands VALUES (?,?,?)', d.gameId, r.time, JSON.stringify(data))
   for (const {id, paid, award} of r.players) {
     sql.exec('INSERT INTO dealt VALUES (?,?,?)', id, d.gameId, r.time)
+    if(d.clubId && d.format==='cash')sql.exec(`INSERT INTO club_scores VALUES(?,?,1,?,?)
+      ON CONFLICT(club,player) DO UPDATE SET hands=hands+1,wins=wins+excluded.wins,net=net+excluded.net`,
+      d.clubId,id,Number(award>0),award-paid)
+    if(d.clubId)continue
     const pre = d.actions.filter(a => a.playerId === id && a.phase === 'pre_flop')
     const shown = d.showdown.some(p => p.playerId === id)
     sql.exec(`INSERT INTO breakdown VALUES (?,?,?,1,?,?,?,?,?,?,?,?,?)
@@ -85,7 +96,7 @@ export function readScores(sql: SqlStorage, start: number, end: number, player: 
       FROM breakdown WHERE day BETWEEN ? AND ? AND (?='all' OR format=?) GROUP BY player
     ), tournaments AS (
       SELECT player,count(*) tournamentsPlayed,sum(player=json_extract(events.data,'$.winnerId')) tournamentsWon,sum(prize) tournamentPrizes
-      FROM finishes JOIN events ON events.id=finishes.event WHERE day BETWEEN ? AND ? AND ? != 'cash' GROUP BY player
+      FROM finishes JOIN events ON events.id=finishes.event WHERE json_extract(events.data,'$.clubId') IS NULL AND day BETWEEN ? AND ? AND ? != 'cash' GROUP BY player
     )
     SELECT player playerId,handsPlayed,handsWon,winnings,winRate,roi,lastActiveAt,
       coalesce(trackedHands,0) trackedHands,coalesce(vpip,0) vpip,coalesce(pfr,0) pfr,
@@ -115,7 +126,7 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
     player: string; game?: string; limit: number; offset: number; status?: string; format?:string; gameType?:string; tableId?:string
   }>()
   const rows = path === '/events'
-    ? sql.exec<{data: string}>(`SELECT data FROM events WHERE (? IS NULL OR status=?)
+    ? sql.exec<{data: string}>(`SELECT data FROM events WHERE json_extract(data,'$.clubId') IS NULL AND (? IS NULL OR status=?)
         ORDER BY created DESC, id LIMIT ? OFFSET ?`,status ?? null,status ?? null,limit+1,offset).toArray()
     : sql.exec<{data: string}>(`SELECT h.data FROM dealt d JOIN hands h ON h.game=d.game
         WHERE d.player=? AND d.played>=? AND (? IS NULL OR d.game=?)

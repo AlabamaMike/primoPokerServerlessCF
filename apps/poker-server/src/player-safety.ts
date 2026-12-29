@@ -1,3 +1,4 @@
+import { clubRoute } from './clubs';
 import { signal, inboxRoute, type InboxEnv } from './inbox';
 import { type MailEnv, send, notify } from './mail';
 import { AuthenticationManager, PasswordManager, PasswordSchema } from '@primo-poker/security';
@@ -5,7 +6,7 @@ import { z } from 'zod';
 import { cases, success, failure } from './cases';
 import { digest } from './mfa';
 import { loginLimit } from './auth-limit';
-type Env = MailEnv & InboxEnv & { JWT_SECRET: string };
+type Env = MailEnv & InboxEnv & { JWT_SECRET: string; GAME_TABLES: DurableObjectNamespace };
 const random = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, '0')).join(
     ''
@@ -201,6 +202,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
   );
   if (!valid || !payload) return denied();
   const id = payload.userId;
+  if(path==='clubs'||path.startsWith('clubs/'))return clubRoute(req,env,id,ctx);
   if (/^notifications(\/|$)/.test(path)) return inboxRoute(req, env, id, ctx);
   if (/^cases(\/[^/]+)?$/.test(path)) return cases(db, req, id);
   if (!post && path === 'account/sessions') {

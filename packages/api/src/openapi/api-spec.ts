@@ -255,7 +255,7 @@ export function generateOpenAPISpec(): string {
     description: 'Create a new poker table with specified configuration',
     tags: ['Tables'],
     requestBody: {
-      schema: TableConfigSchema.omit({ id: true }),
+      schema: TableConfigSchema.omit({ id: true }).extend({clubId:z.string().uuid().optional()}),
       description: 'Table configuration'
     },
     responses: {
@@ -676,6 +676,33 @@ export function generateOpenAPISpec(): string {
     description:rates, parameters:[...periods,query('limit',z.number()),query('offset',z.number()),query('sortOrder'),query('sortBy')],
     responses:{200:{description:'Ranked players and pagination'}}
   });
+  const clubProfile = z.object({name:z.string().min(3).max(50),description:z.string().max(500).optional()});
+  const clubPlayer = z.object({playerId:z.string().uuid()});
+  const clubText = z.object({message:z.string().min(3).max(1000)});
+  const clubActions = {
+    update:clubProfile,invite:clubPlayer,approve:clubPlayer,reject:clubPlayer,remove:clubPlayer,
+    ban:clubPlayer,unban:clubPlayer,transfer:clubPlayer,announce:clubText,report:clubText,
+    role:clubPlayer.extend({role:z.enum(['manager','moderator','member'])}),
+    ...Object.fromEntries(['archive','rotate-code','accept','decline','leave'].map(action=>[action,z.object({})]))
+  };
+  for(const section of ['', '/{id}', '/{id}/lobby','/{id}/members','/{id}/leaderboard']){
+    generator.addEndpoint('/api/clubs'+section,'get',{
+      operationId:'readClubs'+section.replace(/[^a-z]/g,''),summary:section?'Read members-only club information':'List your clubs, requests and invitations',
+      tags:['Clubs'],parameters:section?[param('id')]:[],responses:{200:{description:'Club data'},404:{description:'Club unavailable'}}
+    });
+  }
+  for(const [action,schema] of Object.entries({create:clubProfile,join:z.object({code:z.string().uuid()}),...clubActions})){
+    const suffix=action==='create'?'':action==='join'?'/join':'/{id}/'+action;
+    generator.addEndpoint('/api/clubs'+suffix,'post',{
+      operationId:action+'Club',summary:action==='join'?'Request membership with a join code':'Club action '+action,
+      tags:['Clubs'],parameters:suffix.includes('{id}')?[param('id')]:[],requestBody:{schema},
+      responses:{200:{description:'Club action accepted'},403:{description:'Insufficient role'},409:{description:'Refresh club before retrying'}}
+    });
+  }
+  generator.addEndpoint('/api/tables/{id}/close','post',{
+    operationId:'closeClubTable',summary:'Close an empty club cash table as owner or manager',
+    parameters:[param('id')],responses:{200:{description:'Table closed'},409:{description:'Game is still open'}}
+  });
   const paging = [query('limit', z.number().int().min(1).max(50)), query('offset', z.number().int().min(0))];
   generator.addEndpoint('/api/tournaments','get',{
     operationId:'listTournaments',summary:'List public scheduled and on-demand tournaments',security:false,
@@ -683,7 +710,7 @@ export function generateOpenAPISpec(): string {
   });
   generator.addEndpoint('/api/tournaments','post',{
     operationId:'createTournament',summary:'Create an on-demand or scheduled event with up to four tables',
-    requestBody:{schema:z.object({name:z.string().min(1).max(50),buyIn:z.number().int().min(10).max(50000),
+    requestBody:{schema:z.object({clubId:z.string().uuid().optional(),name:z.string().min(1).max(50),buyIn:z.number().int().min(10).max(50000),
       maxPlayers:z.number().int().min(2).max(36).optional(),seatsPerTable:z.number().int().min(3).max(9).optional(),
       minPlayers:z.number().int().min(2).max(36).optional(),startsAt:z.string().datetime({offset:true}).optional(),
       prizePercentages:z.array(z.number().int().min(1).max(100)).min(1).max(36).optional(),

@@ -199,6 +199,50 @@ export class LobbyDirectory extends Directory {
   }
   async fetch(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
+    if (path === '/club') {
+      // Only the authenticated player and staff services supply the roster.
+      const { id, players } = await req.json<{ id: string; players: string[] }>();
+      const roster = JSON.stringify(players);
+      const live = new Set(
+        this.sql
+          .exec<{ player: string }>(
+            'SELECT DISTINCT player FROM online WHERE player IN (SELECT value FROM json_each(?))',
+            roster
+          )
+          .toArray()
+          .map(r => r.player)
+      );
+      const online = players.filter(p => live.has(p) || this.sockets(p).length);
+      const tournaments = this.sql
+        .exec<{ data: string }>(
+          `SELECT data FROM events WHERE json_extract(data,'$.clubId')=?
+        ORDER BY status IN ('registering','running','settling') DESC,created DESC LIMIT 50`,
+          id
+        )
+        .toArray()
+        .map(row => JSON.parse(row.data));
+      const leaderboard = this.sql
+        .exec(
+          `WITH prizes AS (
+        SELECT f.player,count(*) played,sum(f.prize) prizes,sum(f.player=json_extract(e.data,'$.winnerId')) won,
+          sum(f.prize-json_extract(e.data,'$.buyIn')) net
+        FROM events e JOIN finishes f ON e.id=f.event WHERE json_extract(e.data,'$.clubId')=? GROUP BY f.player
+      ) SELECT m.value playerId,coalesce(c.hands,0) handsPlayed,coalesce(c.wins,0) handsWon,
+        coalesce(c.net,0) cashNet,coalesce(p.played,0) tournamentsPlayed,coalesce(p.won,0) tournamentsWon,
+        coalesce(p.prizes,0) tournamentPrizes,coalesce(p.net,0) tournamentNet,
+        coalesce(p.net,0)+coalesce(c.net,0) netChips FROM json_each(?) m
+        LEFT JOIN club_scores c ON c.club=? AND c.player=m.value LEFT JOIN prizes p ON p.player=m.value
+        ORDER BY netChips DESC,handsPlayed DESC,playerId`,
+          id,
+          roster,
+          id
+        )
+        .toArray();
+      const usage = this.sql
+        .exec('SELECT hands,tableMs,seatMs FROM club_play WHERE club=?', id)
+        .toArray()[0] ?? { hands: 0, tableMs: 0, seatMs: 0 };
+      return Response.json({ online, leaderboard, tournaments, usage });
+    }
     if (path === '/inbox/socket') return this.connect(req);
     if (path === '/inbox/push') {
       const { players, force } = await req.json<{ players: string[] | null; force: boolean }>();

@@ -32,6 +32,16 @@ class MigrationTest(unittest.TestCase):
         """)
         self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
 
+    def test_club_upgrade_and_single_owner(self):
+        self.upgrade()
+        db = self.db
+        db.executescript((MIGRATIONS / "0020_clubs.sql").read_text())
+        db.execute("INSERT INTO poker_clubs VALUES('club','test','','code','active',1,1,'s')")
+        db.execute("INSERT INTO club_members VALUES('club','a','owner','active',1)")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO club_members VALUES('club','b','owner','active',1)")
+        self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
     def upgrade(self):
         for file in sorted(MIGRATIONS.glob("*.sql")):
             if file.name in BASELINE:

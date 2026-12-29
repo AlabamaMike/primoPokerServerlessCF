@@ -75,10 +75,22 @@ export class PokerAPIRoutes {
     this.router.all('/api/wallet/*', this.authenticateRequest.bind(this), walletRoutes.getRouter().handle);
 
     // Table routes
-    this.router.get('/api/tables', this.handleGetTables.bind(this));
+    const optionalPlayer = async (req:AuthenticatedRequest) => {
+      if(req.headers.get('Authorization'))return this.authenticateRequest(req);
+    };
+    this.router.post('/api/tables/:tableId/close',this.authenticateRequest.bind(this),async(req:AuthenticatedRequest)=>{
+      const ns=req.env?.GAME_TABLES;
+      if(!ns||!req.user)return this.errorResponse('Authentication required',401);
+      const response=await ns.get(ns.idFromName(req.params!.tableId!)).fetch('https://internal/close',{
+        method:'POST',headers:{'X-Player-ID':req.user.userId}
+      });
+      const data=await response.json<{error?:string}>();
+      return response.ok?this.successResponse(data):this.errorResponse(data.error??'Close failed',response.status);
+    });
+    this.router.get('/api/tables', optionalPlayer, this.handleGetTables.bind(this));
     this.router.post('/api/tables', this.authenticateRequest.bind(this), this.handleCreateTable.bind(this));
-    this.router.get('/api/tables/:tableId', this.handleGetTable.bind(this));
-    this.router.get('/api/tables/:tableId/seats', this.handleGetTableSeats.bind(this));
+    this.router.get('/api/tables/:tableId', optionalPlayer, this.handleGetTable.bind(this));
+    this.router.get('/api/tables/:tableId/seats', optionalPlayer, this.handleGetTableSeats.bind(this));
     this.router.post('/api/tables/:tableId/join', this.authenticateRequest.bind(this), this.handleJoinTable.bind(this));
     this.router.post('/api/tables/:tableId/leave', this.authenticateRequest.bind(this), this.handleLeaveTable.bind(this));
     this.router.post('/api/tables/:tableId/action', this.authenticateRequest.bind(this), this.handlePlayerAction.bind(this));
@@ -92,7 +104,7 @@ export class PokerAPIRoutes {
 
     // Scheduled and on-demand events. Only trusted identity headers reach the table.
     this.router.get('/api/tournaments', (req: AuthenticatedRequest) => this.readActivity(req, 'events'));
-    this.router.get('/api/tournaments/:tournamentId', (req: AuthenticatedRequest) => this.tournament(req));
+    this.router.get('/api/tournaments/:tournamentId', optionalPlayer, (req: AuthenticatedRequest) => this.tournament(req));
     this.router.post('/api/tournaments', this.authenticateRequest.bind(this), (req: AuthenticatedRequest) => this.tournament(req));
     this.router.get('/api/tournaments/:tournamentId/registrations', this.authenticateRequest.bind(this),
       (req: AuthenticatedRequest) => this.tournament(req, 'registrations'));
@@ -426,7 +438,7 @@ export class PokerAPIRoutes {
           const gameTable = request.env.GAME_TABLES.get(durableObjectId);
           
           const stateResponse = await gameTable.fetch(`http://internal/state`, {
-            method: 'GET',
+            method: 'GET',headers:{'X-Player-ID':request.user?.userId??''},
           });
           
           if (stateResponse.ok) {
@@ -507,7 +519,8 @@ export class PokerAPIRoutes {
       const gameTable = request.env.GAME_TABLES.get(durableObjectId);
       
       // Send create request to Durable Object
-      const requestPayload = { config: configResult.data };
+      if(body.clubId!==undefined && !z.string().uuid().safeParse(body.clubId).success)return this.errorResponse('Invalid club',400);
+      const requestPayload = { config: configResult.data, clubId:body.clubId };
       logger.debug('Sending create request to Durable Object', { tableId });
       
       const createResponse = await gameTable.fetch(`http://internal/create`, {
@@ -566,7 +579,7 @@ export class PokerAPIRoutes {
       
       const board = new URL(request.url).searchParams.get('table');
       const stateResponse = await gameTable.fetch('http://internal/state' + (board === null ? '' : '?table=' + encodeURIComponent(board)), {
-        method: 'GET',
+        method: 'GET',headers:{'X-Player-ID':request.user?.userId??''},
       });
       
       if (!stateResponse.ok) {
@@ -789,7 +802,7 @@ export class PokerAPIRoutes {
     let body = '{}';
     if (creating) {
       const result = z.object({
-        name: z.string().trim().min(1).max(50),
+        clubId:z.string().uuid().optional(),name: z.string().trim().min(1).max(50),
         gameType: z.enum(['texas_holdem','omaha']).default('texas_holdem'),
         bettingStructure: z.enum(['no_limit','pot_limit']).default('no_limit'),
         buyIn: z.number().int().min(10).max(50000),
@@ -804,14 +817,14 @@ export class PokerAPIRoutes {
       }).strict().safeParse(await req.json().catch(() => null));
       if (!result.success || result.data.bigBlind > result.data.buyIn)
         return this.errorResponse('Invalid tournament settings', 400);
-      const { buyIn, handsPerLevel, maxPlayers, seatsPerTable, minPlayers, startsAt, prizePercentages, ...settings } = result.data;
+      const { clubId,buyIn, handsPerLevel, maxPlayers, seatsPerTable, minPlayers, startsAt, prizePercentages, ...settings } = result.data;
       id = crypto.randomUUID();
       const config = TableConfigSchema.parse({
         ...settings, maxPlayers: Math.min(maxPlayers, seatsPerTable), id, gameFormat: 'tournament', minBuyIn: buyIn, maxBuyIn: buyIn,
         smallBlind: Math.floor(settings.bigBlind / 2)
       });
       body = JSON.stringify({
-        config: { ...config, maxPlayers }, handsPerLevel,
+        clubId, config: { ...config, maxPlayers }, handsPerLevel,
         settings: { seatsPerTable, minPlayers, prizePercentages, startsAt: startsAt && Date.parse(startsAt) }
       });
     } else if (operation === 'remove') {
@@ -1085,23 +1098,20 @@ export class PokerAPIRoutes {
         return this.errorResponse('Table ID is required', 400);
       }
 
-      // Mock seat data for now - in production this would come from the table DO
-      const seats = Array.from({ length: 9 }, (_, i) => ({
-        seatNumber: i + 1,
-        isOccupied: Math.random() < 0.3,
-        playerId: Math.random() < 0.3 ? `player-${i}` : undefined,
-        playerName: Math.random() < 0.3 ? `Player${i + 1}` : undefined,
-        chipCount: Math.random() < 0.3 ? Math.floor(Math.random() * 2000) + 200 : undefined,
-        isActive: Math.random() < 0.8
-      }));
-
+      const response=await this.handleGetTable(request);
+      if(!response.ok)return response;
+      const {data}=await response.json<{data:{config:{maxPlayers:number};players:{position:number;id:string;username:string;chips:number;status:string}[]}}>();
+      const seats=Array.from({length:data.config.maxPlayers},(_,i)=>{
+        const p=data.players.find(x=>x.position===i);
+        return {seatNumber:i+1,isOccupied:!!p,playerId:p?.id,playerName:p?.username,chipCount:p?.chips,isActive:p?.status==='active'};
+      });
       const availableSeats = seats
         .filter(seat => !seat.isOccupied)
         .map(seat => seat.seatNumber);
 
       return this.successResponse({
         tableId,
-        maxSeats: 9,
+        maxSeats: seats.length,
         seats,
         availableSeats
       });

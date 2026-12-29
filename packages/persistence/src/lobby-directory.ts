@@ -39,6 +39,7 @@ interface Query {
 
 export type Result = {
   detail?: {
+    clubId?:string|undefined
     durationMs?: number
     tableName?: string
     blindPosts?: NonNullable<NonNullable<GameTableState['game']>['blindPosts']>
@@ -178,7 +179,7 @@ export class LobbyDirectory {
             .toArray()
           if (!written.length) continue
           recordDetail(this.sql, room, r)
-          if (r.detail?.format === 'tournament') continue
+          if (r.detail?.format === 'tournament' || r.detail?.clubId) continue
           for (const { id, paid, award } of r.players) {
             this.sql.exec(
               `INSERT INTO scores VALUES (?,?,1,?,?,?,?,?)

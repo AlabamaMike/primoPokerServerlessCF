@@ -102,6 +102,26 @@ module.exports = async function leagues({ origin, request, staff, roles, registe
   await post(route + '/archive');
   await post(route + '/resume', {}, 409);
   assert.deepEqual((await get(route + '/standings', guest)).standings, final.standings);
+  for (const u of users) {
+    const won = u.id === final.champion.playerId;
+    const progress = await request('players/me/progression', u);
+    assert.equal(progress.totals.leagueEvents, 1);
+    assert.equal(progress.totals.cashHands, 0);
+    assert.equal(progress.totals.tournamentsPlayed, 1);
+    assert.equal(progress.totals.seasonTitles, Number(won));
+    assert.equal(progress.level, won ? 2 : 1);
+    assert.equal(progress.xp, won ? 100 : 30);
+    const title = progress.achievements.find(m => m.id === 'season-champion');
+    assert.equal(title.unlocked, won);
+    assert.equal(title.unlockedAt, won ? final.finalized : null);
+    const inbox = (await request('notifications', u)).items.filter(i => i.kind === 'progression');
+    assert.equal(
+      inbox.filter(i => i.detail.badges.includes('season-champion')).length,
+      Number(won)
+    );
+    assert.equal(inbox.filter(i => i.detail.levelUp).length, Number(won));
+  }
+  console.log('PASS completed tournament XP, level-up and season champion after archive');
   const usage = (await staff(path, roles.admin)).usage;
   const review = usage.seasons[0];
   assert.equal(usage.leagues[0].sampledObjectUsd, review.sampledObjectUsd);

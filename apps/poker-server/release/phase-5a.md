@@ -1,5 +1,7 @@
 # Phase 5A · Player inbox and live notifications
 
+[Phase 5D](phase-5d.md) adds progression notices. Older clients can omit `inApp.progression` to preserve its current value.
+
 [Phase 5B.1 integration changes](phase-5b1.md) cover silent updates, browser errors, seat watches and API validation.
 
 ## Player integration
@@ -20,6 +22,7 @@ Use the current player access token. HTTP routes require a Bearer token and retu
 {
   "inApp": {
     "social": true,
+    "progression": true,
     "presence": true,
     "tables": true,
     "tournaments": true,

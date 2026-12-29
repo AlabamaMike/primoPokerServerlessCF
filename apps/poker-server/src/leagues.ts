@@ -1,3 +1,4 @@
+import { fanout, type InboxEnv } from './inbox';
 import { SeasonSchema, TournamentTemplateSchema } from '@primo-poker/shared';
 import { z } from 'zod';
 import { success, failure } from './cases';
@@ -172,7 +173,7 @@ export async function leagueUsage(db: D1Database, club: string) {
 }
 
 export async function leagueRoute(
-  env: LeagueEnv,
+  env: LeagueEnv & InboxEnv,
   club: string,
   player: string,
   canManage: boolean,
@@ -350,7 +351,7 @@ export async function leagueRoute(
   const completed = snapshot.filter(e => e.status === 'completed').length;
   const standings = final ? JSON.stringify(rankings(snapshot.map(e => e.results))) : null;
   // Lock against newly opened games and a settlement racing the snapshot.
-  const [updated] = await db.batch([
+  const [updated, , , title] = await db.batch<{ player: string }>([
     db
       .prepare(
         `UPDATE club_seasons SET status=?,finalized=coalesce(finalized,?),standings=coalesce(standings,?)
@@ -379,8 +380,25 @@ export async function leagueRoute(
     SELECT 1 FROM club_seasons WHERE id=? AND finalized IS NOT NULL)`
       )
       .bind(key, key),
+    // Only the first title unlocks the badge, even after inbox expiry.
+    ...(final
+      ? [
+          db
+            .prepare(
+              `INSERT OR IGNORE INTO player_inbox(player,kind,event,detail,created)
+      SELECT champion,'progression','season-champion','{"badges":["season-champion"],"levelUp":false}',?
+      FROM (SELECT json_extract(standings,'$[0].playerId') champion FROM club_seasons WHERE id=? AND finalized=?)
+      WHERE champion IS NOT NULL AND (SELECT count(*) FROM club_seasons
+       WHERE finalized IS NOT NULL AND json_extract(standings,'$[0].playerId')=champion)=1
+       AND coalesce((SELECT json_extract(settings,'$.progression') FROM inbox_settings WHERE player=champion),1)
+       RETURNING player`
+            )
+            .bind(now, key, now),
+        ]
+      : []),
   ]);
   if (!updated?.meta.changes) return conflict();
+  if (title?.results[0]) await fanout(env, [title.results[0].player]);
   if (next === 'active') await runCalendar(env, key);
   return success({ canManage, ...(await detail(db, (await read(key))!)) });
 }

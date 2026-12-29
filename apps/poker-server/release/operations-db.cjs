@@ -43,6 +43,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     '0019_session_devices.sql',
     '0020_clubs.sql',
     '0021_leagues.sql',
+    '0022_season_champions.sql',
   ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
@@ -80,6 +81,8 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     'inbox_limits',
   ])
     await query('SELECT * FROM ' + table + ' LIMIT 0');
+  const championIndex = await query("SELECT name FROM sqlite_master WHERE type='index' AND name='season_champions'");
+  if (championIndex.length !== 1) throw Error('Missing season champion index');
   const triggers = await query(
     "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'inbox_%'"
   );

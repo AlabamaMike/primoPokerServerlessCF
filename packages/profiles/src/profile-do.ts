@@ -173,6 +173,18 @@ export class ProfileDurableObject implements DurableObject {
     const path = url.pathname;
     
     try {
+      // Only the authenticated badge route supplies validated, earned identifiers.
+      if (path.startsWith('/featured/') && request.method === 'PUT') {
+        const id = path.slice('/featured/'.length);
+        const ids = await request.json<string[]>();
+        await this.initialize();
+        const profile = await this.profileManager.getProfile(id);
+        profile.featuredBadgeIds = ids;
+        profile.updatedAt = new Date();
+        await this.state.storage.put('profile:' + id, profile);
+        return Response.json({ featuredBadgeIds: ids });
+      }
+
       // Profile CRUD operations
       if (path === '/profile' && request.method === 'POST') {
         const data = await request.json() as CreateProfileData;

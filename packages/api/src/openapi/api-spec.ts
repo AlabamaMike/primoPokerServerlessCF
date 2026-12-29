@@ -586,16 +586,51 @@ export function generateOpenAPISpec(): string {
     operationId:'transfer', summary:'Transfer chips to another player', tags:['Wallet'],
     requestBody:{schema:TransferRequestSchema}, responses:{200:{description:'Transfer completed'}}
   });
+  const badge = z.object({id:z.string(),name:z.string(),description:z.string(),metric:z.string(),
+    target:z.number(),rarity:z.enum(['common','rare','epic','legendary'])});
+  const achievement = badge.extend({current:z.number(),remaining:z.number(),
+    unlocked:z.boolean(),unlockedAt:z.number().nullable(),imported:z.boolean()});
+  const featured = z.object({featuredBadgeIds:z.array(z.string()).max(3)});
+  const totals = z.object({cashHands:z.number(),cashWins:z.number(),tournamentsPlayed:z.number(),
+    tournamentsPaid:z.number(),tournamentsWon:z.number(),leagueEvents:z.number(),leagueWins:z.number(),seasonTitles:z.number()});
+  generator.addEndpoint('/api/achievements','get',{
+    operationId:'achievementCatalog',summary:'Badge definitions, level rules and XP weights',tags:['Progression'],security:false,
+    responses:ok('Catalog',z.object({version:z.number(),maxFeatured:z.number(),levelStep:z.number(),
+      xp:totals.omit({leagueEvents:true,leagueWins:true,seasonTitles:true}),achievements:z.array(badge)}))
+  });
+  generator.addEndpoint('/api/players/me/progression','get',{
+    operationId:'playerProgress',summary:'Private XP, level, totals, badges and next milestones',tags:['Progression'],
+    responses:ok('Account progression',z.object({version:z.number(),xp:z.number(),level:z.number(),levelStartXp:z.number(),
+      nextLevelXp:z.number(),xpToNextLevel:z.number(),totals,unlockedCount:z.number(),
+      achievements:z.array(achievement),milestones:z.array(achievement)}))
+  });
+  generator.addEndpoint('/api/profiles/me/badges','put',{
+    operationId:'selectBadges',summary:'Replace up to three featured badges in order. Send an empty list to clear.',tags:['Progression'],
+    requestBody:{schema:z.object({badgeIds:z.array(z.string()).max(3)})},responses:{...ok('Selection',featured),
+      400:{description:'Invalid selection'},404:{description:'Create a profile first'},409:{description:'Unowned badge'}}
+  });
+  generator.addEndpoint('/api/profiles/{id}/achievements','get',{
+    operationId:'featuredAchievements',summary:'Only the badges featured on a public profile',security:false,
+    parameters:[param('id')],tags:['Progression'],responses:ok('Featured badges',z.array(badge))
+  });
+  generator.addEndpoint('/api/profiles/me/achievements','get',{
+    operationId:'myAchievements',summary:'All unlocked badges',tags:['Progression'],responses:ok('Earned badges',z.array(achievement))
+  });
+  generator.addEndpoint('/api/profiles/me/achievement-progress','get',{
+    operationId:'myAchievementProgress',summary:'All badges with ISO unlock times',tags:['Progression'],
+    responses:ok('Achievement progress',z.array(achievement.extend({achievementId:z.string(),category:z.string(),
+      unlockedAt:z.string().nullable()})))
+  });
   const profile = z.object({displayName:z.string(), bio:z.string().optional(), isPublic:z.boolean(),
     countryCode:z.string().optional(),avatarUrl:z.string().optional()});
   generator.addEndpoint('/api/profiles/me','get',{
     operationId:'getMySocialProfile',summary:'Get my social profile',tags:['Profiles'],
-    responses:ok('Current profile',profile)
+    responses:ok('Current profile',profile.merge(featured))
   });
   generator.addEndpoint('/api/profiles/me','put',{
     operationId:'updateMySocialProfile',summary:'Edit my social profile',tags:['Profiles'],
     description:'Use an assigned uppercase ISO country code and an HTTP(S) avatar URL. Send null or an empty string to clear either.',
-    requestBody:{schema:profile.partial().extend({countryCode:z.string().nullable().optional(),avatarUrl:z.string().nullable().optional()})}, responses:ok('Updated profile',profile)
+    requestBody:{schema:profile.partial().extend({countryCode:z.string().nullable().optional(),avatarUrl:z.string().nullable().optional()})}, responses:ok('Updated profile',profile.merge(featured))
   });
   generator.addEndpoint('/api/profiles/me','delete',{
     operationId:'deleteMySocialProfile',summary:'Delete my social profile',tags:['Profiles'],

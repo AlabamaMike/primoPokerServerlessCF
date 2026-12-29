@@ -1107,7 +1107,7 @@ async function main() {
   if(process.argv.includes('--inbox-only'))return;
   const spec = await api('openapi.json');
   assert(spec.paths['/api/notifications/watch'].get);
-  for (const name of ['tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
+  for (const name of ['achievements','profiles/me/badges','players/me/progression','profiles/{id}/achievements','tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);
   await browserWallet();
   await api('players/me', null, null, 401);
@@ -1140,7 +1140,7 @@ async function main() {
   assert.equal((await api('wallet/balance', a.token)).balance, 9980);
   console.log('PASS chip transfer and both balances');
   await api('profiles/me', b.token, { isPublic: true }, 200, 'PUT');
-  await play([a, b], id);
+  await require('./progression-cases.cjs')({api,host,agent,a,b,play:()=>play([a,b],id)});
   assert.equal((await api('friends', a.token)).friends[0].isOnline, false);
   const own = (await api('players/' + a.id + '/statistics', a.token)).statistics[0];
   const peer = (await api('players/' + b.id + '/statistics', a.token)).statistics[0];
@@ -1229,8 +1229,16 @@ async function checkRedeploy(expected) {
     await join(a);
     await join(b);
     await Promise.all([connect(a, tableId), connect(b, tableId)]);
-    const initial = await state();
+    const existing = await state();
+    const wasTracking = !!(await api('openapi.json')).paths['/api/players/me/progression'];
+    await api(path + '/action', seated.find(u => u.id === existing.activePlayerId).token, {action:'fold'});
+    let initial = await state();
+    for (let i=0;i<30 && (!initial.activePlayerId || initial.gameState?.gameId===existing.gameState.gameId);i++){
+      await pause(300);
+      initial=await state();
+    }
     assert(initial.gameState.gameId && initial.activePlayerId);
+    assert.notEqual(initial.gameState.gameId,existing.gameState.gameId);
     console.log('READY funded staging hand underway');
     process.send?.('funded');
     let consecutive = 0;
@@ -1246,6 +1254,14 @@ async function checkRedeploy(expected) {
     assert.equal(now.gameState.gameId, initial.gameState.gameId);
     assert.equal(now.activePlayerId, initial.activePlayerId);
     console.log('PASS same hand and actor after deployment');
+    const progress = u => api('players/me/progression',u.token);
+    for(const u of seated){
+      const before=await progress(u);
+      assert.equal(before.totals.cashHands,1);
+      const first=before.achievements.find(x=>x.id==='first-hand');
+      assert(first.unlocked && first.imported===!wasTracking);
+      if(!wasTracking)assert.equal(first.unlockedAt,null);
+    }
     const actor = seated.find(u => u.id === now.activePlayerId);
     await api(path + '/action', actor.token, { action: 'fold' });
     for (let i = 0; i < 25; i++) {
@@ -1256,6 +1272,13 @@ async function checkRedeploy(expected) {
     assert(now.activePlayerId && now.gameState?.gameId);
     assert.notEqual(now.gameState.gameId, initial.gameState.gameId);
     console.log('PASS next hand dealt');
+    for(const u of seated){
+      const current=await progress(u);
+      assert.equal(current.totals.cashHands,2);
+      assert.equal(current.xp,10+5*current.totals.cashWins);
+      assert.equal(current.achievements.find(x=>x.id==='first-hand').imported,!wasTracking);
+    }
+    console.log('PASS pre-upgrade hand credited once, next hand earned XP and badge history preserved');
     await join(c);
     assert.equal((await state()).playerCount, 3);
     console.log('PASS funded third seat');

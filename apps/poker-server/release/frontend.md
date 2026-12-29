@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 5D progression and badges](phase-5d.md) covers private XP, milestones and the optional profile showcase.
+
 [Phase 5C leagues and recurring tournaments](phase-5c.md) covers templates, calendars, points and season controls.
 
 [Phase 5B.1 integration changes](phase-5b1.md) cover silent updates, browser errors, seat watches and API validation.

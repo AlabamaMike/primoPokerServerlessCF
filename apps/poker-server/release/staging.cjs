@@ -615,6 +615,8 @@ async function phaseOne(config) {
 
   for (const action of ['call', 'raise']) {
     const [short, big, late] = fresh.slice(5, 8);
+    const snapshot=async u=>(await api('players/me/statistics/advanced',u.token)).summary;
+    const before=await snapshot(short),waiting=await snapshot(late);
     const shortId = await create({ maxPlayers: 3, maxBuyIn: 500 });
     const path = 'tables/' + shortId;
     const move = (u, action, amount) => api(path + '/action', u.token, { action, amount });
@@ -670,6 +672,12 @@ async function phaseOne(config) {
       assert(!JSON.stringify(final).includes('holeCards') && !final.gameState.showdown);
       assert.equal(final.players.find(p => p.id === late.id).chips, 100);
       await Promise.all(final.players.map(p => api(path + '/leave', find(p.id).token, {})));
+      const report=await snapshot(short);
+      assert.equal(report.calls,before.calls+1);
+      assert.equal(report.raises,before.raises);
+      assert.equal(report.showdowns,before.showdowns+1);
+      assert.equal((await snapshot(late)).handsPlayed,waiting.handsPlayed);
+      console.log('PASS short all-in counted as call and waiting player excluded');
     } finally {
       short.socket?.terminate();
     }
@@ -991,6 +999,10 @@ async function multiTableEvents() {
       assert.equal(funds.pending,0);
       assert.equal(funds.balance,9899+place.prize);
       const score = (await api('players/me/statistics?gameType=tournament',u.token)).statistics[0];
+      const advanced=await api('players/me/statistics/advanced?format=tournament',u.token);
+      assert.equal(advanced.summary.handsPlayed,score.handsPlayed);
+      assert.equal(advanced.summary.netChips,score.winnings);
+      assert.equal(advanced.positions.reduce((sum,p)=>sum+p.handsPlayed,0),score.handsPlayed);
       assert.equal(score.tournamentPrizes,place.prize);
       assert.equal(score.tournamentsWon,Number(place.place===1));
       const history = (await api('players/me/hands',u.token)).history;
@@ -1075,6 +1087,10 @@ async function phaseTwo() {
     assert.equal(w.pending,0);
     assert.equal(w.balance,u.id === finished.winnerId ? 10100 : 9900);
     const score = (await api('players/me/statistics?gameType=tournament',u.token)).statistics[0];
+    const tournamentStats=await api('players/me/statistics/advanced?format=tournament',u.token);
+    assert.equal(tournamentStats.summary.handsPlayed,score.handsPlayed);
+    assert.equal(tournamentStats.summary.netChips,score.winnings);
+    assert.equal(tournamentStats.summary.vpip,100);
     assert.equal(score.tournamentsPlayed,1);
     assert.equal(score.tournamentsWon,Number(finished.winnerId === u.id));
     assert.equal(score.winnings,w.balance - 10000);
@@ -1109,6 +1125,7 @@ async function main() {
   assert(spec.paths['/api/notifications/watch'].get);
   for (const name of ['achievements','profiles/me/badges','players/me/progression','profiles/{id}/achievements','tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);
+  await require('./statistics-cases.cjs')({api,extraUser,spec});
   await browserWallet();
   await api('players/me', null, null, 401);
   const a = await user(),
@@ -1243,9 +1260,9 @@ async function checkRedeploy(expected) {
     process.send?.('funded');
     await require('./rollout.cjs').waitForRollout(async () => {
       if ((await version()) !== expected) return false;
-      // Probe the exact read route without credentials. A pre-5D edge has no
+      // Probe the exact read route without credentials. A pre-6B edge has no
       // route, while the new Worker must reject anonymous access with 401.
-      const probe = await fetch(host + '/api/players/me/progression?probe=' + crypto.randomUUID(), {
+      const probe = await fetch(host + '/api/players/me/statistics/advanced?probe=' + crypto.randomUUID(), {
         cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(6000),
       });
       await probe.body?.cancel();
@@ -1265,6 +1282,9 @@ async function checkRedeploy(expected) {
     for(const u of seated){
       const before=await progress(u);
       assert.equal(before.totals.cashHands,1);
+      const report=await api('players/me/statistics/advanced',u.token);
+      assert.equal(report.summary.handsPlayed,1);
+      assert.equal(report.summary.vpip,0);
       const first=before.achievements.find(x=>x.id==='first-hand');
       assert(first.unlocked && first.imported===!wasTracking);
       if(!wasTracking)assert.equal(first.unlockedAt,null);
@@ -1282,9 +1302,15 @@ async function checkRedeploy(expected) {
     for(const u of seated){
       const current=await progress(u);
       assert.equal(current.totals.cashHands,2);
+      const stats=await api('players/me/statistics/advanced',u.token);
+      assert.equal(stats.summary.handsPlayed,2);
+      assert.equal(stats.summary.pfr,0);
+      assert.equal(stats.summary.netChips,0);
+      assert.equal(stats.positions.length,2);
       assert.equal(current.xp,10+5*current.totals.cashWins);
       assert.equal(current.achievements.find(x=>x.id==='first-hand').imported,!wasTracking);
     }
+    console.log('PASS retained hand and first post-deploy hand counted once in advanced statistics');
     console.log('PASS pre-upgrade hand credited once, next hand earned XP and badge history preserved');
     await join(c);
     assert.equal((await state()).playerCount, 3);

@@ -55,6 +55,13 @@ async function check(origin) {
     assert.equal(new URL(page.url()).origin, url.origin);
     await page.evaluate(
       async ({ token, tableId }) => {
+        const report = await fetch('/api/players/me/statistics/advanced?days=7', {
+          headers: {Authorization: 'Bearer ' + token}
+        });
+        const data = (await report.json()).data;
+        if (!report.ok || !report.headers.get('cache-control')?.includes('no-store') ||
+            data.summary.handsPlayed !== 0 || data.summary.vpip !== null || data.trends.length !== 7)
+          throw Error('Invalid private statistics in browser');
         const base = location.origin.replace(/^http/, 'ws');
         const notifications = base + '/api/notifications/socket?browser=1';
         const table = base + '/?browser=1&tableId=' + tableId + '&token=' + token;

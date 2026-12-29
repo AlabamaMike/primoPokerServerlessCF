@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 6B advanced player statistics](phase-6b.md) covers private position, aggression and performance reports.
+
 [Phase 5D progression and badges](phase-5d.md) covers private XP, milestones and the optional profile showcase.
 
 [Phase 5C leagues and recurring tournaments](phase-5c.md) covers templates, calendars, points and season controls.

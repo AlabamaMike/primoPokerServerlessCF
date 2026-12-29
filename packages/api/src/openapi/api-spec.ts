@@ -700,6 +700,43 @@ export function generateOpenAPISpec(): string {
   const rates = 'winRate and bigBlindsPer100 are net big blinds per 100 hands (BB/100). ' +
     'Negative values represent losses. handsWonPercent is 100 times handsWon divided by handsPlayed.';
   const periods = [query('period'),query('gameType'),query('startDate'),query('endDate')];
+  const fraction=z.number().nullable();
+  const aggression={
+    bets:z.number(),raises:z.number(),calls:z.number(),folds:z.number(),checks:z.number(),
+    aggressionFactor:fraction,aggressionFrequency:fraction
+  };
+  const metrics={
+    ...aggression,handsPlayed:z.number(),trackedHands:z.number(),handsWon:z.number(),
+    handsWonPercent:fraction,netChips:z.number(),netBigBlinds:z.number(),bigBlindsPer100:fraction,
+    vpipHands:z.number(),vpip:fraction,pfrHands:z.number(),pfr:fraction,
+    flopsSeen:z.number(),showdowns:z.number(),showdownWins:z.number(),
+    wentToShowdown:fraction,wonAtShowdown:fraction
+  };
+  const advancedFilters={
+    format:z.enum(['cash','tournament']),gameType:z.enum(['all','texas_holdem','omaha']),
+    scope:z.enum(['standard','club','all']),interval:z.enum(['day','week','month']),
+    startDate:z.string(),endDate:z.string()
+  };
+  generator.addEndpoint('/api/players/me/statistics/advanced','get',{
+    operationId:'myAdvancedStatistics',summary:'Read my private poker metrics by position, street and UTC period',
+    tags:['Statistics'],
+    description:'Defaults to 30 UTC dates including today, cash, both variants, non-club games and daily buckets. '+
+      'Use days (1–90) or startDate and optional endDate (inclusive YYYY-MM-DD in the most recent 90 UTC dates). '+
+      'Weekly buckets begin Monday. Tournament chips exclude entry fees and prizes. VPIP and PFR are percentages of tracked hands. '+
+      'Postflop aggression factor is bets plus raises divided by calls. Frequency is the percent of bets, raises, calls and folds that were bets or raises. '+
+      'All percentages use 0–100. Undefined rates are null. Truncated hands count only toward settlement metrics.',
+    parameters:[...Object.entries(advancedFilters).map(([name,schema])=>query(name,schema)),query('days',z.number().int().min(1).max(90))],
+    responses:{
+      ...ok('Private statistics',z.object({...advancedFilters,version:z.number(),summary:z.object(metrics),
+        positions:z.array(z.object({position:z.string(),...metrics})),
+        streets:z.array(z.object({street:z.enum(['flop','turn','river']),...aggression})),
+        trends:z.array(z.object({startDate:z.string(),endDate:z.string(),...metrics,cumulativeNetChips:z.number(),cumulativeNetBigBlinds:z.number()}))
+      })),
+      202:{description:'Large history still preparing. Repeat the same GET after Retry-After seconds.',schema:createApiResponseSchema(z.object({status:z.enum(['preparing'])}))},
+      400:{description:'Invalid date, range or filter'},401:{description:'Player login required'},
+      429:{description:'Too many statistics requests'},503:{description:'Statistics temporarily unavailable'}
+    }
+  });
   generator.addEndpoint('/api/players/{id}/statistics','get',{
     operationId:'playerStatistics',summary:'Read statistics for me or a player ID',tags:['Statistics'],
     description:rates, parameters:[param('id'),...periods],

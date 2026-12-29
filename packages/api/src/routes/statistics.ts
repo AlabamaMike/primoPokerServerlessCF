@@ -1,3 +1,4 @@
+import { advancedStatistics } from './advanced-statistics';
 import { Router, IRequest } from 'itty-router';
 import { StatsQuerySchema, StatsQuery, WorkerEnvironment } from '@primo-poker/shared';
 import {
@@ -140,6 +141,7 @@ async function read(req: IRequest, env: Env = req.env) {
 
 export function createStatisticsRoutes() {
   const router = Router();
+  router.get('/api/players/me/statistics/advanced', statisticsRateLimiter.middleware(), advancedStatistics);
   router.get('/api/players/:playerId/statistics', statisticsRateLimiter.middleware(), read);
   router.get('/api/leaderboards', statisticsRateLimiter.middleware(), read);
   return router;

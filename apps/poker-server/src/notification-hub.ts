@@ -1,3 +1,4 @@
+import { initializeStatistics, statisticsBatch, expireStatistics } from './player-statistics-store';
 import { initializeReview, review } from './integrity';
 import {
   LobbyDirectory as Directory,
@@ -23,6 +24,7 @@ export class LobbyDirectory extends Directory {
   ) {
     super(state);
     initializeReview(this.sql);
+    initializeStatistics(this.sql);
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS quiet_delivery(player TEXT PRIMARY KEY, due INTEGER NOT NULL)'
     );
@@ -290,8 +292,14 @@ export class LobbyDirectory extends Directory {
   }
   async fetch(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
+    if (path === '/player-statistics' && req.method === 'POST') {
+      const q = await req.json<Parameters<typeof statisticsBatch>[1]>();
+      const report = this.state.storage.transactionSync(() => statisticsBatch(this.sql,q));
+      return report ? Response.json(report) : new Response(null, {status: 202});
+    }
     if (path === '/staff/integrity' && req.method === 'POST') {
       const input = await req.json<Parameters<typeof review>[1]>();
+      if (input.mode === 'scheduled') expireStatistics(this.sql, Date.now());
       return this.state.storage.transactionSync(() => review(this.sql, input));
     }
     if (path === '/club') {

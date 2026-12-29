@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 6B advanced player statistics](phase-6b.md) covers private position, aggression and performance reports.
+
 [Phase 6A game integrity](phase-6a.md) covers the staff review queue, replay, alert thresholds and scan costs.
 
 [Phase 5D progression and badges](phase-5d.md) covers private XP, milestones and the optional profile showcase.

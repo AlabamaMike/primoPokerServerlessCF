@@ -164,6 +164,12 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
       0
     );
     assert.equal((await request('players/me/statistics', a)).statistics[0].handsPlayed, 0);
+    const stats='players/me/statistics/advanced';
+    assert.equal((await request(stats,a)).summary.handsPlayed,0);
+    assert.equal((await request(stats+'?scope=club',a)).summary.handsPlayed,1);
+    assert.equal((await request(stats+'?scope=all',a)).summary.handsPlayed,1);
+    assert.equal((await request(stats+'?scope=club',b)).summary.handsPlayed,0);
+    console.log('PASS club statistics opt-in and spectator isolation');
     assert.equal(board.leaderboard.filter(r => r.handsPlayed === 1).length, 2);
     assert.equal((await wallet(a)).balance + (await wallet(c)).balance, 20000);
     assert((await op('ban', b, player(d))).synchronized);

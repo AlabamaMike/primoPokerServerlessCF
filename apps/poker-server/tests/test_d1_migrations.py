@@ -45,6 +45,21 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT room FROM league_events").fetchall(), [('r',)])
         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_title_lookup_survives_index_replay_and_archive(self):
+        self.upgrade()
+        db = self.db
+        db.executescript('''
+            INSERT INTO poker_clubs VALUES('club','test','','code','active',1,1,'s');
+            INSERT INTO club_templates VALUES('t','club','weekly','{}',1);
+            INSERT INTO club_seasons VALUES('s','club','league','winter','t','{}','{}',1,2,1,'finalized',3,'[{"playerId":"a"},{"playerId":"b"}]');
+            UPDATE club_seasons SET status='archived';
+        ''')
+        db.executescript((MIGRATIONS / "0022_season_champions.sql").read_text())
+        sql = "SELECT count(*),min(finalized) FROM club_seasons WHERE finalized IS NOT NULL AND json_extract(standings,'$[0].playerId')=?"
+        self.assertEqual(db.execute(sql, ('a',)).fetchone(), (1, 3))
+        self.assertEqual(db.execute(sql, ('b',)).fetchone(), (0, None))
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_club_upgrade_and_single_owner(self):
         self.upgrade()
         db = self.db

@@ -10,6 +10,7 @@ export interface PlayerProfile {
   isPublic: boolean;
   statistics?: ProfileStatistics | undefined;
   achievements?: Achievement[] | undefined;
+  featuredBadgeIds?: string[] | undefined;
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date;
@@ -103,6 +104,7 @@ export interface PublicPlayerProfile {
   isPublic: boolean;
   statistics?: ProfileStatistics | undefined;
   achievements?: Achievement[] | undefined;
+  featuredBadgeIds?: string[] | undefined;
 }
 
 /**
@@ -232,6 +234,7 @@ export class ProfileManager {
       publicProfile.countryCode = profile.countryCode;
       publicProfile.statistics = profile.statistics;
       publicProfile.achievements = profile.achievements;
+      publicProfile.featuredBadgeIds = profile.featuredBadgeIds;
     }
 
     return publicProfile;

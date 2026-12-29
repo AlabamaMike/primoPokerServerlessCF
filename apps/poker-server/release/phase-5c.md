@@ -1,5 +1,7 @@
 # Phase 5C | Club leagues and recurring tournaments
 
+[Phase 5D progression and badges](phase-5d.md) covers private XP, milestones and the optional profile showcase.
+
 Start with an active [club](phase-5b.md). All paths below are relative to `/api/clubs/{id}`. Authenticate with a player bearer token. Read `data` on success and `error.code` on failure. All returned instants are UTC Unix milliseconds.
 
 ## Schedule a league

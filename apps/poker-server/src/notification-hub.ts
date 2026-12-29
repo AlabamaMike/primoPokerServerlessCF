@@ -1,4 +1,8 @@
-import { LobbyDirectory as Directory, type TableSummary } from '@primo-poker/persistence';
+import {
+  LobbyDirectory as Directory,
+  type TableSummary,
+  type ProgressNotice,
+} from '@primo-poker/persistence';
 import { count, enqueue, inboxPage, type InboxEnv } from './inbox';
 
 type Session = {
@@ -157,6 +161,25 @@ export class LobbyDirectory extends Directory {
     for (const { player, until_ms } of watchers)
       if (until_ms > Date.now())
         this.defer(this.deliver(player, 'seat_available', room + ':' + revision, room));
+  }
+  protected progressionChanged(notices: ProgressNotice[]) {
+    // Persist only actual unlocks or level changes. A multi-table finish is
+    // a single D1 insert, independent of the wallet and game transactions.
+    this.defer(
+      (async () => {
+        const rows = notices.map(({ player, ...detail }) => ({ player, detail }));
+        const inserted = await this.env.DB.prepare(
+          `INSERT OR IGNORE INTO player_inbox(player,kind,event,detail,created)
+       SELECT p.id,'progression','xp:'||json_extract(j.value,'$.detail.xp'),json_extract(j.value,'$.detail'),?
+       FROM json_each(?) j JOIN players p ON p.id=json_extract(j.value,'$.player')
+       LEFT JOIN inbox_settings s ON s.player=p.id WHERE coalesce(json_extract(s.settings,'$.progression'),1)
+       RETURNING player`
+        )
+          .bind(Date.now(), JSON.stringify(rows))
+          .all<{ player: string }>();
+        for (const player of new Set(inserted.results.map(r => r.player))) await this.push(player);
+      })()
+    );
   }
   protected tournamentFinished(event: Finish) {
     this.defer(

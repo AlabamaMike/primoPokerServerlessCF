@@ -1,3 +1,4 @@
+import { credit, type ProgressNotice } from './progression'
 import type { Result } from './lobby-directory'
 import type { tournamentView } from './sit-and-go'
 
@@ -30,15 +31,20 @@ export function initializeActivity(sql: SqlStorage) {
     event TEXT, player TEXT, day INTEGER, prize INTEGER, PRIMARY KEY(event,player))`)
 }
 
-export function publishEvent(sql: SqlStorage, event: EventInfo) {
+export function publishEvent(sql: SqlStorage, event: EventInfo, notices:ProgressNotice[] = []) {
   const changed = sql.exec(`INSERT INTO events VALUES (?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated=excluded.updated,
     revision=excluded.revision,data=excluded.data WHERE excluded.revision>events.revision
     RETURNING id`, event.id, event.status, event.createdAt, event.updatedAt, event.revision, JSON.stringify(event)).toArray()
   if (!changed.length || event.status !== 'completed' || !event.finishedAt) return
   for (const id of event.entrants) {
-    sql.exec('INSERT OR IGNORE INTO finishes VALUES (?,?,?,?)',
-      event.id, id, Math.floor(event.finishedAt / day), event.finishes?.find(f => f.playerId === id)?.prize ?? (id === event.winnerId ? event.prizePool : 0))
+    // A newer revision may republish an already settled tournament.
+    if(sql.exec('SELECT 1 FROM finishes WHERE event=? AND player=?',event.id,id).toArray().length)continue
+    const won=Number(id===event.winnerId)
+    const prize=event.finishes?.find(f=>f.playerId===id)?.prize??(won?event.prizePool:0)
+    credit(sql,id,event.finishedAt,{tournamentsPlayed:1,tournamentsWon:won,tournamentsPaid:Number(prize>0),
+      leagueEvents:Number(!!event.seasonId),leagueWins:event.seasonId?won:0},notices)
+    sql.exec('INSERT INTO finishes VALUES (?,?,?,?)', event.id,id,Math.floor(event.finishedAt/day),prize)
   }
 }
 

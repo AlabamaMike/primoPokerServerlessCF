@@ -1,3 +1,5 @@
+import { progressionRules, progressionView } from '@primo-poker/persistence';
+import { z } from 'zod';
 import { createSuccessResponse as successResponse, createErrorResponse as errorResponse } from '../utils/response-helpers';
 import { IRequest, Router } from 'itty-router';
 import { 
@@ -62,8 +64,8 @@ function profileStore(request: AuthenticatedRequest) {
 }
 
 // Never include internal version data, session information, or account fields.
-function fields({ playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt }: PlayerProfile) {
-  return { playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt };
+function fields({ playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt, featuredBadgeIds = [] }: PlayerProfile) {
+  return { playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt, featuredBadgeIds };
 }
 
 function profileRead(data: Partial<PlayerProfile>) {
@@ -74,7 +76,7 @@ profileRoutes.get('/api/profiles/me', authenticateRequest, async (request: Authe
   const { userId, username } = request.user!;
   const response = await profileStore(request).fetch('http://internal/profile/' + userId);
   if (response.status === 404) {
-    return profileRead({ playerId: userId, displayName: username, bio: '', isPublic: false });
+    return profileRead({ playerId: userId, displayName: username, bio: '', isPublic: false, featuredBadgeIds: [] });
   }
   if (!response.ok) return errorResponse('Failed to read profile', response.status);
   return profileRead(fields(await response.json<PlayerProfile>()));
@@ -300,104 +302,67 @@ profileRoutes.get('/api/profiles/:playerId/sessions', publicOnly, async (request
   }
 });
 
-// Get player achievements
-profileRoutes.get('/api/profiles/:playerId/achievements', publicOnly, async (request: AuthenticatedRequest) => {
-  const correlationId = request.headers.get('X-Correlation-ID') || RandomUtils.generateUUID();
-  logger.setContext({ correlationId, operation: 'getPlayerAchievements' });
+profileRoutes.get('/api/achievements', () => successResponse(progressionRules));
 
-  try {
-    const playerId = request.params?.playerId;
-    if (!playerId || !request.env?.PROFILE_DO) {
-      return errorResponse('Invalid request', 400);
-    }
+type Progress = ReturnType<typeof progressionView>;
+async function myProgress(req:AuthenticatedRequest):Promise<Progress>{
+ const env=req.env!;
+ const player=req.user!.userId;
+ const lobby=env.LOBBY_COORDINATOR;
+ const [response,titles]=await Promise.all([
+   lobby.get(lobby.idFromName('main-lobby')).fetch('https://internal/progression',{
+    method:'POST',body:JSON.stringify({player})
+   }),
+   env.DB.prepare(`SELECT count(*) seasonTitles,min(finalized) firstTitleAt FROM club_seasons
+     WHERE finalized IS NOT NULL AND json_extract(standings,'$[0].playerId')=?`)
+     .bind(player).first<Parameters<typeof progressionView>[1]>()
+ ]);
+ if(!response.ok||!titles)throw Error('Unavailable progression');
+ return progressionView(await response.json<Parameters<typeof progressionView>[0]>(),titles);
+}
+const unavailable=()=>errorResponse('Progress temporarily unavailable',503,'PROGRESSION_UNAVAILABLE');
 
-    const profileDO = request.env.PROFILE_DO.idFromName('profiles');
-    const profileObj = request.env.PROFILE_DO.get(profileDO);
-
-    const response = await profileObj.fetch(
-      `http://internal/achievements/player/${playerId}`,
-      { method: 'GET' }
-    );
-
-    if (!response.ok) {
-      const error = await response.text();
-      return errorResponse(error || 'Achievements not found', response.status);
-    }
-
-    const achievements = await response.json();
-    return successResponse(achievements);
-  } catch (error) {
-    logger.error('Get achievements error', error);
-    return errorResponse('Failed to fetch achievements', 500);
-  } finally {
-    logger.clearContext();
-  }
+profileRoutes.get('/api/players/me/progression',authenticateRequest,async (req:AuthenticatedRequest)=>{
+ try{return successResponse(await myProgress(req))}catch{return unavailable()}
 });
 
-// Get achievement progress
-profileRoutes.get('/api/profiles/me/achievement-progress', authenticateRequest, async (request: AuthenticatedRequest) => {
-  const correlationId = request.headers.get('X-Correlation-ID') || RandomUtils.generateUUID();
-  logger.setContext({ correlationId, operation: 'getMyAchievementProgress' });
-
-  try {
-    if (!request.user || !request.env?.PROFILE_DO) {
-      return errorResponse('Not authenticated or service unavailable', 401);
-    }
-
-    const profileDO = request.env.PROFILE_DO.idFromName('profiles');
-    const profileObj = request.env.PROFILE_DO.get(profileDO);
-
-    const response = await profileObj.fetch(
-      `http://internal/achievements/progress/${request.user.userId}`,
-      { method: 'GET' }
-    );
-
-    if (!response.ok) {
-      const error = await response.text();
-      return errorResponse(error || 'Progress not found', response.status);
-    }
-
-    const progress = await response.json();
-    return successResponse(progress);
-  } catch (error) {
-    logger.error('Get achievement progress error', error);
-    return errorResponse('Failed to fetch progress', 500);
-  } finally {
-    logger.clearContext();
-  }
+// Keep the original progress array contract, including ISO dates, for older clients.
+profileRoutes.get('/api/profiles/me/achievement-progress',authenticateRequest,async (req:AuthenticatedRequest)=>{
+ try{
+  const {achievements}=await myProgress(req);
+  return successResponse(achievements.map(a=>({...a,achievementId:a.id,
+   category:a.target>1?'milestone':'gameplay',
+   unlockedAt:a.unlockedAt===null?null:new Date(a.unlockedAt).toISOString()})));
+ }catch{return unavailable()}
+});
+profileRoutes.get('/api/profiles/me/achievements',authenticateRequest,async (req:AuthenticatedRequest)=>{
+ try{return successResponse((await myProgress(req)).achievements.filter(a=>a.unlocked))}
+ catch{return unavailable()}
 });
 
-// Get global achievement statistics
-profileRoutes.get('/api/achievements/stats', async (request: AuthenticatedRequest) => {
-  const correlationId = request.headers.get('X-Correlation-ID') || RandomUtils.generateUUID();
-  logger.setContext({ correlationId, operation: 'getAchievementStats' });
+function featured(ids:string[]){
+ return ids.flatMap(id=>progressionRules.achievements.filter(a=>a.id===id));
+}
+profileRoutes.get('/api/profiles/:playerId/achievements',publicOnly,(request:IRequest)=>
+ successResponse(featured(request.publicProfile.featuredBadgeIds)));
 
-  try {
-    if (!request.env?.PROFILE_DO) {
-      return errorResponse('Service unavailable', 503);
-    }
-
-    const profileDO = request.env.PROFILE_DO.idFromName('profiles');
-    const profileObj = request.env.PROFILE_DO.get(profileDO);
-
-    const response = await profileObj.fetch(
-      `http://internal/achievements/stats`,
-      { method: 'GET' }
-    );
-
-    if (!response.ok) {
-      const error = await response.text();
-      return errorResponse(error || 'Failed to fetch stats', response.status);
-    }
-
-    const stats = await response.json();
-    return successResponse(stats);
-  } catch (error) {
-    logger.error('Get achievement stats error', error);
-    return errorResponse('Failed to fetch stats', 500);
-  } finally {
-    logger.clearContext();
+const selection=z.object({badgeIds:z.array(z.string().min(1).max(64)).max(progressionRules.maxFeatured)}).strict();
+profileRoutes.put('/api/profiles/me/badges',authenticateRequest,async(req:AuthenticatedRequest)=>{
+ const parsed=selection.safeParse(await req.json().catch(()=>null));
+ if(!parsed.success||new Set(parsed.data.badgeIds).size!==parsed.data.badgeIds.length)
+   return errorResponse('Provide up to three distinct badge IDs',400,'INVALID_BADGES','badgeIds');
+ const ids=parsed.data.badgeIds;
+ if(featured(ids).length!==ids.length)return errorResponse('Unknown badge',400,'INVALID_BADGES','badgeIds');
+ try{
+  if(ids.length){
+   const {achievements}=await myProgress(req);
+   if(ids.some(id=>!achievements.some(a=>a.id===id&&a.unlocked)))
+    return errorResponse('Earn the badge before featuring it',409,'BADGE_LOCKED','badgeIds');
   }
+  const store=profileStore(req);
+  const res=await store.fetch('https://internal/featured/'+req.user!.userId,{method:'PUT',body:JSON.stringify(ids)});
+  if(res.status===404)return errorResponse('Create a profile first',404,'PROFILE_NOT_FOUND');
+  if(!res.ok)return unavailable();
+  return successResponse(await res.json());
+ }catch{return unavailable()}
 });
-
-// Note: Helper functions removed in favor of centralized error handling in profile-errors.ts

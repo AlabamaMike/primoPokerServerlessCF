@@ -4,6 +4,7 @@ import { failure, success } from './cases';
 export type InboxEnv = { DB: D1Database; LOBBY_COORDINATOR: DurableObjectNamespace };
 const categories = z
   .object({
+    progression: z.boolean().optional(),
     social: z.boolean(),
     presence: z.boolean(),
     tables: z.boolean(),
@@ -13,6 +14,7 @@ const categories = z
   })
   .strict();
 const defaults = {
+  progression: true,
   social: true,
   presence: true,
   tables: true,
@@ -188,7 +190,7 @@ export async function inboxRoute(
         .bind(player)
         .first<{ settings: string; quiet_until: number }>();
       return success({
-        inApp: row ? JSON.parse(row.settings) : defaults,
+        inApp: row ? { ...defaults, ...JSON.parse(row.settings) } : defaults,
         quietUntil: row?.quiet_until ?? 0,
       });
     }
@@ -204,12 +206,20 @@ export async function inboxRoute(
       .strict()
       .safeParse(body);
     if (!parsed.success) return invalid();
-    await db
-      .prepare('INSERT OR REPLACE INTO inbox_settings VALUES(?,?,?)')
+    // A legacy settings form omits progression. Retain the player's choice.
+    const settings = await db
+      .prepare(
+        `INSERT INTO inbox_settings VALUES(?,?,?)
+      ON CONFLICT(player) DO UPDATE SET quiet_until=excluded.quiet_until,
+      settings=CASE WHEN json_type(excluded.settings,'$.progression') IS NULL
+        AND json_type(inbox_settings.settings,'$.progression')='false'
+        THEN json_set(excluded.settings,'$.progression',json('false')) ELSE excluded.settings END
+      RETURNING settings`
+      )
       .bind(player, JSON.stringify(parsed.data.inApp), parsed.data.quietUntil)
-      .run();
+      .first<{ settings: string }>();
     ctx.waitUntil(fanout(env, [player], false, { type: 'preferences_changed' }));
-    return success(parsed.data);
+    return success({ ...parsed.data, inApp: { ...defaults, ...JSON.parse(settings!.settings) } });
   }
   if (post && path === '/read') {
     const input = z

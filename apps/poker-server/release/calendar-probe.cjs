@@ -71,6 +71,7 @@ module.exports = async function calendarProbe({ origin, register, request, query
       const wallet = await call('wallet/balance');
       assert.equal(wallet.balance, 10000);
       assert.equal(wallet.pending, 0);
+      assert.equal((await call('players/me/progression')).xp,0);
     }
     console.log('PASS scheduled league dispatch, one tournament reminder, cancellation and refund');
   };

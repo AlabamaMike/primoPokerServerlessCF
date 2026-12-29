@@ -132,3 +132,5 @@ export type { BroadcastConfig, LobbyUpdateMessage } from './lobby-broadcast-mana
 
 export * from './lobby-directory';
 export { sendWallet } from './signed-wallet';
+export { progressionRules, progressionView } from './progression';
+export type { ProgressNotice } from './progression';

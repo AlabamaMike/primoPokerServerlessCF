@@ -1,3 +1,4 @@
+import { credit, initializeProgression, readProgress, type ProgressNotice } from './progression'
 import {pairSignals} from './safety'
 import { platformReport } from './operations'
 import { initializeActivity, activityQuery, publishEvent, readScores, recordDetail } from './poker-activity'
@@ -83,6 +84,7 @@ export class LobbyDirectory {
     this.state = state
     this.sql = state.storage.sql
     initializeActivity(this.sql)
+    initializeProgression(this.sql)
     this.sql.exec('CREATE TABLE IF NOT EXISTS staff_rooms (id TEXT PRIMARY KEY, updated INTEGER, summary TEXT)')
     this.sql.exec('CREATE INDEX IF NOT EXISTS staff_updated ON staff_rooms(updated DESC,id)')
     this.sql.exec(`CREATE TABLE IF NOT EXISTS listings (
@@ -101,12 +103,17 @@ export class LobbyDirectory {
   }
 
   // Optional observers run after the directory transaction commits.
+  protected progressionChanged?(notices:ProgressNotice[]):void
   protected presenceChange?(player: string, online: boolean): void
   protected seatsOpen?(table: string, revision: number): void
   protected tournamentFinished?(event: ReturnType<typeof tournamentView>): void
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
+    if (path === '/progression' && request.method==='POST') {
+      const {player}=await request.json<{player:string}>()
+      return Response.json(readProgress(this.sql,player))
+    }
     if (path === '/staff') {
       const {kind, id, limit, offset, month} = await request.json<{
         kind:string; id:string; limit:number; offset:number; month?:string
@@ -149,13 +156,14 @@ export class LobbyDirectory {
         results: Result[]
         event?: ReturnType<typeof tournamentView>
       }>()
+      const notices:ProgressNotice[]=[]
       const transitions = new Map<string, boolean>()
       this.state.storage.transactionSync(() => {
         if (summary) this.sql.exec(`INSERT INTO staff_rooms VALUES(?,?,?)
           ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,updated=excluded.updated
           WHERE staff_rooms.summary<>excluded.summary OR staff_rooms.updated<excluded.updated-60000`,
           room,Date.now(),JSON.stringify(summary))
-        if (event) publishEvent(this.sql, event)
+        if (event) publishEvent(this.sql, event, notices)
         // Stable presence needs no writes even if every hand republishes.
         const previous = new Set([...this.sql.exec<{player:string}>('SELECT player FROM online WHERE room=?',room)].map(r=>r.player))
         for (const id of new Set(online))
@@ -178,6 +186,9 @@ export class LobbyDirectory {
             )
             .toArray()
           if (!written.length) continue
+          if (r.detail?.format !== 'tournament') {
+            for(const p of r.players) credit(this.sql,p.id,r.time,{cashHands:1,cashWins:Number(p.award>0)},notices)
+          }
           recordDetail(this.sql, room, r)
           if (r.detail?.format === 'tournament' || r.detail?.clubId) continue
           for (const { id, paid, award } of r.players) {
@@ -196,6 +207,7 @@ export class LobbyDirectory {
           }
         }
       })
+      if(notices.length)this.progressionChanged?.(notices)
       for (const [id, active] of transitions)
         if (!this.sql.exec('SELECT 1 FROM online WHERE player=? AND room<>? LIMIT 1',id,room).toArray().length)
           this.presenceChange?.(id, active)

@@ -114,4 +114,56 @@ module.exports = function register(test, LobbyDirectory) {
     assert.equal(row.showdownWins,1);
     assert.equal((await get('monitor',{})).handsLastHour,1);
   });
+  test('progression imports existing results silently, survives restart and ignores replay', async t => {
+    const db = new DatabaseSync(':memory:');
+    t.after(()=>db.close());
+    const sql={exec(q,...args){
+      const rows=db.prepare(q).all(...args);
+      rows.toArray=()=>[...rows];
+      return rows;
+    }};
+    const state={storage:{sql,transactionSync:fn=>{
+      db.exec('BEGIN');
+      try{fn();db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}
+    }}};
+    const alerts=[];
+    class Directory extends LobbyDirectory{
+      progressionChanged(rows){alerts.push(...rows)}
+    }
+    let lobby=new Directory(state);
+    const now=Date.now();
+    const event={id:'old',status:'completed',entrants:['p'],winnerId:'p',prizePool:100,createdAt:now-2000,updatedAt:now-1000,finishedAt:now-1000,revision:5};
+    db.prepare('INSERT INTO events VALUES(?,?,?,?,?,?)').run('old','completed',now-2000,now-1000,5,JSON.stringify(event));
+    db.exec(`INSERT INTO scores VALUES('p',1,7,2,0,0,0,0);
+      INSERT INTO club_scores VALUES('club','p',2,0,0);
+      INSERT INTO finishes VALUES('old','p',1,100);`);
+    const read=async()=> (await lobby.fetch(new Request('https://internal/progression',{method:'POST',body:JSON.stringify({player:'p'})}))).json();
+    const submit=data=>lobby.fetch(new Request('https://internal/activity',{method:'PUT',body:JSON.stringify({room:'cash',results:[],online:[],...data})}));
+    const original=await read();
+    assert.equal(original.totals.cashHands,9);
+    assert.equal(original.totals.tournamentsWon,1);
+    assert.equal(original.earned['first-hand'],null);
+    assert.equal(original.earned['tournament-winner'],null);
+    assert.equal(alerts.length,0);
+    const r={hand:1,time:now,blind:2,players:[{id:'p',paid:2,award:4}]};
+    await submit({results:[r]});
+    lobby=new Directory(state);
+    await submit({results:[r]});
+    await submit({room:'old',event:{...event,revision:6}});
+    const result=await read();
+    assert.equal(result.totals.cashHands,10);
+    assert.equal(result.totals.tournamentsPlayed,1);
+    assert.equal(result.earned['ten-hands'],now);
+    assert.equal(alerts.length,1);
+    assert.deepEqual(alerts[0].badges,['ten-hands']);
+    assert.equal(alerts[0].xp,165);
+    // Simulate a write failure after advancing the hand watermark.
+    db.exec("CREATE TRIGGER reject_save BEFORE UPDATE ON scores BEGIN SELECT RAISE(ABORT,'interrupted'); END");
+    await assert.rejects(submit({results:[{...r,hand:2}]}),/interrupted/);
+    assert.deepEqual(await read(),result);
+    db.exec('DROP TRIGGER reject_save');
+    await submit({results:[{...r,hand:2}]});
+    assert.equal((await read()).totals.cashHands,11);
+    assert.equal(alerts.length,1);
+  });
 };

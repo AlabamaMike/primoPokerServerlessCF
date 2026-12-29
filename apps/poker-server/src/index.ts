@@ -1,3 +1,4 @@
+import { runCalendar } from './league-scheduler';
 import { LobbyDirectory } from './notification-hub'
 import { lobby } from './inbox'
 import { reminders } from './mail';
@@ -241,6 +242,7 @@ export default {
         ctx.waitUntil(capture(env));
         break;
       case '*/10 * * * *':
+        ctx.waitUntil(runCalendar(env));
         ctx.waitUntil(reminders(env));
         break;
       case '*/15 * * * *': // Every 15 minutes

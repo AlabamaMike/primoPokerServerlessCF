@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { OpenAPIGenerator, createApiResponseSchema, createPaginatedResponseSchema } from './generator';
 import { 
+  SeasonSchema, TournamentTemplateSchema,
   CreatePlayerNoteSchema,
   PlayerSchema, 
   TableConfigSchema,
@@ -697,6 +698,23 @@ export function generateOpenAPISpec(): string {
       operationId:action+'Club',summary:action==='join'?'Request membership with a join code':'Club action '+action,
       tags:['Clubs'],parameters:suffix.includes('{id}')?[param('id')]:[],requestBody:{schema},
       responses:{200:{description:'Club action accepted'},403:{description:'Insufficient role'},409:{description:'Refresh club before retrying'}}
+    });
+  }
+  for (const section of ['templates','seasons','seasons/{seasonId}','seasons/{seasonId}/calendar','seasons/{seasonId}/standings']) {
+    generator.addEndpoint('/api/clubs/{id}/'+section,'get',{
+      operationId:'leagueRead'+section.replace(/[^a-z]/gi,''), summary:'Read club '+section, tags:['Leagues'],
+      parameters:[param('id'),...(section.includes('{seasonId}')?[param('seasonId')]:[]),
+        ...(section==='seasons'?[query('offset',z.number().int().min(0))]:[])],
+      responses:{200:{description:'Member-only league information'},404:{description:'Club or season unavailable'}}
+    });
+  }
+  for (const action of ['templates','seasons','pause','resume','sync','finalize','archive']) {
+    const creation=action==='templates'||action==='seasons';
+    generator.addEndpoint('/api/clubs/{id}/'+(creation?'':'seasons/{seasonId}/')+action,'post',{
+      operationId:'leagueWrite'+action,summary:'Club manager action '+action,tags:['Leagues'],
+      parameters:creation?[param('id')]:[param('id'),param('seasonId')],
+      requestBody:{schema:action==='templates'?TournamentTemplateSchema:action==='seasons'?SeasonSchema:z.object({})},
+      responses:{200:{description:'League action committed'},400:{description:'Invalid settings'},403:{description:'Club manager required'},409:{description:'Season or template conflict'}}
     });
   }
   generator.addEndpoint('/api/tables/{id}/close','post',{

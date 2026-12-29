@@ -7,7 +7,7 @@ const WebSocket = require('ws');
 module.exports = async function adminCases(
   base,
   query,
-  consoleBase = 'https://primo-poker-admin-staging.alabamamike.workers.dev'
+  consoleBase = 'https://primo-poker-admin-staging.alabamamike.workers.dev', cron
 ) {
   const origin = new URL(base);
   assert(
@@ -99,6 +99,8 @@ module.exports = async function adminCases(
       refresh: result.tokens.refreshToken,
     };
   };
+  const finishCalendar=await require('./calendar-probe.cjs')({origin,register,request,query,cron});
+  if(cron)await finishCalendar();
   const [a, b] = await Promise.all([register(), register()]);
   const operator = () => ({
     id: crypto.randomUUID(),
@@ -405,6 +407,7 @@ module.exports = async function adminCases(
     console.log(
       'PASS durable staff audit for sensitive reads, changes, denials and rejected wallet operations'
     );
+    await require('./league-cases.cjs')({origin,request,staff,roles,register,query,cron});
     await require('./club-cases.cjs')({origin,request,staff,roles,register});
     await require('./safety-cases.cjs')({request,staff,roles,register,query,accessKey:adminKey})
     await staff('logout', moderator, {});
@@ -420,4 +423,5 @@ module.exports = async function adminCases(
     await staff('me', admin, null, 401);
     console.log('PASS removal of all temporary staff grants and immediate privilege revocation');
   }
+  return finishCalendar;
 };

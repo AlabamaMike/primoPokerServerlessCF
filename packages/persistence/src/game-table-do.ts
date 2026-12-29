@@ -1,5 +1,5 @@
 import {chatAllowed} from './safety'
-import { openClubRoom, clubRoster, publishClub } from './club-room'
+import { openClubRoom, clubRoster, publishClub, reserveLeagueRoom } from './club-room'
 import { boardState, saveBoard, startTournament, validSettings, type EventSettings, prepareTournamentHand, settleTournament, tournamentView, type SitAndGo } from './sit-and-go'
 import {
   PlayerStatus,
@@ -62,6 +62,7 @@ export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
 export interface GameTableState {
   clubId?: string
   clubClosed?: boolean
+  seasonId?:string
   clubUsage?: { inputs:number; saves:number; socketMessages:number; alarms:number }
   config: TableConfig
   tableId: string
@@ -127,7 +128,7 @@ export class GameTableDurableObject {
     return role==='owner'||role==='manager'
   }
 
-  private lastOnline?: string
+  private lastOnline: string | undefined
 
   private async publishActivity() {
     const ns = this.env.LOBBY_COORDINATOR
@@ -887,12 +888,26 @@ export class GameTableDurableObject {
       }
       const exists = await this.load()
       if (path === '/create' || path === '/create-tournament') {
-        if (exists) return failure('Table already created', 409)
+        const season=request.headers.get('X-League-Season')
+        if (exists) {
+          if(season && this.state.seasonId===season){
+            this.lastOnline=undefined
+            await this.publishActivity()
+            return Response.json({id:this.state.tableId})
+          }
+          return failure('Table already created', 409)
+        }
         const { config, clubId, handsPerLevel, settings = {} } = await request.json<{
           config: TableConfig; clubId?:string; handsPerLevel?: number; settings?: EventSettings
         }>()
         const event = path === '/create-tournament'
         const creatorId = request.headers.get('X-Creator-ID')
+        // An interrupted reservation without a saved table cannot have accepted entries.
+        if(season && settings.startsAt && settings.startsAt<=Date.now()){
+          await this.env.DB!.prepare(`UPDATE club_rooms SET closed=? WHERE room=? AND summary IS NULL
+            AND room IN (SELECT room FROM league_events WHERE season=?)`).bind(Date.now(),config.id,season).run()
+          return failure('Scheduled start has passed',409)
+        }
         if (event && (!creatorId || config.gameFormat !== 'tournament' ||
             !validSettings(config.maxPlayers, settings) ||
             !Number.isSafeInteger(handsPerLevel) || !handsPerLevel || handsPerLevel < 1 || handsPerLevel > 100 ||
@@ -918,7 +933,9 @@ export class GameTableDurableObject {
             'Use whole-chip no-limit or pot-limit Hold’em or Omaha High cash games without antes'
           )
         if(clubId!==undefined){
-          const hosted=clubId&&creatorId?await openClubRoom(this.env.DB!,clubId,creatorId,config.id,!!config.password):'forbidden'
+          const hosted=season && event && settings.startsAt && creatorId
+            ? await reserveLeagueRoom(this.env.DB!,clubId,config.id,season,creatorId,settings.startsAt)
+            : clubId&&creatorId?await openClubRoom(this.env.DB!,clubId,creatorId,config.id,!!config.password):'forbidden'
           if(hosted==='forbidden')return failure('Club owner or manager required',403,'CLUB_FORBIDDEN')
           if(hosted==='password')return failure('Club games use membership instead of a password',400,'CLUB_PASSWORD_UNSUPPORTED')
           if(hosted==='limit')return failure('Close an open club game first',409,'CLUB_GAME_LIMIT')
@@ -928,6 +945,7 @@ export class GameTableDurableObject {
         config.timeBank = Math.min(120, config.timeBank || 30)
         this.state = {
           config,
+          ...(season?{seasonId:season}:{}),
           ...(clubId?{clubId,clubUsage:{inputs:1,saves:0,socketMessages:0,alarms:0}}:{}),
           tableId: config.id,
           players: new Map(),

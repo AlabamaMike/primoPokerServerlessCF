@@ -32,6 +32,19 @@ class MigrationTest(unittest.TestCase):
         """)
         self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
 
+    def test_league_calendar_is_retryable_and_scoped(self):
+        self.upgrade()
+        db = self.db
+        db.execute("INSERT INTO poker_clubs VALUES('club','test','','code','active',1,1,'s')")
+        db.execute("INSERT INTO club_templates VALUES('t','club','weekly','{}',1)")
+        db.execute("INSERT INTO club_seasons VALUES('s','club','league','spring','t','{}','{}',1,2,1,'active',NULL,NULL)")
+        db.execute("INSERT INTO league_events(room,season,starts,due) VALUES('r','s',2,1)")
+        db.executescript((MIGRATIONS / "0021_leagues.sql").read_text())
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO league_events(room,season,starts,due) VALUES('r2','s',2,1)")
+        self.assertEqual(db.execute("SELECT room FROM league_events").fetchall(), [('r',)])
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_club_upgrade_and_single_owner(self):
         self.upgrade()
         db = self.db

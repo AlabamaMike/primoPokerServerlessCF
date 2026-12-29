@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 5C leagues and recurring tournaments](phase-5c.md) covers templates, calendars, points and season controls.
+
 [Phase 5B.1 integration changes](phase-5b1.md) cover silent updates, browser errors, seat watches and API validation.
 
 [Phase 5B private clubs and home games](phase-5b.md) covers the player API, game access, notifications and staff console.

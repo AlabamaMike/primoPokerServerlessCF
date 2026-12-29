@@ -284,8 +284,32 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
     (await request('tournaments', outsider, { name, clubId: owned[0], buyIn: 100 }, 409)).code,
     'CLUB_GAME_LIMIT'
   );
+  const league = (suffix, body = {}) => request('clubs/' + owned[0] + '/' + suffix, outsider, body);
+  const template = await league('templates', { name: 'Monthly', buyIn: 30 });
+  const start = Date.now() + 3600000;
+  const season = await league('seasons', {
+    league: 'Monthly club',
+    name: 'Spring',
+    templateId: template.id,
+    schedule: {
+      frequency: 'monthly',
+      timeZone: 'UTC',
+      firstLocal: new Date(start).toISOString().slice(0, 19),
+      endsOn: new Date(start + 75 * 86400000).toISOString().slice(0, 10),
+    },
+  });
+  assert.equal(season.events.length, 3);
+  assert.equal(season.events[0].status, 'retrying');
+  const usage = (await staff('clubs/' + owned[0], admin)).usage.seasons[0];
+  assert.equal(usage.failures, 1);
+  assert.equal(usage.events[0].error, 'CLUB_GAME_LIMIT');
   for (const room of rooms)
     assert.equal((await request('tables/' + room + '/close', outsider, {})).closed, true);
+  const retried = await league('seasons/' + season.id + '/sync');
+  assert.equal(retried.events[0].tournamentId, season.events[0].eventId);
+  await request('tournaments/' + season.events[0].eventId + '/cancel', outsider, {});
+  await league('seasons/' + season.id + '/finalize');
+  console.log('PASS monthly schedule, full-club failure telemetry and recovery with original ID');
   for (const key of owned) await request('clubs/' + key + '/archive', outsider, {});
   console.log(
     'PASS ownership and open-room caps for cash and tournaments, all test clubs archived'

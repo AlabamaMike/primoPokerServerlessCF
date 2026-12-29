@@ -1,5 +1,7 @@
 # Phase 5A.1 · Player access and game recovery
 
+[Phase 5B.1 integration changes](phase-5b1.md) cover silent updates, browser errors, seat watches and API validation.
+
 The [frontend guide](frontend.md) covers password validation, restrictions and appeals, sessions, support cases, friend requests, notes, table sockets, tournament assignments and history. Existing clients keep the array of cases and the default spectator board. Browser clients opt into a readable socket cap with `browser=1`. Keep staging mail restricted to approved recipients. The new session labels are coarse, self-reported hints. They are unsuitable for account decisions.
 
 ## Tournament movement

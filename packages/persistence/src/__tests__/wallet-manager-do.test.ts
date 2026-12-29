@@ -381,6 +381,8 @@ describe('WalletManagerDurableObject', () => {
   })
 
   describe('Deposits and Withdrawals', () => {
+    beforeEach(()=>jest.useFakeTimers({now:new Date(2026,0,1,12)}))
+    afterEach(()=>jest.useRealTimers())
     beforeEach(async () => {
       await send(new Request('http://localhost/wallet/initialize', {
         method: 'POST',
@@ -424,6 +426,24 @@ describe('WalletManagerDurableObject', () => {
       expect(result.success).toBe(true)
       expect(result.data.newBalance).toBe(700)
       expect(result.data.withdrawalAmount).toBe(300)
+    })
+
+    it('replays a signed daytime refund exactly once and refuses a second refund key', async () => {
+      const operation=(path:string,body:object)=>send(new Request('http://localhost/wallet/'+path,{
+        method:'POST',body:JSON.stringify({playerId:'player-123',...body})
+      }))
+      expect((await operation('withdraw',{amount:40})).status).toBe(200)
+      const actor=crypto.randomUUID()
+      const review=await operation('staff',{actor,action:'wallet',id:crypto.randomUUID()})
+      const {data}=await review.json<{data:{balance:number;transactions:{type:string;id:string}[]}}>()
+      expect(data.balance).toBe(960)
+      const transactionId=data.transactions.find(t=>t.type==='withdrawal')!.id
+      const refund={action:'refund',transactionId,actor,id:crypto.randomUUID()}
+      const first=await operation('staff',refund)
+      expect(first.status).toBe(200)
+      expect(await (await operation('staff',refund)).json()).toEqual(await first.json())
+      expect((await operation('staff',{...refund,id:crypto.randomUUID()})).status).toBe(409)
+      expect(await balance()).toBe(1000)
     })
 
     it('should reject withdrawal with insufficient funds', async () => {

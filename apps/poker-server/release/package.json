@@ -12,6 +12,7 @@
     "https-proxy-agent": "7.0.6",
     "itty-router": "4.2.2",
     "jose": "5.10.0",
+    "playwright-core": "1.58.2",
     "ws": "8.23.4",
     "zod": "3.25.76"
   },

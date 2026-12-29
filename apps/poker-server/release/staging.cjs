@@ -162,7 +162,8 @@ async function social(a, b) {
     api('friends/' + id + '/' + action, u.token, {}, status);
   assert.deepEqual(await friends(a), []);
   await send(a, a.id, 400);
-  await send(a, crypto.randomUUID(), 404);
+  assert.equal((await send(a,crypto.randomUUID(),404)).code,'PLAYER_NOT_FOUND')
+  assert.equal((await send(a,'broken',400)).field,'receiverId')
   await api('friends/request', a.token, {}, 400);
   const first = await send(a, found.playerId);
   assert.equal((await send(a,b.id,409)).code,'FRIENDSHIP_CONFLICT');
@@ -183,6 +184,10 @@ async function social(a, b) {
   await decide(b, second.id, 'accept', 404);
   await send(b, a.id, 409);
   assert.equal((await friends(a))[0].userId, b.id);
+  assert.equal((await friends(a))[0].displayName,name)
+  await put({isPublic:false})
+  assert.equal((await friends(a))[0].displayName,b.username)
+  await put({isPublic:true})
   assert.equal((await friends(b))[0].userId, a.id);
   assert.deepEqual(await requests(b), []);
   await api('friends/' + a.id, b.token, null, 200, 'DELETE');
@@ -211,12 +216,15 @@ async function social(a, b) {
   assert.equal((await byName()).players[0].displayName,name);
   await api('players/search?q=t', a.token);
   await api('notes', null, null, 401);
+  assert.equal((await api('notes',a.token,{},400)).code,'INVALID_NOTE')
+  assert.equal((await api('blocks/'+b.id,a.token,null,404,'DELETE')).code,'BLOCK_NOT_FOUND')
+  assert.equal((await api('blocks',a.token,{blockedId:a.id},400)).code,'INVALID_PLAYER')
   const tooLong=await api('notes', a.token, {subjectId:b.id,note:'n'.repeat(1001)},400);
   assert.equal(tooLong.limit,1000);assert.equal(tooLong.field,'note');
   await api('notes', a.token, { subjectId: b.id, note: 'private text' }, 201);
   assert.equal((await api('notes', a.token)).notes[0].note, 'private text');
   assert.deepEqual((await api('notes', b.token)).notes, []);
-  await api('notes/' + b.id, b.token, null, 404);
+  assert.equal((await api('notes/' + b.id, b.token, null, 404)).code,'NOTE_NOT_FOUND');
   await api('notes/' + b.id, a.token, {note:'n'.repeat(1000)},200,'PUT');
   await api('notes/' + b.id, a.token, { note: 'changed' }, 200, 'PUT');
   assert.equal((await api('notes/search?q=changed', a.token)).notes[0].subjectId, b.id);
@@ -277,7 +285,11 @@ async function discovery(a, b, table) {
   assert(lobby.tables.some(t => t.id === id && t.seats.available === 2));
   assert(!lobby.tables.some(t => t.id === hidden.tableId));
   assert(!(await api('lobby/tables?stakes=high')).tables.some(t => t.id === id));
-  await api('lobby/tables?limit=0', b.token, null, 400);
+  for(const query of ['limit=0','limit=101','seats_available=x','sort=nope','game_type=zzz','stakes=zzz']){
+    const error=await api('lobby/tables?'+query,b.token,null,400)
+    assert.equal(error.code,'INVALID_LOBBY_QUERY')
+    assert.equal(error.field,query.split('=')[0])
+  }
   await api('tables', a.token, { ...table.config, name: 'Pagination QA' });
   const page = await api('lobby/tables?limit=1');
   assert.equal(page.tables.length, 1);
@@ -306,7 +318,16 @@ async function wallet(u, tableId) {
   await api('wallet/deposit', t, { method: 'bank', amount: -1 }, 400);
   await api('wallet/deposit', t, { method: 'bank', amount: 40 });
   await balance(10040);
-  await api('wallet/withdraw', t, { method: 'bank', amount: 40 });
+  const hour=new Date().getUTCHours()
+  const review=hour>=2 && hour<6
+  const withdrawal=await api('wallet/withdraw', t, { method: 'bank', amount: 40 },review?400:200)
+  if(review){
+    assert.equal(withdrawal.message,'Transaction requires review')
+    await balance(10040)
+    const recipient=await extraUser()
+    await api('wallet/transfer',t,{toPlayerId:recipient.id,amount:40})
+    assert.equal((await api('wallet/balance',recipient.token)).balance,10040)
+  }
   await balance(10000);
   await api('wallet/buyin', t, { amount: 100, tableId });
   await balance(9900, 100);
@@ -314,7 +335,7 @@ async function wallet(u, tableId) {
   await balance(10000);
   const history = await api('wallet/transactions', t);
   assert(history.transactions.length >= 5);
-  console.log('PASS wallet, rejected invalid deposit, deposit/withdraw, hold/release, history');
+  console.log('PASS wallet, rejected invalid deposit, hold/release, history and '+(review?'overnight withdrawal review':'withdrawal'));
 }
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function connect(u, table) {
@@ -365,6 +386,16 @@ async function policyCloses(table, busy) {
       fifth.once('open',()=>{fifth.close();reject(Error('Connection cap was exceeded'))});
       fifth.on('error',reject);
     });
+    if(!busy){
+      const invalid=new WebSocket(url+'&browser=1&table=9',{agent,handshakeTimeout:9000})
+      const refused=closed(invalid)
+      const errors=[]
+      invalid.on('error',()=>{})
+      invalid.on('message',raw=>errors.push(JSON.parse(raw)))
+      assert.equal(await refused,4000)
+      assert.equal(errors[0]?.payload.code,'INVALID_TABLE_NUMBER')
+      assert.equal(errors.length,1)
+    }
     const fifth=new WebSocket(url+'&browser=1',{agent,handshakeTimeout:9000});
     const cap=closed(fifth);
     const frames=[];
@@ -791,7 +822,10 @@ async function browserWallet() {
   const first = await post(50000, 200, key);
   assert.deepEqual(await post(50000, 200, key), first);
   assert.deepEqual(await post(1, 409, key),{code:'409',message:'Idempotency key already used'});
-  assert.deepEqual(await post(1,400),{code:'400',message:'Daily deposit limit exceeded'});
+  const cap=await post(1,400)
+  assert.equal(cap.code,'DAILY_DEPOSIT_LIMIT')
+  assert.equal(cap.limit,50000)
+  assert(cap.resetAt>Date.now() && cap.resetAt%86400000===0)
   assert.equal((await api('players/me', token)).chipCount, 60000);
   assert.equal(
     (await api('wallet/transactions', token)).transactions.filter(
@@ -1062,7 +1096,7 @@ async function phaseTwo() {
   for(const filter of ['format=cash','gameType=omaha','tableId='+crypto.randomUUID()])
     assert.deepEqual((await api(query+filter,a.token)).history,[]);
   for(const filter of ['limit=0','format=omaha','gameType=stud','tableId=..','unknown=x','limit=1&limit=2'])
-    await api(query+filter,a.token,null,400);
+    assert.equal((await api(query+filter,a.token,null,400)).field,filter.split('=')[0]);
   const health = await api('monitoring/summary');
   assert(health.handsLastHour > 0 && health.checkedAt > 0);
   console.log('PASS participant history, outsider isolation and aggregate monitoring');
@@ -1072,6 +1106,7 @@ async function main() {
   await require('./inbox-cases.cjs')({host,agent,api});
   if(process.argv.includes('--inbox-only'))return;
   const spec = await api('openapi.json');
+  assert(spec.paths['/api/notifications/watch'].get);
   for (const name of ['tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);
   await browserWallet();

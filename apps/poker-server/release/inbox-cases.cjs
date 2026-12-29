@@ -20,11 +20,11 @@ module.exports = async function inboxTests({ host, agent, api }) {
     return { id: r.user.id, token: r.tokens.accessToken, username, password };
   }
   const page = u => api('notifications', u.token);
-  function open(u) {
+  function open(u, browser = false) {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(
-        host.replace(/^http/, 'ws') + '/api/notifications/socket',
-        ['primo.notifications.v1', u.token],
+        host.replace(/^http/, 'ws') + '/api/notifications/socket' + (browser ? '?browser=1' : ''),
+        u ? ['primo.notifications.v1', u.token] : [],
         { agent, handshakeTimeout: 12000 }
       );
       sockets.push(ws);
@@ -58,6 +58,14 @@ module.exports = async function inboxTests({ host, agent, api }) {
     const login = await api('auth/login', null, { username: b.username, password: b.password });
     const other = { token: login.tokens.accessToken };
     await assert.rejects(open({ token: 'bad' }));
+    const refusal = async (u, code) => {
+      const rejected = await open(u, true);
+      const error = await frame(rejected, m => m.type === 'error', code);
+      assert.equal(error.payload.code, code);
+      assert(!rejected.frames.some(m => m.type === 'notification_sync'));
+    };
+    await refusal(null, 'INVALID_PROTOCOL');
+    await refusal({ token: 'bad' }, 'AUTH_REQUIRED');
     const one = await open(b),
       two = await open(other);
     await Promise.all([sync(one), sync(two)]);
@@ -117,21 +125,41 @@ module.exports = async function inboxTests({ host, agent, api }) {
     });
     const tableId = table.tableId,
       invite = { tableId, playerId: b.id };
-    await api('notifications/invite', c.token, invite, 409);
+    assert.equal(
+      (await api('notifications/invite', c.token, invite, 409)).code,
+      'INVITE_UNAVAILABLE'
+    );
+    assert.equal((await api('notifications/invite', b.token, invite, 409)).code, 'SELF_INVITE');
     await api('notifications/invite', a.token, { ...invite, tableId: crypto.randomUUID() }, 404);
     await api('notifications/invite', a.token, invite);
-    await api('notifications/invite', a.token, invite, 409);
+    assert.equal(
+      (await api('notifications/invite', a.token, invite, 409)).code,
+      'DUPLICATE_INVITE'
+    );
+    const secondTable = await api('tables', a.token, table.config);
+    const cooldown = await api(
+      'notifications/invite',
+      a.token,
+      { ...invite, tableId: secondTable.tableId },
+      409
+    );
+    assert.equal(cooldown.code, 'INVITE_COOLDOWN');
+    assert(cooldown.retryAfter > 0);
     assert.equal((await sync(back, 'table_invite')).items[0].ref, tableId);
     for (const u of [a, b]) await api('tables/' + tableId + '/join', u.token, { buyIn: 100 });
     assert.equal(
       (await api('notifications/watch', c.token, { tableId, enabled: true })).watching,
       true
     );
+    const watches = async u => (await api('notifications/watch', u.token)).watches;
+    assert((await watches(c)).some(w => w.tableId === tableId && w.expiresAt > Date.now()));
+    assert.deepEqual(await watches(d), []);
     for (const u of [a, b]) await api('tables/' + tableId + '/leave', u.token, {});
     await until(
       async () => (await page(c)).items.some(x => x.kind === 'seat_available' && x.ref === tableId),
       'available seat'
     );
+    assert.deepEqual(await watches(c), []);
     await api('blocks', b.token, { blockedId: a.id });
     assert(!(await page(b)).items.some(x => x.actorId === a.id));
     await api('notifications/invite', a.token, invite, 409);
@@ -139,11 +167,39 @@ module.exports = async function inboxTests({ host, agent, api }) {
       'PASS presence across tabs, friend-only public invites, duplicates, blocking and seat alerts'
     );
     const prefs = await api('notifications/preferences', b.token);
+    const visible = await request(f, b);
+    await frame(back, m => m.items?.some(i => i.actorId === f.id), 'visible request');
+    const peer = await open(other);
+    await sync(peer);
     await api('notifications/preferences', b.token, { ...prefs, quietUntil: Date.now() + 60000 });
+    await Promise.all(
+      [peer, back].map(ws =>
+        frame(ws, m => m.type === 'preferences_changed' && m.silent, 'preference propagation')
+      )
+    );
+    await api('friends/' + visible.id, f.token, null, 200, 'DELETE');
+    await Promise.all(
+      [peer, back].map(ws =>
+        frame(
+          ws,
+          m => m.type === 'friendship_changed' && m.ref === String(visible.id) && m.silent,
+          'quiet withdrawal'
+        )
+      )
+    );
     const quiet = await request(d, b);
     await sleep(250);
     assert(!back.frames.some(m => m.items?.some(i => i.actorId === d.id)));
     assert((await page(b)).items.some(i => i.actorId === d.id));
+    const untilTime = Date.now() + 2000;
+    await api('notifications/preferences', b.token, { ...prefs, quietUntil: untilTime });
+    await Promise.all(
+      [peer, back].map(ws =>
+        frame(ws, m => m.items?.some(i => i.actorId === d.id), 'automatic quiet catch-up')
+      )
+    );
+    assert(Date.now() >= untilTime - 250);
+    console.log('PASS silent changes during quiet hours and automatic catch-up on two sessions');
     await api('notifications/preferences', b.token, {
       ...prefs,
       inApp: { ...prefs.inApp, social: false },
@@ -155,6 +211,7 @@ module.exports = async function inboxTests({ host, agent, api }) {
     await api('auth/logout', b.token, {});
     back.send('sync');
     await until(() => back.finalCode === 4003, 'revoked session');
+    assert(back.frames.some(m => m.payload?.code === 'SESSION_REVOKED'));
     console.log(
       'PASS quiet mode, disabled categories, request withdrawal and revoked session eviction'
     );
@@ -175,6 +232,9 @@ module.exports = async function inboxTests({ host, agent, api }) {
     console.log(
       'PASS 24 simultaneous notification sockets, concurrent sync and six-device isolated fanout'
     );
+    await Promise.all([open(c), open(c)]);
+    await refusal(c, 'CONNECTION_LIMIT');
+    console.log('PASS browser notification refusals and one-shot watch isolation');
   } finally {
     for (const ws of sockets) if (ws.readyState === 1) ws.close();
   }

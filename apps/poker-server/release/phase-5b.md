@@ -1,5 +1,7 @@
 # Phase 5B · Private clubs and home games
 
+[Phase 5B.1 integration changes](phase-5b1.md) cover silent updates, browser errors, seat watches and API validation.
+
 Use a player bearer token for every club request, including table and tournament reads. Send JSON on POST, including `{}` for empty actions. Read `data` on success. IDs and join codes are UUIDs. Keep codes out of logs, analytics and links to public games.
 
 ## Getting started
@@ -26,11 +28,11 @@ POST to `/api/clubs/{id}/{action}`. Roles include the privileges of lower roles.
 | Owner | `role` | Send `playerId` and `role` of `manager`, `moderator` or `member`. |
 | Owner | `transfer`, `archive` | Transfer to an active `playerId` and become a manager. Archive permanently with an empty object after closing every game. |
 
-Limits are 10 owned clubs per player, 100 roster records per club including pending, invited and banned players, and 20 open rooms per club. A multi-table event counts as one room. A player may make 30 club mutations per minute and 10 reports per rolling day. Handle 400 for invalid fields, 401 for expired credentials, 403 for insufficient permissions or hosting limits, 404 for unavailable clubs and games, 409 for state conflicts and 429 for rate limits. On a conflict, refresh before trying again. A successful membership change with `synchronized:false` is committed. A room failed to acknowledge its refresh and must check membership on next activity.
+Limits are 10 owned clubs per player, 100 roster records per club including pending, invited and banned players, and 20 open rooms per club. A multi-table event counts as one room. A player may make 30 club mutations per minute and 10 reports per rolling day. Handle 400 for invalid fields, 401 for expired credentials, 403 for insufficient permissions, 404 for unavailable clubs and games, 409 for state conflicts and 429 for rate limits. On a conflict, refresh before trying again. A successful membership change with `synchronized:false` is committed. A room failed to acknowledge its refresh and must check membership on next activity.
 
 ## Playing and results
 
-Owners and managers add `clubId` to the existing `POST /api/tables` or `POST /api/tournaments` body. Omit any table password. The server sets private visibility. For example, schedule a tournament using a future ISO timestamp within 30 days. Replace both placeholders before sending.
+Use `canManage` on the authenticated event, its registrations and the club lobby tournament row. It reflects the caller’s role. Check event status separately. Only managers receive the waitlist arrays. Owners and managers add `clubId` to the existing `POST /api/tables` or `POST /api/tournaments` body. Omit any table password. The server sets private visibility. For example, schedule a tournament using a future ISO timestamp within 30 days. Replace both placeholders before sending.
 
 ```json
 {
@@ -58,3 +60,38 @@ The [player inbox](phase-5a.md) uses `ref` for the club ID on `club_invite`, `cl
 The separate staff console has a **Clubs** tab. Administrators, auditors and platform moderators can review `GET /api/admin/clubs` with `id` or `limit` and `offset`, and `GET /api/admin/clubs/{id}`. Only administrators can POST `action` of `suspend`, `restore` or `resolve` with a `reason` (3–1,000 characters) and `reportId` for resolution. Review and action records go to the staff audit log. Club roles do not confer any staff access.
 
 Usage includes open rooms, empty and occupied cash tables, completed hands, table and seat time, and sampled inputs, alarms, socket messages and state saves. Counters publish with normal room changes. Read-only traffic may be lost on eviction. The USD estimate prices non-message inputs plus one request per 20 socket messages and one write per save at standard Durable Object rates before shared allowances. It excludes compute, D1, shared services and storage. Use the Costs tab for account-level billing. Play hours measure activity. Consult Cloudflare for billed duration.
+
+## Response examples and close behavior
+
+The examples abbreviate UUIDs. `GET /api/clubs` returns `data.clubs` with entries such as the following.
+
+```json
+{"id":"club-id","name":"Friday Poker","description":"Weekly game","created":1893456000000,"status":"active","role":"manager","state":"active"}
+```
+
+The detail and lobby routes return the following shape under `data`. The example shows selected fields from game summaries. A member sees no `joinCode`, `requests` or `history`. The `members` and `leaderboard` routes return just the corresponding named array inside `data`.
+
+```json
+{
+  "id":"club-id","name":"Friday Poker","description":"Weekly game","role":"manager","state":"active",
+  "status":"active","revision":8,"created":1893456000000,"joinCode":"code-id",
+  "members":[{"playerId":"p1","username":"river","role":"manager","state":"active","isOnline":true,"updated":1893456000000}],
+  "requests":[{"playerId":"p2","username":"blind","role":"member","state":"pending","updated":1893456001000}],
+  "history":[{"actor":"p2","action":"request","target":"p2","created":1893456001000}],
+  "leaderboard":[{"playerId":"p1","username":"river","handsPlayed":4,"handsWon":1,"cashNet":10,
+    "tournamentsPlayed":1,"tournamentsWon":0,"tournamentPrizes":0,"tournamentNet":-100,"netChips":-90}],
+  "tables":[{"id":"room-id","clubId":"club-id","name":"Friday cash","format":"cash","gameType":"texas_holdem",
+    "bettingStructure":"no_limit","private":true,"players":0,"maxPlayers":6,"online":0,"spectators":0,"status":"waiting",
+    "smallBlind":1,"bigBlind":2,"minBuyIn":20,"maxBuyIn":200}],
+  "tournaments":[{"id":"event-id","tableId":"event-id","clubId":"club-id","name":"Weekly tournament","canManage":true,
+    "status":"registering","creatorId":"p1","creatorUsername":"river","buyIn":100,"registered":1,"maxPlayers":9,
+    "entrants":["p1"],"entrantDetails":[{"id":"p1","username":"river"}],"startsAt":1893459600000,
+    "registrationOpen":true,"waitlistOpen":false,"waitlisted":0,"tables":[],"finishes":[]}]
+}
+```
+
+`POST /api/tables/{id}/close` returns `{"success":true,"data":{"closed":true}}`. Refusals include 403 “Club manager required”, 409 “Close an empty cash table only” and 404 “Table not found”. Table sockets close with 1000 “Table closed”, 1000 “Club event ended” or 4003 “Club access revoked”. Refetch on a `club_changed` inbox frame even when no table is open.
+
+Nonmembers receive the same 404 “Table not found” for reads, seats, joins, registrations and socket handshakes as for unknown games. Browsers may hide this HTTP refusal. Banned and unknown join codes both return `CLUB_NOT_FOUND`. Public invites and watches on club games return 404 `TABLE_UNAVAILABLE`. A running tournament cannot be cancelled.
+
+For hosting errors, handle `CLUB_FORBIDDEN` (403), `CLUB_PASSWORD_UNSUPPORTED` (400) and `CLUB_GAME_LIMIT` (409). The 409 responses `CLUB_OWNERSHIP_LIMIT`, `CLUB_ROSTER_FULL` and `CLUB_GAMES_OPEN` distinguish ownership, roster and archival limits. Other conflicts use `CLUB_CONFLICT`. Invalid inputs use `INVALID_CLUB_INPUT`. Rate limits use `CLUB_RATE_LIMIT` and `CLUB_REPORT_LIMIT`.

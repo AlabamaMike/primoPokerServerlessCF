@@ -247,7 +247,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
         )
         .bind(Number(values.data.support), Number(values.data.tournaments), id)
         .run();
-      if (!saved.meta.changes) return failure(409, 'Verify your email first');
+      if (!saved.meta.changes) return failure(409, 'Verify your email first','EMAIL_VERIFICATION_REQUIRED');
     }
     const row = await db
       .prepare(
@@ -279,7 +279,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
       .safeParse(await read());
     if (!data.success) return invalid('password');
     const account = await authenticate(db, { username: id, password: data.data.password }, id);
-    if (!account) return failure(403, 'Password required');
+    if (!account) return failure(403, 'Password required','PASSWORD_REQUIRED','password');
     if (path === 'account/verify') {
       return (await deliver(env, id, account.email, 'verify'))
         ? success({ sent: true })

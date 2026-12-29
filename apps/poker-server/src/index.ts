@@ -268,22 +268,39 @@ export default {
   },
 };
 
+// Browser JS cannot read an HTTP failure during upgrade. The opt-in
+// transport closes immediately without registering a session or seat.
+function refused(status:number,code:string,message:string,browser:boolean,protocol?:string) {
+  const retryAfter=status===429?10:undefined
+  if(!browser)return new Response(message,{status,headers:retryAfter?{'Retry-After':String(retryAfter)}:{}})
+  const pair=new WebSocketPair()
+  pair[1].accept()
+  pair[1].send(JSON.stringify({type:'error',payload:{code,error:message,retryAfter}}))
+  pair[1].close(status===429?4008:status===401?4001:4000,code)
+  return new Response(null,{status:101,webSocket:pair[0],headers:protocol?{'Sec-WebSocket-Protocol':protocol}:{}})
+}
+
 // WebSocket upgrade handler
 async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
+  const browser=url.searchParams.get('browser')==='1'
   if (url.pathname === '/api/notifications/socket') {
     const [protocol, access] = (request.headers.get('Sec-WebSocket-Protocol') ?? '').split(',').map(s=>s.trim())
-    if(protocol !== 'primo.notifications.v1'||!access||access.length>4096)return new Response(null,{status:401})
+    const negotiated=protocol==='primo.notifications.v1'?protocol:undefined
+    if(!negotiated||!access||access.length>4096)return refused(401,'INVALID_PROTOCOL','Notification protocol and token required',browser,negotiated)
     const auth = new (await import('@primo-poker/security')).AuthenticationManager(env.JWT_SECRET, env.DB)
     const {valid,payload}=await auth.verifyAccessToken(access)
-    if(!valid||!payload?.exp)return new Response(null,{status:401})
+    if(!valid||!payload?.exp)return refused(401,'AUTH_REQUIRED','Sign in again',browser,protocol)
     const headers=new Headers(request.headers)
     for(const key of ['Cookie','Authorization']) headers.delete(key)
-    headers.set('Sec-WebSocket-Protocol', protocol)
+    headers.set('Sec-WebSocket-Protocol', negotiated)
     headers.set('X-Player-ID',payload.userId)
     headers.set('X-Session-ID',payload.sessionId)
     headers.set('X-Expires',String(payload.exp*1000))
-    return lobby(env).fetch('https://internal/inbox/socket',{headers})
+    const response=await lobby(env).fetch('https://internal/inbox/socket',{headers})
+    if(response.status===429)return refused(429,'CONNECTION_LIMIT','Too many notification connections',browser,protocol)
+    if(response.status===401)return refused(401,'AUTH_REQUIRED','Sign in again',browser,protocol)
+    return response
   }
   const token = url.searchParams.get('token') || undefined;
   const tableId = url.searchParams.get('tableId') || undefined;
@@ -300,14 +317,17 @@ async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Respo
     headers.set('X-Player-ID',payload.userId)
     headers.set('X-Username',payload.username)
     const board=url.searchParams.get('table') ?? '1'
-    if(!/^[1-4]$/.test(board))return new Response('Invalid table number',{status:400})
+    if(!/^[1-4]$/.test(board))return refused(400,'INVALID_TABLE_NUMBER','Invalid table number',browser)
     headers.set('X-Spectator-Table',board)
     headers.set('X-Browser-Close',url.searchParams.get('browser')==='1'?'1':'0')
     headers.set('X-Table-ID',tableId)
     headers.set('X-Session-ID',payload.sessionId)
     headers.set('X-Roles','player')
     const table=env.GAME_TABLES.get(env.GAME_TABLES.idFromName(tableId))
-    return await table.fetch('https://internal/socket',{headers})
+    const response=await table.fetch('https://internal/socket',{headers})
+    if(response.status===400 && response.headers.get('X-Poker-Error')==='INVALID_TABLE_NUMBER')
+      return refused(400,'INVALID_TABLE_NUMBER','Invalid table number',browser)
+    return response
   } catch {
     return new Response('Socket temporarily unavailable',{status:503})
   }

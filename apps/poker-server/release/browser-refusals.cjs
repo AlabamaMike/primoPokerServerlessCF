@@ -1,0 +1,119 @@
+// Run with an isolated browser and disposable player. Do not log URLs or tokens.
+const { chromium } = require('playwright-core');
+const { existsSync } = require('node:fs');
+const assert = require('node:assert/strict');
+async function check(origin) {
+  const url = new URL(origin);
+  assert(
+    url.origin === 'https://primo-poker-server-staging.alabamamike.workers.dev' ||
+      url.hostname === '127.0.0.1'
+  );
+  const username = 'browser' + crypto.randomUUID().slice(0, 9);
+  async function create(path, body, token) {
+    const res = await fetch(new URL('/api/' + path, url), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw Error('Browser fixture ' + path + ' failed with ' + res.status);
+    return (await res.json()).data;
+  }
+  const { tokens } = await create('auth/register', {
+    username,
+    password: crypto.randomUUID() + 'Aa1!',
+    email: username + '@example.invalid',
+  });
+  const token = tokens.accessToken;
+  const { tableId } = await create(
+    'tables',
+    {
+      name: 'Test spectator',
+      gameType: 'texas_holdem',
+      gameFormat: 'cash',
+      bettingStructure: 'no_limit',
+      maxPlayers: 2,
+      minBuyIn: 20,
+      maxBuyIn: 200,
+      smallBlind: 1,
+      bigBlind: 2,
+    },
+    token
+  );
+  const executablePath = [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].find(p => existsSync(p));
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage();
+    // Load a real same-origin document so the browser applies its normal network policy.
+    await page.goto(url.origin + '/api/health');
+    assert.equal(new URL(page.url()).origin, url.origin);
+    await page.evaluate(
+      async ({ token, tableId }) => {
+        const base = location.origin.replace(/^http/, 'ws');
+        const notifications = base + '/api/notifications/socket?browser=1';
+        const table = base + '/?browser=1&tableId=' + tableId + '&token=' + token;
+        const protocol = 'primo.notifications.v1';
+        const expectRefusal = (address, protocols, code, close) =>
+          new Promise((ok, fail) => {
+            const timer = setTimeout(() => fail(Error('Timeout for ' + code)), 12000);
+            const ws = new WebSocket(address, protocols);
+            const frames = [];
+            ws.onmessage = e => frames.push(JSON.parse(e.data));
+            ws.onclose = e => {
+              clearTimeout(timer);
+              if (
+                e.code !== close ||
+                frames.length !== 1 ||
+                frames[0].type !== 'error' ||
+                frames[0].payload?.code !== code
+              )
+                fail(
+                  Error('Expected ' + code + ', close ' + e.code + ', frame count ' + frames.length)
+                );
+              else ok();
+            };
+          });
+        await expectRefusal(notifications, [], 'INVALID_PROTOCOL', 4001);
+        await expectRefusal(notifications, [protocol, 'bad'], 'AUTH_REQUIRED', 4001);
+        for (const number of [9, 2])
+          await expectRefusal(table + '&table=' + number, [], 'INVALID_TABLE_NUMBER', 4000);
+        const live = await Promise.all(
+          Array.from(
+            { length: 8 },
+            () =>
+              new Promise((ok, fail) => {
+                const ws = new WebSocket(notifications, [protocol, token]);
+                const timer = setTimeout(() => fail(Error('Missing initial snapshot')), 10000);
+                ws.onmessage = e => {
+                  if (JSON.parse(e.data).type === 'notification_sync') {
+                    clearTimeout(timer);
+                    ok(ws);
+                  }
+                };
+              })
+          )
+        );
+        await expectRefusal(notifications, [protocol, token], 'CONNECTION_LIMIT', 4008);
+        for (const ws of live) ws.close();
+      },
+      { token, tableId }
+    );
+    console.log(
+      'PASS Chromium readable protocol, token, ninth connection and invalid board refusals'
+    );
+  } finally {
+    await browser.close();
+  }
+}
+module.exports = check;
+if (require.main === module)
+  check('https://primo-poker-server-staging.alabamamike.workers.dev').catch(e => {
+    console.error(e.message.split('\n')[0]);
+    process.exitCode = 1;
+  });

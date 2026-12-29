@@ -1,6 +1,12 @@
 import type { GameTableState } from './game-table-do';
 
-export async function openClubRoom(db: D1Database, club: string, creator: string, room: string) {
+export async function openClubRoom(
+  db: D1Database,
+  club: string,
+  creator: string,
+  room: string,
+  password = false
+) {
   const now = Date.now();
   // Serialize the open-room limit against archival and membership changes.
   const result = await db.batch([
@@ -9,9 +15,9 @@ export async function openClubRoom(db: D1Database, club: string, creator: string
         `INSERT INTO club_rooms(room,club,creator,created)
       SELECT ?,c.id,m.player,? FROM poker_clubs c JOIN club_members m ON m.club=c.id
       WHERE c.id=? AND c.status='active' AND m.player=? AND m.state='active' AND m.role IN ('owner','manager')
-      AND (SELECT count(*) FROM club_rooms WHERE club=c.id AND closed IS NULL)<20`
+      AND ?=0 AND (SELECT count(*) FROM club_rooms WHERE club=c.id AND closed IS NULL)<20`
       )
-      .bind(room, now, club, creator),
+      .bind(room, now, club, creator, Number(password)),
     db
       .prepare(
         'UPDATE poker_clubs SET revision=revision+1 WHERE id=? AND EXISTS(SELECT 1 FROM club_rooms WHERE room=?)'
@@ -22,8 +28,16 @@ export async function openClubRoom(db: D1Database, club: string, creator: string
         "INSERT INTO club_audit SELECT room,club,creator,'open_game',room,created FROM club_rooms WHERE room=?"
       )
       .bind(room),
+    db
+      .prepare(
+        `SELECT 1 FROM poker_clubs c JOIN club_members m ON m.club=c.id WHERE c.id=?
+      AND c.status='active' AND m.player=? AND m.state='active' AND m.role IN ('owner','manager')`
+      )
+      .bind(club, creator),
   ]);
-  return !!result[0]?.meta.changes;
+  if (result[0]?.meta.changes) return 'opened';
+  if (!result[3]?.results.length) return 'forbidden';
+  return password ? 'password' : 'limit';
 }
 
 export async function clubRoster(db: D1Database, club: string) {

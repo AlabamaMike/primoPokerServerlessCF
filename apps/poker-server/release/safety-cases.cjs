@@ -20,7 +20,10 @@ module.exports = async function safety({ request, staff, roles, register, query,
     subject: 'Player report',
     message: 'Please review',
   });
+  assert.equal((await request('account/notifications',user,{support:true,tournaments:true},409)).code,'EMAIL_VERIFICATION_REQUIRED')
+  assert.equal((await request('account/recovery-key',user,{password:'wrong'},403)).code,'PASSWORD_REQUIRED')
   const route = 'cases/' + id;
+  assert.equal((await request(route,user)).targetUsername,other.username);
   await request(route, other, null, 404);
   await request(route, other, { revision: 1, action: 'reply', message: 'Hello' }, 404);
   await request(route, user, { revision: 1, action: 'note', message: 'hidden' }, 403);

@@ -44,13 +44,14 @@ type Row = {
   subject: string;
   game: string | null;
   target: string | null;
+  targetUsername: string | null;
   state: string;
   revision: number;
   assignee: string | null;
   updated: number;
   created: number;
 };
-const summary = `SELECT c.*,e.state,e.assignee,e.revision,e.created updated
+const summary = `SELECT c.*,(SELECT username FROM players WHERE id=c.target) targetUsername,e.state,e.assignee,e.revision,e.created updated
  FROM support_cases c JOIN case_events e ON c.id=e.ticket
  WHERE e.revision=(SELECT max(revision) FROM case_events WHERE ticket=c.id)`;
 
@@ -160,7 +161,7 @@ export async function cases(
           kind: r.kind,
           subject: r.subject,
           game: r.game,
-          ...(r.kind === 'report' ? { target: r.target } : {}),
+          ...(r.kind === 'report' ? { target: r.target, targetUsername: r.targetUsername } : {}),
           state: r.state,
           created: r.created,
           revision: r.revision,

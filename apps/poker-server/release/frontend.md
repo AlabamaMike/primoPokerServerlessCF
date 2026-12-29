@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 5B private clubs and home games](phase-5b.md) covers the player API, game access, notifications and staff console.
+
 [Production health](https://primo-poker-server.alabamamike.workers.dev/api/health) and [staging health](https://primo-poker-server-staging.alabamamike.workers.dev/api/health) expose the deployed bundle digest prefix in `data.version`. Check the host the browser calls.
 
 Use JSON and read successful responses from `data`. Send `Authorization: Bearer <accessToken>` for authenticated calls. On 401 refresh the token or sign in again. The server also checks whether the session is active. Reload these lists after making changes. Production checks were read-only. The full multiplayer, social and wallet flows used synthetic staging accounts.

@@ -61,7 +61,7 @@ export function tournamentView(t: GameTableState) {
   const prizePercentages = e.prizePercentages ?? [100]
   const open = e.status === 'registering' && !e.paused && Date.now() < e.expiresAt
   return {
-    id: t.tableId, tableId: t.tableId, name: t.config.name, status: e.status,
+    id: t.tableId, tableId: t.tableId, clubId:t.clubId, name: t.config.name, status: e.status,
     creatorId: e.creatorId, creatorUsername:e.creatorUsername ?? username(e.creatorId), gameType: t.config.gameType, bettingStructure: t.config.bettingStructure,
     buyIn, maxPlayers: t.config.maxPlayers, registered: entrants.length, entrants,
     entrantDetails: entrants.map(id=>({id,username:username(id)})),

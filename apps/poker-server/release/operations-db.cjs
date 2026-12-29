@@ -41,6 +41,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     '0017_email.sql',
     '0018_inbox.sql',
     '0019_session_devices.sql',
+    '0020_clubs.sql',
   ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
@@ -56,6 +57,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     await query('INSERT INTO d1_migrations(name) VALUES(?)', [migration]);
   }
   for (const table of [
+    'poker_clubs','club_members','club_audit','club_reports','club_rooms','club_limits',
     'ops_hour',
     'ops_meter',
     'ops_snapshot',

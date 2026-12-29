@@ -556,7 +556,7 @@ module.exports = function register(test, engine) {
     const wallet = () => new WalletManagerDurableObject(wallets,env);
     const fixture = {seats, results, lost: false};
     env.LOBBY_COORDINATOR = {idFromName:n=>n, get:()=>({fetch:async (_,init)=>{
-      results.push(...JSON.parse(init.body).results);
+      results.push(...(JSON.parse(init.body).results??[]));
       return Response.json({});
     }})};
     env.WALLET_DO = {idFromName:n=>n,get:()=>({fetch:async req=>{
@@ -574,7 +574,7 @@ module.exports = function register(test, engine) {
     const call = (id,path,data={}) => table().fetch(new Request('https://internal/'+path,{
       method:'POST',headers:{'X-Player-ID':id,'X-Creator-ID':id,'X-Username':'tester'},body:JSON.stringify(data)
     }));
-    return Object.assign(fixture,{ids,call,table,
+    return Object.assign(fixture,{ids,call,table,config,env,
       create: settings=>call(ids[0],'create-tournament',{config,handsPerLevel:1,settings}),
       read: ()=>seats.storage.get('tableState'),
       save: state=>seats.storage.put('tableState',state),
@@ -582,6 +582,58 @@ module.exports = function register(test, engine) {
     });
   }
 
+  test('club room authority is reloaded across eviction and wallet holds survive forced exits',async()=>{
+    const {DatabaseSync}=require('node:sqlite');
+    const db=new DatabaseSync(':memory:');
+    try {
+      db.exec('CREATE TABLE players(id TEXT PRIMARY KEY)');
+      for(const name of ['0018_inbox','0020_clubs']){
+        const sql=require('node:fs').readFileSync(__dirname+'/../migrations/'+name+'.sql','utf8');
+        db.exec(sql.split('CREATE TRIGGER')[0]);
+      }
+      const {env,ids,config,call,balance,read,table}=eventFixture(2);
+      const [a,b,c]=ids;
+      env.DB={
+        prepare:sql=>({bind:(...args)=>({all:()=>{
+          const results=db.prepare(sql).all(...args);
+          return {results,meta:{changes:db.prepare('SELECT changes() n').get().n}};
+        }})}),
+        batch:async ops=>ops.map(op=>op.all())
+      };
+      for(const id of ids)db.prepare("INSERT INTO players VALUES(?)").run(id);
+      const clubId=crypto.randomUUID();
+      db.prepare("INSERT INTO poker_clubs VALUES(?,'Group','',?,'active',1,1,'stamp')").run(clubId,clubId);
+      for(const [id,role] of [[a,'owner'],[b,'member']])db.prepare("INSERT INTO club_members VALUES(?,?,?,'active',1)").run(clubId,id,role);
+      config.gameFormat='cash';
+      assert.equal((await call(b,'create',{config,clubId})).status,403);
+      assert((await call(a,'create',{config,clubId})).ok);
+      assert.equal((await call(c,'state')).status,404);
+      assert.equal((await call(c,'join',{buyIn:101})).status,404);
+      assert.equal((await call(b,'close')).status,403);
+      for(const id of [a,b])assert((await call(id,'join',{buyIn:101})).ok);
+      assert.equal((await call(a,'close')).status,409);
+      assert((await read()).config.isPrivate);
+      db.prepare("UPDATE club_members SET state='banned' WHERE player=?").run(b);
+      assert((await call(a,'club/refresh')).ok);
+      assert.equal((await call(b,'state')).status,404);
+      assert((await call(a,'leave')).ok);
+      assert.equal((await balance(a)).availableBalance+(await balance(b)).availableBalance,20000);
+      assert((await call(a,'close')).ok);
+      assert.equal((await call(a,'state')).status,404);
+      assert(db.prepare('SELECT closed FROM club_rooms').get().closed);
+      const next=eventFixture(3);
+      next.env.DB=env.DB;
+      db.prepare("UPDATE club_members SET state='active' WHERE player=?").run(b);
+      assert((await next.call(a,'create-tournament',{config:next.config,clubId,handsPerLevel:3})).ok);
+      assert((await next.call(b,'tournament/register')).ok);
+      assert.equal((await next.call(b,'tournament/pause')).status,403);
+      assert((await next.call(a,'tournament/pause')).ok);
+      db.exec("UPDATE poker_clubs SET status='suspended'");
+      await next.table().alarm();
+      assert.equal((await next.balance(b)).frozenAmount,0);
+      assert.equal((await next.read()).tournament.status,'cancelled');
+    }finally{db.close()}
+  });
   test('event schedule, host controls, FIFO promotion, cancellation and short field refunds', async () => {
     const {ids,call,create,read,save,table,balance} = eventFixture(3);
     const [a,b,c,d,e] = ids;

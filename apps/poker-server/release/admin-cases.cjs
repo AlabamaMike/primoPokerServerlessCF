@@ -39,6 +39,7 @@ module.exports = async function adminCases(
   assert.match(shell.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
   const html = await shell.text();
   assert.match(html, /Staff sign in/);
+  assert.match(html, /function clubView/);
   new (require('node:vm').Script)(html.match(/<script[^>]*>([\s\S]*)<\/script>/)[1]);
   assert(!html.includes('localStorage'));
   const request = async (path, user, data, status = 200, method = data ? 'POST' : 'GET') => {
@@ -393,6 +394,7 @@ module.exports = async function adminCases(
     console.log(
       'PASS durable staff audit for sensitive reads, changes, denials and rejected wallet operations'
     );
+    await require('./club-cases.cjs')({origin,request,staff,roles,register});
     await require('./safety-cases.cjs')({request,staff,roles,register,query,accessKey:adminKey})
     await staff('logout', moderator, {});
     await staff('me', moderator, null, 401);

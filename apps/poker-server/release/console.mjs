@@ -82,7 +82,7 @@ async function show(account){
  $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
  for(const name of ['Tables','Players','Hands',
  ...(['admin','moderator'].includes(role)?['Cases']:[]),
- ...(role!=='finance'?['Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Operations','Costs']:[])])
+ ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Operations','Costs']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
 }
@@ -252,7 +252,7 @@ function operations(out,r){
 function openTab(name){
  $('search').disabled=$('pager').hidden=['Operations','Costs','Security'].includes(name);
  tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables'||$('search').disabled;
- $('search').placeholder=name==='Players'?'Username or player ID':name==='Cases'?'Case or player ID':['Integrity','Ledger','Audit'].includes(name)?'Player ID':'Hand, player or table ID';
+ $('search').placeholder=name==='Clubs'?'Club ID':name==='Players'?'Username or player ID':name==='Cases'?'Case or player ID':['Integrity','Ledger','Audit'].includes(name)?'Player ID':'Hand, player or table ID';
  $('title').textContent=name==='Tables'?'Tables and tournaments':name==='Hands'?'Hand history':name==='Audit'?'Audit log':name;
  for(const b of $('nav').children)b.setAttribute('aria-pressed',String(b.textContent===name));
  return refresh()
@@ -287,6 +287,7 @@ async function refresh(){
    grid(out,['Player','Finding','Entries','Transaction'],rows.map(x=>[button(x.playerId,()=>go('Players',x.playerId)),x.status,x.rows,x.transactionId]))
  }
  if(tab==='Cases')grid(out,['Updated','Subject','Kind','State','Assigned staff'],rows.map(x=>[when(x.updated),button(x.subject,()=>caseView(x.id)),x.kind,x.state,x.assignee||'Unassigned']));
+ if(tab==='Clubs')grid(out,['Club','Status','Members','Open reports','Created'],rows.map(c=>[button(c.name,()=>clubView(c.id)),c.status,c.members,c.reports,when(c.created)]));
  if(tab==='Integrity'){
    out.append(node('p','Review signals from up to 1,000 recent hands in seven days. Co-play alone is common. Net big blinds count heads-up cash hands from the first player’s perspective.'));
    grid(out,['Pair','Hands','Net BB','Large folds','Evidence'],rows.map(x=>[button(x.first+' / '+x.second,()=>reviewPair(x)),x.hands,x.netBB.toFixed(1),x.largeFolds,button('Hand',()=>go('Hands',x.examples[0]))]))
@@ -352,6 +353,35 @@ async function caseView(id){
    if(message&&action!=='note'&&c.kind!=='investigation'&&!confirm('Send this message to the player?'))return;
    await api('admin/cases/'+id,{action,revision:c.revision,message});await refresh();await caseView(id)
  }))
+}
+async function clubView(id){
+ selection=id;
+ const c=await api('admin/clubs/'+id);
+ if(selection!==id||tab!=='Clubs')return;
+ const d=panel(c.name),u=c.usage;
+ d.append(node('p',id),node('p',c.description));
+ async function change(action,reportId){
+   const reason=window.prompt('Enter a reason to '+action+' '+(reportId?'this report':c.name));
+   if(!reason)return;
+   if(action==='suspend'&&!window.confirm('Disconnect club members, return cash seats through normal settlement and cancel open registration?'))return;
+   const result=await api('admin/clubs/'+id,{action,reason,reportId});
+   await refresh();
+   if(selection===id&&tab==='Clubs')await clubView(id);
+   if(!result.synchronized)throw Error('Status saved. Some rooms will refresh on next activity.')
+ }
+ cards(d,{'Status':c.status,'Members':c.members.length,'Open rooms':u.openRooms,'Idle cash tables':u.idleTables});
+ if(role==='admin'&&c.status!=='archived')d.append(c.status==='active'?button('Suspend club',()=>change('suspend')):button('Restore club',()=>change('restore')));
+ d.append(node('h3','Reports'));
+ grid(d,['Reported','Reporter','Message','Resolution'],c.reports.map(r=>[when(r.created),r.reporter,r.message,r.resolved?r.resolution:role==='admin'?button('Resolve',()=>change('resolve',r.id)):'Open']));
+ d.append(node('h3','Activity and cost'));
+ cards(d,{'Hands':count(u.hands),'Table hours':count(u.tableMs/3600000),'Seat hours':count(u.seatMs/3600000),'Sampled requests and writes':money(u.sampledObjectUsd)});
+ d.append(node('p','Lifetime estimate at standard Durable Object rates before allowances. Activity hours measure play time. Shared services and compute are excluded.'));
+ grid(d,['Rooms created','Inputs','Socket messages','Alarms','State saves'],[[u.createdRooms,u.inputs,u.socketMessages,u.alarms,u.saves]]);
+ grid(d,['Open game','Format','Status','Players','Online','Updated'],u.rooms.map(r=>[r.name,r.format,r.status,r.players,r.online,when(r.updated)]));
+ d.append(node('h3','Roster'));
+ grid(d,['Player','Role','State','Updated'],[...c.members,...c.requests].map(m=>[button(m.username,()=>go('Players',m.playerId)),m.role,m.state,when(m.updated)]));
+ d.append(node('h3','Club history'));
+ grid(d,['Time','Actor','Action','Target'],c.history.map(h=>[when(h.created),h.actor,h.action,h.target]))
 }
 function panel(title,scroll=true){const d=$('detail');d.hidden=false;d.replaceChildren(node('h2',title));if(scroll)d.scrollIntoView({block:'nearest'});return d}
 async function room(id,scroll=true){

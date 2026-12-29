@@ -1,4 +1,5 @@
 import {chatAllowed} from './safety'
+import { openClubRoom, clubRoster, publishClub } from './club-room'
 import { boardState, saveBoard, startTournament, validSettings, type EventSettings, prepareTournamentHand, settleTournament, tournamentView, type SitAndGo } from './sit-and-go'
 import {
   PlayerStatus,
@@ -59,6 +60,9 @@ export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
 }
 
 export interface GameTableState {
+  clubId?: string
+  clubClosed?: boolean
+  clubUsage?: { inputs:number; saves:number; socketMessages:number; alarms:number }
   config: TableConfig
   tableId: string
   players: Map<string, GameTablePlayer>
@@ -116,6 +120,13 @@ export class GameTableDurableObject {
       durableObjectState.setWebSocketAutoResponse?.(new WebSocketRequestResponsePair('ping','pong'))
   }
 
+  private sampledUsage?:GameTableState['clubUsage']
+  private roster = new Map<string,string>()
+  private manager(id:string){
+    const role=this.roster.get(id)
+    return role==='owner'||role==='manager'
+  }
+
   private lastOnline?: string
 
   private async publishActivity() {
@@ -126,7 +137,7 @@ export class GameTableDurableObject {
     const online = [...new Set(sockets.map(s => s.info.playerId))].sort()
     const event = t.tournament ? tournamentView(t) : undefined
     const summary = {
-      id: t.tableId, name: t.config.name, private: !!(t.config.password || t.config.isPrivate),
+      id: t.tableId, clubId:t.clubId, name: t.config.name, private: !!(t.config.password || t.config.isPrivate),
       format: t.config.gameFormat, players: t.players.size, online: online.length,
       sockets:sockets.length,spectators:online.filter(id=>!t.players.has(id)).length,
       status: event?.status ?? (running(t) ? 'running' : 'waiting'),
@@ -141,6 +152,12 @@ export class GameTableDurableObject {
         body: JSON.stringify({ room: t.tableId, online, event, summary, results: t.results ?? [] }),
       })
       if (!response.ok) throw Error('Activity unavailable')
+      if(t.clubId){
+        const players=await publishClub(this.env.DB!,t,summary)
+        if(players.length)await ns.get(ns.idFromName('main-lobby')).fetch('https://internal/inbox/push',{
+          method:'POST',body:JSON.stringify({players})
+        })
+      }
       this.lastOnline = key
       if (!t.results?.length && !t.retryActivity) return
       delete t.results
@@ -211,6 +228,17 @@ export class GameTableDurableObject {
       spectators: new Map(saved.spectators),
       seatReservations: new Map(saved.seatReservations),
     })
+    if(t.clubId){
+      this.roster=await clubRoster(this.env.DB!,t.clubId)
+      // Keep read-only inputs until the next normal save, without waking idle rooms.
+      this.sampledUsage ??= t.clubUsage!
+      t.clubUsage=this.sampledUsage
+      t.clubUsage.inputs++
+      for(const ws of this.durableObjectState.getWebSockets()){
+        const info=ws.deserializeAttachment() as Identity
+        if(ws.readyState===1 && !this.roster.has(info.playerId)){this.send(ws,'club_access_revoked',{clubId:t.clubId});ws.close(4003,'Club access revoked')}
+      }
+    }
     t.lobbyRevision ??= 0
     // Earlier builds persisted duplicate gameState and no per-hand ledger.
     // Keep their unfunded stacks isolated. Never create a wallet credit for them.
@@ -227,6 +255,7 @@ export class GameTableDurableObject {
       await this.completeFunds()
       await this.changed()
     }
+    if(t.clubId)await this.reconcileClub()
     // Recover if eviction followed the final action or the last entry hold,
     // before changed() scheduled the next deal or recorded the result.
     if (this.needsRoundRecovery() ||
@@ -263,6 +292,7 @@ export class GameTableDurableObject {
     const t = this.state
     t.lastActivity = Date.now()
     t.lobbyRevision++
+    if(t.clubUsage)t.clubUsage.saves++
     const deadlines = [
       t.nextHand,
       t.tournament?.status === 'registering' ? t.tournament.expiresAt : undefined,
@@ -414,6 +444,7 @@ export class GameTableDurableObject {
   ) {
     const t = this.state,
       c = t.config
+    if(t.clubId&&!this.roster.has(id))return failure('Club membership required',403)
     if (registering !== !!t.tournament) return failure('Use tournament registration for tournament seats', 409)
     if (t.tournament && (t.tournament.status !== 'registering' || t.tournament.paused || Date.now() >= t.tournament.expiresAt)) return failure('Registration closed', 409)
     if (c.password && password !== c.password) return failure('Invalid table password', 403)
@@ -575,7 +606,7 @@ export class GameTableDurableObject {
           tableName: t.config.name,
           durationMs: Math.max(0,time - new Date(g.timestamp).getTime()) || 0,
           ...(g.blindPosts && {blindPosts:g.blindPosts}),
-          gameId: g.gameId, gameType: t.config.gameType,
+          clubId:t.clubId, gameId: g.gameId, gameType: t.config.gameType,
           format: t.tournament ? 'tournament' : 'cash',
           dealerId: g.dealerId, smallBlindId: g.smallBlindId, bigBlindId: g.bigBlindId,
           smallBlind: t.config.smallBlind,
@@ -633,6 +664,7 @@ export class GameTableDurableObject {
     await this.save()
     await this.publishActivity()
     for (const {ws, info} of this.sockets()) this.send(ws, 'table_state_update', this.view(info.playerId,this.selection(info)))
+    if(e.finishedAt && t.clubId) for(const {ws} of this.sockets())ws.close(1000,'Club event ended')
   }
 
   // A single durable alarm drives the hand clock, reconnect grace and wallet retries.
@@ -676,6 +708,35 @@ export class GameTableDurableObject {
     await this.publishActivity()
     await this.publishListing()
     this.broadcast('table_state_update', this.view())
+    if(t.tournament?.finishedAt && t.clubId) for(const {ws} of this.sockets())ws.close(1000,'Club event ended')
+  }
+
+  private async reconcileClub(){
+    const t=this.state,e=t.tournament
+    let dirty=false
+    for(const id of t.spectators.keys())if(!this.roster.has(id)){ t.spectators.delete(id); dirty=true }
+    for(const [seat,res] of t.seatReservations)if(!this.roster.has(res.playerId)){ t.seatReservations.delete(seat); dirty=true }
+    if(e?.status==='registering'){
+      if(e.waitlist?.some(w=>!this.roster.has(w.id))){
+        e.waitlist=e.waitlist.filter(w=>this.roster.has(w.id))
+        dirty=true
+      }
+      if(!this.roster.size){
+        e.status='cancelled'
+        return this.changed()
+      }
+      for(const p of ordered(t))if(!this.roster.has(p.id)){
+        await this.release(p)
+        dirty=true
+      }
+    }
+    // Running tournaments keep their original stacks and normal disconnect clock.
+    if(!e){
+      const out=ordered(t).filter(p=>!p.leaving && !this.roster.has(p.id))
+      for(const p of out)p.disconnectAt=Date.now()
+      for(const p of out)if(t.players.has(p.id))await this.leave(p.id)
+    }
+    if(dirty)await this.changed()
   }
 
   private async due() {
@@ -728,6 +789,7 @@ export class GameTableDurableObject {
     await this.durableObjectState.blockConcurrencyWhile(async () => {
       try {
         if (!(await this.load())) return
+        if(this.state.clubUsage)this.state.clubUsage.alarms++
         await this.due()
         await this.flushExits()
         await this.changed()
@@ -826,8 +888,8 @@ export class GameTableDurableObject {
       const exists = await this.load()
       if (path === '/create' || path === '/create-tournament') {
         if (exists) return failure('Table already created', 409)
-        const { config, handsPerLevel, settings = {} } = await request.json<{
-          config: TableConfig; handsPerLevel?: number; settings?: EventSettings
+        const { config, clubId, handsPerLevel, settings = {} } = await request.json<{
+          config: TableConfig; clubId?:string; handsPerLevel?: number; settings?: EventSettings
         }>()
         const event = path === '/create-tournament'
         const creatorId = request.headers.get('X-Creator-ID')
@@ -855,9 +917,16 @@ export class GameTableDurableObject {
           return failure(
             'Use whole-chip no-limit or pot-limit Hold’em or Omaha High cash games without antes'
           )
+        if(clubId!==undefined){
+          if(!clubId||!creatorId||config.password||!await openClubRoom(this.env.DB!,clubId,creatorId,config.id))
+            return failure('Club hosting permission required or game limit reached',403)
+          config.isPrivate=true
+          this.roster=await clubRoster(this.env.DB!,clubId)
+        }
         config.timeBank = Math.min(120, config.timeBank || 30)
         this.state = {
           config,
+          ...(clubId?{clubId,clubUsage:{inputs:1,saves:0,socketMessages:0,alarms:0}}:{}),
           tableId: config.id,
           players: new Map(),
           spectators: new Map(),
@@ -891,6 +960,22 @@ export class GameTableDurableObject {
       await this.due()
       const id = request.headers.get('X-Player-ID')!
       const username = request.headers.get('X-Username')!
+      const room=this.state
+      if(room.clubId){
+        if(path==='/club/refresh')return Response.json({ok:true})
+        if(room.clubClosed||!this.roster.has(id))return failure('Table not found',404)
+        if(room.tournament?.finishedAt && request.headers.get('Upgrade')==='websocket')return failure('Tournament closed',409)
+        if(path==='/close'){
+          if(!this.manager(id))return failure('Club manager required',403)
+          if(room.players.size||room.tournament||room.pending)return failure('Close an empty cash table only',409)
+          room.clubClosed=true
+          for(const {ws} of this.sockets())ws.close(1000,'Table closed')
+          await this.save()
+          this.lastOnline=''
+          await this.publishActivity()
+          return Response.json({closed:true})
+        }
+      }
       if (request.headers.get('Upgrade') === 'websocket') return this.connect(id, username, request.headers.get('X-Session-ID') ?? undefined,Number(request.headers.get('X-Spectator-Table')??1),request.headers.get('X-Browser-Close')==='1')
       if (path.startsWith('/tournament')) {
         const t = this.state
@@ -903,7 +988,7 @@ export class GameTableDurableObject {
           return Response.json({
             ...tournamentView(t), registeredMe: t.players.has(id),
             waitlistPosition: queue.findIndex(w => w.id === id) + 1,
-            ...(event.creatorId === id ? { waitlist: queue.map(w => w.id), waitlistDetails: queue.map(({id,username})=>({id,username})) } : {}),
+            ...((t.clubId ? this.manager(id) : event.creatorId === id) ? { waitlist: queue.map(w => w.id), waitlistDetails: queue.map(({id,username})=>({id,username})) } : {}),
           })
         }
         if (event.status !== 'registering') return failure('Registration closed', 409)
@@ -919,7 +1004,7 @@ export class GameTableDurableObject {
         } else if (path === '/tournament/unregister' || path === '/tournament/remove') {
           let target = id
           if (path === '/tournament/remove') {
-            if (event.creatorId !== id) return failure('Only the creator can remove registrations', 403)
+            if (t.clubId ? !this.manager(id) : event.creatorId !== id) return failure('Only the creator can remove registrations', 403)
             target = (await request.json<{playerId: string}>()).playerId
           }
           const index = queue.findIndex(w => w.id === target)
@@ -931,7 +1016,7 @@ export class GameTableDurableObject {
             if (!result.ok) return result
           }
         } else {
-          if (event.creatorId !== id) return failure('Only the creator can manage registration', 403)
+          if (t.clubId ? !this.manager(id) : event.creatorId !== id) return failure('Only the creator can manage registration', 403)
           if (path === '/tournament/cancel') event.status = 'cancelled'
           else if (path === '/tournament/pause') event.paused = true
           else if (path === '/tournament/resume') event.paused = false
@@ -1000,7 +1085,7 @@ export class GameTableDurableObject {
     const b = this.assigned(id) ?? this.state.tournament?.boards?.[number - 1]
     const t = boardState(this.state, b), g = t.game, players = this.players(t)
     return {
-      tableId: t.tableId,
+      tableId: t.tableId, clubId:t.clubId,
       ...(t.tournament ? { tournament: tournamentView(this.state), tableNumber: b?.number ?? 1 } : {}),
       config: { ...t.config, password: undefined },
       players,
@@ -1042,6 +1127,7 @@ export class GameTableDurableObject {
   }
 
   private authorized(info: Identity) {
+    if(this.state.clubId && !this.roster.has(info.playerId))return false
     const p = this.state.players.get(info.playerId)
     return p
       ? p.socketId === info.socketId || !!p.socketIds?.includes(info.socketId)
@@ -1087,7 +1173,7 @@ export class GameTableDurableObject {
       p = t.players.get(playerId)
     if (!playerId || !username || p?.leaving) return failure('Invalid player', 403)
     if (!p && !t.spectators.has(playerId)) {
-      if (t.config.isPrivate || t.config.password) return failure('Join first', 403)
+      if (!t.clubId && (t.config.isPrivate || t.config.password)) return failure('Join first', 403)
       t.spectators.set(playerId, { id: playerId, username, joinedAt: Date.now() })
     }
     const pair = new WebSocketPair()
@@ -1196,6 +1282,7 @@ export class GameTableDurableObject {
       }
       if (!(await this.load())) return
       await this.due()
+      if(this.state.clubUsage)this.state.clubUsage.socketMessages++
       if (!this.authorized(info)) return ws.close(1008, 'Seat expired')
       const { playerId: id, username } = info
       const t = this.state

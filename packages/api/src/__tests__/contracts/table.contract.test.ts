@@ -581,13 +581,15 @@ describe('Table API Contract Tests', () => {
 
   describe('GET /api/tables/:tableId/seats', () => {
     it('should return seat information', async () => {
-      const tableId = 'test-table-id';
+      const tableId = 'f37934a7-e515-453b-8d5c-d548e61421a2';
       const request = createMockRequest({
         method: 'GET',
         url: `http://localhost/api/tables/${tableId}/seats`,
         params: { tableId },
       });
 
+      const mockEnv = request.env as any;
+      mockEnv.GAME_TABLES.get().fetch.mockResolvedValueOnce(Response.json({tableId,config:{maxPlayers:9},players:[]}));
       const result = await verifyContract(
         router.handle.bind(router),
         request,

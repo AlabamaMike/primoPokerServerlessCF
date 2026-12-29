@@ -142,6 +142,7 @@ export class PokerAPIRoutes {
     this.router.get('/api/players/me/progression', profileRoutes.handle);
     this.router.all('/api/profiles/*', profileRoutes.handle);
 
+    this.router.get('/api/players/me/statistics/advanced', this.authenticateRequest.bind(this), statisticsRoutes.handle);
     // Public statistics routes - mount the sub-router
     this.router.all('/api/players/:playerId/statistics', this.authenticateRequest.bind(this), statisticsRoutes.handle);
     this.router.all('/api/leaderboards', statisticsRoutes.handle);

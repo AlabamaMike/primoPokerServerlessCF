@@ -70,7 +70,7 @@ async function stagingUpgrade(sha, versionId, publish) {
   const child = fork(__dirname + '/staging.cjs', ['stage', 'redeploy', expected], {
     cwd: __dirname,
     env: { PATH: process.env.PATH },
-    timeout: 120000,
+    timeout: 155000,
   });
   const done = new Promise((resolve, reject) => {
     child.once('error', reject);

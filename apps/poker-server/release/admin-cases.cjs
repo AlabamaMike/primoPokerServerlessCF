@@ -21,6 +21,7 @@ module.exports = async function adminCases(
   for (const path of [
     '/admin',
     '/api/admin/me',
+    '/api/admin/integrity/review',
     '/api/admin/statistics/jobs',
     '/api/admin/login',
     '/api/wallet/stats',
@@ -408,6 +409,7 @@ module.exports = async function adminCases(
       'PASS durable staff audit for sensitive reads, changes, denials and rejected wallet operations'
     );
     await require('./league-cases.cjs')({origin,request,staff,roles,register,query,cron});
+    await require('./integrity-cases.cjs')({staff,roles,register,request,config,cron,ops});
     await require('./club-cases.cjs')({origin,request,staff,roles,register});
     await require('./safety-cases.cjs')({request,staff,roles,register,query,accessKey:adminKey})
     await staff('logout', moderator, {});

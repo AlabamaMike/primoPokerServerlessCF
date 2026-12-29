@@ -1,5 +1,7 @@
 # Staff console
 
+[Phase 6A game integrity](phase-6a.md) covers the staff review queue, replay, alert thresholds and scan costs.
+
 Open the [production console](https://primo-poker-admin.alabamamike.workers.dev/) or [staging console](https://primo-poker-admin-staging.alabamamike.workers.dev/). Each environment has separate identities and data. Sign in with a staff username and access key. The console refreshes live tables every ten seconds while visible. It covers tables publishing activity in the last day and upcoming scheduled tournaments. Check the update timestamp before acting.
 
 The console Worker serves only the sign-in page, its workspace and the staff API. It calls the matching backend through a private Cloudflare service binding to `StaffService`. It has no player signing secrets or direct storage bindings. The player Worker returns 404 on `/admin` and `/api/admin/*`. Staff identities have no player profile, seat, chip balance or personal wallet. Old player grants in `staff_roles` have no effect.

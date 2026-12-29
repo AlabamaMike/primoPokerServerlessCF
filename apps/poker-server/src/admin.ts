@@ -1,3 +1,5 @@
+import { calibration } from './integrity-calibration';
+import { policy as integrityPolicy } from './integrity-signals';
 import { staffClubs } from './clubs';
 import { broadcast, broadcastSchema, signal } from './inbox';
 import { notify } from './mail';
@@ -196,7 +198,43 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
   if (get && (path === 'tables' || path === 'hands')) {
     const res = await directory(path === 'tables' ? 'rooms' : 'hands');
     await log(path, filter).run();
+    if (path === 'hands' && role === 'finance') {
+      const hands = await res.json<{ actions?: { decisionMs?: number }[] }[]>();
+      for (const hand of hands) for (const action of hand.actions ?? []) delete action.decisionMs;
+      return ok(hands);
+    }
     return ok(await res.json());
+  }
+  if (get && path === 'integrity/calibration' && ['staging', 'test'].includes(env.ENVIRONMENT)) {
+    if (role !== 'admin') return denied(path, '');
+    await log(path, '').run();
+    return ok(calibration());
+  }
+  if ((get && path === 'integrity/review') ||
+      (write && (path === 'integrity/scan' || path === 'integrity/policy'))) {
+    if (!['admin','moderator','auditor'].includes(role) || (write && role !== 'admin')) return denied(path, filter);
+    const mode = path.slice('integrity/'.length);
+    let change;
+    if (mode === 'policy') {
+      const parsed = z.object({
+        rules: integrityPolicy, revision: z.number().int().nonnegative(), reason,
+      }).strict().safeParse(await request.json().catch(() => null));
+      if (!parsed.success) return fail(400, 'Invalid integrity thresholds or reason');
+      change = parsed.data;
+    }
+    const auditId = crypto.randomUUID();
+    await log(path, filter, write ? 'pending' : 'read', change?.reason ?? '',
+      JSON.stringify(change?.rules ?? {}), auditId).run();
+    const ns = env.LOBBY_COORDINATOR;
+    const response = await ns.get(ns.idFromName('main-lobby')).fetch('https://internal/staff/integrity', {
+      method: 'POST', body: JSON.stringify({ mode, id: filter, limit, offset,
+        rules: change?.rules, revision: change?.revision }),
+    });
+    if (write) await db.prepare("UPDATE staff_audit SET outcome=? WHERE id=? AND outcome='pending'")
+      .bind(response.ok ? 'applied' : 'rejected', auditId).run();
+    if (response.status === 409) return fail(409, 'Thresholds changed. Refresh and retry.');
+    if (!response.ok) return fail(503, 'Integrity report unavailable');
+    return ok(await response.json());
   }
   if (get && path === 'integrity') {
     if (!['admin', 'moderator', 'auditor'].includes(role)) return denied(path, filter);

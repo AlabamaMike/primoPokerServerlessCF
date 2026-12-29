@@ -1216,7 +1216,7 @@ async function checkRedeploy(expected) {
     smallBlind: 1,
     bigBlind: 2,
     isPrivate: true,
-    timeBank: 90,
+    timeBank: 120,
   });
   const path = 'tables/' + tableId;
   const state = () => api(path + '?probe=' + crypto.randomUUID());

@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 6A game integrity](phase-6a.md) covers the staff review queue, replay, alert thresholds and scan costs.
+
 [Phase 5D progression and badges](phase-5d.md) covers private XP, milestones and the optional profile showcase.
 
 [Phase 5C leagues and recurring tournaments](phase-5c.md) covers templates, calendars, points and season controls.

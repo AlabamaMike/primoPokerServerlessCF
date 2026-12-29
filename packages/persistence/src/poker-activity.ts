@@ -142,6 +142,11 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
         ORDER BY d.played DESC,d.game DESC LIMIT ? OFFSET ?`,
         player,now-retention,game ?? null,game ?? null,format??null,format??null,gameType??null,gameType??null,tableId??null,tableId??null,limit+1,offset).toArray()
   const values = rows.slice(0,limit).map(r => JSON.parse(r.data))
+  if (path === '/history') {
+    for (const hand of values) {
+      for (const action of hand.actions ?? []) delete action.decisionMs
+    }
+  }
   const hasMore = rows.length > limit
   return Response.json({
     [path === '/events' ? 'tournaments' : 'history']: values,

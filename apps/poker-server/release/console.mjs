@@ -277,10 +277,10 @@ async function refresh(){
  }
  const params=new URLSearchParams({limit:'20',offset:String(offset)});
  if(filter)params.set(tab==='Players'?'q':'id',filter);
- const result=await api('admin/'+tab.toLowerCase()+'?'+params);
+ const result=await api('admin/'+(tab==='Integrity'?'integrity/review':tab.toLowerCase())+'?'+params);
  if(ticket!==seq)return;
  const out=$('rows');out.replaceChildren();
- const rows=tab==='Ledger'?result.findings:result;
+ const rows=['Ledger','Integrity'].includes(tab)?result.findings:result;
  if(tab==='Ledger'){
    cards(out,{'Verified':result.counts.verified,'Legacy balances matched':result.counts.legacyVerified,'Partial histories':result.counts.partial,'Anomalies':result.counts.anomalies});
    out.append(node('p','Findings from the retained journal. Search a player ID to include verified balances.'));
@@ -289,11 +289,11 @@ async function refresh(){
  if(tab==='Cases')grid(out,['Updated','Subject','Kind','State','Assigned staff'],rows.map(x=>[when(x.updated),button(x.subject,()=>caseView(x.id)),x.kind,x.state,x.assignee||'Unassigned']));
  if(tab==='Clubs')grid(out,['Club','Status','Members','Open reports','Created'],rows.map(c=>[button(c.name,()=>clubView(c.id)),c.status,c.members,c.reports,when(c.created)]));
  if(tab==='Integrity'){
-   out.append(node('p','Review signals from up to 1,000 recent hands in seven days. Co-play alone is common. Net big blinds count heads-up cash hands from the first player’s perspective.'));
-   grid(out,['Pair','Hands','Net BB','Large folds','Evidence'],rows.map(x=>[button(x.first+' / '+x.second,()=>reviewPair(x)),x.hands,x.netBB.toFixed(1),x.largeFolds,button('Hand',()=>go('Hands',x.examples[0]))]))
+   integrityView(out,result);
+   $('stamp').textContent=when(result.checked);
  }
  $('prev').disabled=offset===0;$('next').disabled=rows.length<20;
- $('stamp').textContent=(tab==='Tables'?'Live · ':'')+new Date().toLocaleTimeString();
+ if(tab!=='Integrity')$('stamp').textContent=(tab==='Tables'?'Live · ':'')+new Date().toLocaleTimeString();
  if(tab==='Tables')grid(out,['Name','Format','Status','Players','Updated'],rows.map(x=>[button(x.name,()=>room(x.id)),x.format,x.status,x.players,when(x.updated)]));
  if(tab==='Players')grid(out,['Player','Player ID','Access','Chat'],rows.map(x=>[button(x.username,()=>person(x.id)),x.id,x.restricted?'Restricted':'Active',x.muted?'Muted':'Open']));
  if(tab==='Hands')grid(out,['Completed','Hand ID','Format','Pot'],rows.map(x=>[button(when(x.completedAt),()=>hand(x)),x.gameId,x.format,x.pot]));
@@ -323,6 +323,92 @@ function security(status){
      code.hidden=false;code.required=true;submit.textContent='Confirm setup';code.focus()
    }finally{submit.disabled=false}
  })}
+}
+const integrityLabels={
+ minimumLossBB:'Minimum loss in big blinds', repeatedFolds:'Large folds against one opponent',
+ coordinatedHands:'Coordinated sequences', timingHands:'Timed decisions in separate hands',
+ timingSpreadMs:'Timing spread in milliseconds', farmingHands:'Rapid heads-up folds',
+ alertScore:'Alert score'
+};
+function integrityView(out,r){
+ const header=node('div','');header.className='row';
+ header.append(node('h2','Investigation queue'));
+ if(role==='admin')header.append(button('Scan now',async()=>{
+   await api('admin/integrity/scan',{});if(tab==='Integrity')await refresh()
+ }));
+ header.append(button('Thresholds',()=>thresholds(r)));
+ out.append(header);
+ cards(out,{'Priority alerts':r.alerts,'Players flagged':r.matches,'Hands sampled':r.sampled,'Timed decisions':r.totals.timedDecisions});
+ const t=r.totals,m=r.meter;
+ if(r.alerts){
+   const badge=node('p',r.alerts+' players reached the alert score of '+r.rules.alertScore+'. Review the evidence before opening a case.');
+   badge.className='alert';out.append(badge)
+ }
+ out.append(node('p','Last scan '+when(r.checked)+' · '+t.cash+' cash · '+t.club+' club cash · '+t.tournament+' tournament · '+t.league+' league · '+t.incomplete+' incomplete'));
+ out.append(node('p','Checks every 10 minutes when play changes. Scores guide review only. Check each hand and the players’ reports before taking action.'));
+ if(r.limited||r.retained<r.matches){
+   const warning=node('p','Limited sample · Latest '+r.sampled+' hands within seven days. Showing up to '+r.retained+' ranked players.');
+   warning.className='alert';out.append(warning)
+ }
+ grid(out,['Priority','Player','Signals','Latest evidence'],r.findings.map(f=>[
+   (f.alert?'Alert · ':'Review · ')+f.score+'/100',button(f.playerId,()=>investigate(f)),
+   f.signals.map(s=>s.kind.replaceAll('-',' ')).join(' · '),when(f.latest)
+ ]));
+ const info=node('details','');info.append(node('summary','Scan usage and pair history'));
+ info.append(node('p',m.reads+' SQLite rows read · '+m.writes+' snapshot write · '+m.newHands+' newly sampled hands. Estimated request and row costs per 1,000 new hands '+(m.estimatedUsdPer1000==null?'unavailable':'$'+m.estimatedUsdPer1000.toFixed(8))+'. Excludes runtime, storage and allowances.'));
+ info.append(button('Review cash pairs',async()=>{
+   const pairs=await api('admin/integrity?limit=20'+(filter?'&id='+encodeURIComponent(filter):''));
+   if(tab!=='Integrity')return;
+   const d=panel('Cash pair history');
+   d.append(node('p','Top 20 pairs from 1,000 recent hands. Playing together is common and does not raise a risk score.'));
+   grid(d,['Pair','Hands','Net BB','Large folds'],pairs.map(x=>[button(x.first+' / '+x.second,()=>reviewPair(x)),x.hands,x.netBB.toFixed(1),x.largeFolds]))
+ }));
+ out.append(info)
+}
+function thresholds(r){
+ const d=panel('Review thresholds');
+ const form=node('form','');
+ for(const [k,label] of Object.entries(integrityLabels)){
+   const l=node('label',label),v=node('input','');v.name=k;v.type='number';v.step=1;v.required=true;
+   v.value=r.rules[k];v.disabled=role!=='admin';l.append(v);form.append(l)
+ }
+ d.append(form);
+ if(role!=='admin')return;
+ const note=node('input',''),why=node('label','Reason for change');note.required=true;note.minLength=3;note.maxLength=500;why.append(note);
+ form.append(why,node('button','Save and rescan'));
+ form.onsubmit=e=>{e.preventDefault();run(async()=>{
+   const rules=Object.fromEntries(Object.keys(integrityLabels).map(k=>[k,Number(form.elements.namedItem(k).value)]));
+   await api('admin/integrity/policy',{rules,reason:note.value,revision:r.revision});
+   if(tab==='Integrity'){d.hidden=true;await refresh()}
+ })}
+}
+function investigate(f){
+ const d=panel('Player review · '+f.score+'/100');
+ d.append(button(f.playerId,()=>go('Players',f.playerId)));
+ for(const s of f.signals){
+   d.append(node('h2',s.kind.replaceAll('-',' ')+' · '+s.points+' points'),node('p',s.summary));
+   d.append(node('p',s.pool+' '+s.scope));
+   if(s.related)d.append(button('Other player '+s.related,()=>go('Players',s.related)));
+   const row=node('div','');row.className='row';
+   for(const e of s.examples)row.append(button('Replay '+when(e.at),async()=>{
+     const hands=await api('admin/hands?id='+e.game);
+     if(tab!=='Integrity'||!row.isConnected)return;
+     const h=hands.find(item=>item.gameId===e.game);
+     if(!h)throw Error('Hand is no longer available.');
+     hand(h,()=>investigate(f))
+   }));
+   d.append(row)
+ }
+ if(f.otherSignals)d.append(node('p',f.otherSignals+' more matches. One example group per signal is shown.'));
+ if(role==='auditor')return;
+ const note=node('textarea','');note.placeholder='Evidence and context for staff';note.maxLength=900;
+ d.append(note,button('Open private investigation',async()=>{
+   if(!note.value.trim())throw Error('Add investigation details.');
+   const game=f.signals[0].examples[0].game;
+   const message=f.signals.map(s=>[s.kind,s.related,s.examples[0].game].join(' ')).join(' · ')+' · '+note.value;
+   const c=await api('admin/cases',{kind:'investigation',subject:'Integrity review',target:f.playerId,game,message});
+   if(tab==='Integrity'){await go('Cases',c.id);await caseView(c.id)}
+ }))
 }
 function reviewPair(x){
  const d=panel('Review pair');
@@ -401,14 +487,34 @@ async function room(id,scroll=true){
  d.append(node('h2','Table '+b.tableNumber+' · '+(b.phase||'Waiting')+' · Pot '+b.pot));
  grid(d,['Seat','Player','Chips','Bet','Status'],b.players.map(p=>[p.position+1,p.username,p.chips,p.currentBet,p.id===b.activePlayerId?'Acting':p.status]))}
 }
-function hand(h){
- const d=panel('Hand '+h.gameId);d.append(node('p','Table '+h.tableId+' · Pot '+h.pot));
- grid(d,['Player','Paid','Award'],h.players.map(p=>[p.id,p.paid,p.award]));
+function hand(h,back){
+ const d=panel('Hand replay');
+ if(back)d.append(button('Back to review',back));
+ d.append(node('p',h.gameId+' · '+h.format+' · '+when(h.completedAt)));
+ d.append(node('p','Table '+h.tableId+' · Dealer '+h.dealerId+' · Blinds '+h.smallBlind+'/'+h.bigBlind));
+ grid(d,['Seat','Player','Blind posted'],h.players.map(p=>[p.seat,p.username?p.username+' · '+p.id:p.id,(h.blindPosts||[]).find(b=>b.playerId===p.id)?.amount]));
+ if(h.truncated)d.append(node('p','Some actions were not recorded. Final totals come from settlement.'));
+ const controls=node('div',''),view=node('div',''),position=node('strong','');controls.className='row';
+ const end=h.actions.length+1;
+ let step=0;
+ const previous=button('Previous step',()=>draw(step-1)),next=button('Next step',()=>draw(step+1));
+ controls.append(button('Start',()=>draw(0)),previous,position,next,button('Settlement',()=>draw(end)));
+ d.append(controls,view);
  const cards=cs=>cs.map(c=>c.rank+' '+c.suit).join(' • ');
- d.append(node('p','Board · '+cards(h.communityCards)));
- for(const s of h.showdown)d.append(node('p',s.playerId+' · '+cards(s.cards)));
- if(h.truncated)d.append(node('p','The action list is truncated.'));
- grid(d,['Street','Player','Action','Chips'],h.actions.map(a=>[a.phase,a.playerId,a.action,a.chips]))
+ function draw(to){
+  step=Math.max(0,Math.min(end,to));view.replaceChildren();previous.disabled=!step;next.disabled=step===end;
+  const a=h.actions[step-1],final=step===end;
+  position.textContent=final?'Settlement':a?'Action '+step+' of '+h.actions.length:'Blinds';
+  const n=final?5:({flop:3,turn:4,river:5}[a?.phase]||0);
+  view.append(node('p','Board · '+(cards(h.communityCards.slice(0,n))||'No community cards')));
+  if(step)grid(view,['Street','Player','Action','Added','Turn time'],h.actions.slice(0,step).map(x=>[x.phase,x.playerId,x.action,x.chips,x.automatic?'Automatic':x.decisionMs==null?'—':x.decisionMs+' ms']));
+  if(!final)return;
+  for(const s of h.showdown)view.append(node('p',s.playerId+' · '+cards(s.cards)));
+  view.append(node('h2','Pot · '+h.pot));
+  grid(view,['Player','Paid','Award','Net'],h.players.map(p=>[p.id,p.paid,p.award,p.award-p.paid]));
+  for(const refund of h.refunds||[])view.append(node('p','Uncalled return · '+refund.playerId+' · '+refund.amount))
+ }
+ draw(0)
 }
 async function person(id){
  selection=id;const route='admin/players/'+id;

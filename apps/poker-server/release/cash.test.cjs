@@ -5,6 +5,7 @@ const { outputFiles } = require('esbuild').buildSync({
   stdin: {
     contents: `
     export * from './cash-engine'
+    export {strength,cardId} from '../../api/src/equity'
     export * from './sit-and-go'
     export {sendWallet} from './signed-wallet'
     export {GameTableDurableObject} from './game-table-do'

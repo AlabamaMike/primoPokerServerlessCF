@@ -7,7 +7,8 @@ const day = 86400000
 const retention = 90 * day
 
 // These tables share the lobby's transaction with its per-room hand watermark.
-// They do not contain a deck, private socket state or mucked cards.
+// Public hands never include private cards. Encrypted seat envelopes are
+// separate and expire with the hand, including on a cascade delete.
 export function initializeActivity(sql: SqlStorage) {
   sql.exec(`CREATE TABLE IF NOT EXISTS club_scores(
     club TEXT, player TEXT, hands INTEGER, wins INTEGER, net INTEGER, PRIMARY KEY(club,player))`)
@@ -18,6 +19,7 @@ export function initializeActivity(sql: SqlStorage) {
   sql.exec("CREATE INDEX IF NOT EXISTS club_events ON events(json_extract(data,'$.clubId'),created DESC)")
   sql.exec('CREATE INDEX IF NOT EXISTS events_created ON events(created DESC)')
   sql.exec('CREATE TABLE IF NOT EXISTS hands (game TEXT PRIMARY KEY, played INTEGER, data TEXT)')
+  sql.exec('CREATE TABLE IF NOT EXISTS private_replay(game TEXT PRIMARY KEY REFERENCES hands(game) ON DELETE CASCADE, envelopes TEXT)')
   sql.exec('CREATE INDEX IF NOT EXISTS hands_played ON hands(played)')
   sql.exec('CREATE TABLE IF NOT EXISTS dealt (player TEXT, game TEXT, played INTEGER, PRIMARY KEY(player,game))')
   sql.exec('CREATE INDEX IF NOT EXISTS recent_deals ON dealt(player,played DESC,game DESC)')
@@ -60,6 +62,7 @@ export function recordDetail(sql: SqlStorage, room: string, r: Result) {
   const data = { ...d, tableId: room, handNumber: r.hand, completedAt: r.time,
     bigBlind: r.blind, players: r.players, pot: r.players.reduce((n, p) => n + p.award, 0) }
   sql.exec('INSERT INTO hands VALUES (?,?,?)', d.gameId, r.time, JSON.stringify(data))
+  if (r.sealed) sql.exec('INSERT INTO private_replay VALUES (?,?)',d.gameId,JSON.stringify(r.sealed))
   for (const {id, paid, award} of r.players) {
     sql.exec('INSERT INTO dealt VALUES (?,?,?)', id, d.gameId, r.time)
     if(d.clubId && d.format==='cash')sql.exec(`INSERT INTO club_scores VALUES(?,?,1,?,?)
@@ -131,6 +134,15 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
   const { player, game, limit, offset, status,format,gameType,tableId } = await req.json<{
     player: string; game?: string; limit: number; offset: number; status?: string; format?:string; gameType?:string; tableId?:string
   }>()
+  if (path === '/replay' && game && player) {
+    const row = sql.exec<{data:string; envelopes:string|null}>(`SELECT h.data, p.envelopes FROM dealt d
+      JOIN hands h ON h.game=d.game LEFT JOIN private_replay p ON p.game=d.game
+      WHERE d.player=? AND d.game=? AND d.played>=?`, player, game, now-retention).toArray()[0]
+    if (!row) return Response.json({}, {status:404})
+    const hand = JSON.parse(row.data)
+    for (const action of hand.actions ?? []) delete action.decisionMs
+    return Response.json({ hand, envelope: row.envelopes && JSON.parse(row.envelopes)[player] })
+  }
   const rows = path === '/events'
     ? sql.exec<{data: string}>(`SELECT data FROM events WHERE json_extract(data,'$.clubId') IS NULL AND (? IS NULL OR status=?)
         ORDER BY created DESC, id LIMIT ? OFFSET ?`,status ?? null,status ?? null,limit+1,offset).toArray()

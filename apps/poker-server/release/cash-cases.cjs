@@ -76,7 +76,7 @@ module.exports = function register(test, engine) {
       {playerId:'0',type:'small_blind',amount:1},
       {playerId:'1',type:'big_blind',amount:1}
     ]);
-    assert.deepEqual(t.game.seats,[{id:'0',username:'Alice',seat:0},{id:'1',username:'Bob',seat:5}]);
+    assert.deepEqual(t.game.seats,[{id:'0',username:'Alice',seat:0,openingStack:100},{id:'1',username:'Bob',seat:5,openingStack:1}]);
   });
   test('folded contributions fund only their layers', () => {
     assert.deepEqual(splitPots({ a: 10, b: 30, c: 50, d: 20 }, ['a', 'b', 'c']), [

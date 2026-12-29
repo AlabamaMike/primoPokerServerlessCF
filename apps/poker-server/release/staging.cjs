@@ -672,6 +672,16 @@ async function phaseOne(config) {
       assert(!JSON.stringify(final).includes('holeCards') && !final.gameState.showdown);
       assert.equal(final.players.find(p => p.id === late.id).chips, 100);
       await Promise.all(final.players.map(p => api(path + '/leave', find(p.id).token, {})));
+      const review='games/'+complete.gameId+'/replay';
+      const replay=await api(review,short.token);
+      await api(review,late.token,null,404);
+      assert.deepEqual(replay.settlement.refunds,complete.refunds);
+      assert.equal(replay.settlement.pot,184);
+      const call=replay.actions.at(-1);
+      assert.equal(call.stackBefore,90);
+      assert.equal(call.toCall,310);
+      assert.equal(call.callPrice,90/184);
+      assert.equal(call.board.length,3);
       const report=await snapshot(short);
       assert.equal(report.calls,before.calls+1);
       assert.equal(report.raises,before.raises);
@@ -1006,7 +1016,12 @@ async function multiTableEvents() {
       assert.equal(score.tournamentPrizes,place.prize);
       assert.equal(score.tournamentsWon,Number(place.place===1));
       const history = (await api('players/me/hands',u.token)).history;
-      assert(history.some(h=>h.tableId===event.id && h.round===1 && h.tableNumber));
+      const first=history.find(h=>h.tableId===event.id && h.round===1 && h.tableNumber);
+      assert(first);
+      const replay=await api('games/'+first.gameId+'/replay',u.token);
+      assert.equal(replay.tableNumber,first.tableNumber);
+      assert.equal(replay.hero.source,'private');
+      assert.equal(replay.round,1);
     }
     console.log('PASS final table consolidation, exact ranked prizes, wallet conservation, histories and wins');
   } finally {
@@ -1106,6 +1121,15 @@ async function phaseTwo() {
   const path = 'games/' + hand.gameId + '/history';
   assert.deepEqual((await api(path,b.token)).history[0],hand);
   await api(path,viewer.token,null,404);
+  const replayPath = 'games/' + hand.gameId + '/replay';
+  await api(replayPath,viewer.token,null,404);
+  await api(replayPath.replace('/replay','/equity?decision=0'),viewer.token,null,404);
+  const end = await api(replayPath,a.token);
+  assert.equal(end.format,'tournament');
+  assert.equal(end.hero.source,'private');
+  assert.deepEqual(end.hero.cards,hand.showdown.find(s=>s.playerId===a.id).cards);
+  assert.deepEqual(end.settlement.winners,hand.winners);
+  console.log('PASS tournament replay, wallet-independent awards and spectator denial');
   await api(path,null,null,401);
   const query='players/me/hands?';
   assert.deepEqual((await api(query+'format=tournament&gameType=texas_holdem&tableId='+event.id+'&limit=1',a.token)).history,[hand]);
@@ -1194,6 +1218,15 @@ async function main() {
   assert.equal(earlier.actions.length,8);
   assert.equal(earlier.showdown.length,2);
   assert.equal(earlier.pot,4);
+  const review = 'games/'+earlier.gameId+'/';
+  const view = await api(review+'replay',a.token);
+  const result = await api(review+'equity?decision='+view.decisions.at(-1),a.token);
+  assert.equal(result.method,'exact');
+  assert.equal(result.trials,990);
+  assert.equal(result.phase,'river');
+  assert.equal(result.equity,(result.wins+result.ties/2)/990);
+  assert.deepEqual(result.board,earlier.communityCards);
+  console.log('PASS Hold’em river equity over all 990 opponent hands');
   assert.equal(own.trackedHands,2);
   assert.equal(own.showdowns,1);
   console.log('PASS paginated cash history, folded-card privacy and tracked statistics');
@@ -1260,9 +1293,9 @@ async function checkRedeploy(expected) {
     process.send?.('funded');
     await require('./rollout.cjs').waitForRollout(async () => {
       if ((await version()) !== expected) return false;
-      // Probe the exact read route without credentials. A pre-6B edge has no
+      // Probe the exact read route without credentials. A pre-6C edge has no
       // route, while the new Worker must reject anonymous access with 401.
-      const probe = await fetch(host + '/api/players/me/statistics/advanced?probe=' + crypto.randomUUID(), {
+      const probe = await fetch(host + '/api/games/' + crypto.randomUUID() + '/replay', {
         cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(6000),
       });
       await probe.body?.cancel();
@@ -1278,6 +1311,15 @@ async function checkRedeploy(expected) {
     assert.equal(now.gameState.gameId, initial.gameState.gameId);
     assert.equal(now.activePlayerId, initial.activePlayerId);
     console.log('PASS same hand and actor after deployment');
+    const oldGame = 'games/'+existing.gameState.gameId+'/';
+    const previous = await api(oldGame+'replay',seated[0].token);
+    assert.equal(previous.actions[0].action,'fold');
+    if (previous.hero.source==='unavailable') {
+      assert.deepEqual(previous.hero.cards,[]);
+      const original = seated.find(u=>u.id===existing.activePlayerId);
+      assert.equal((await api(oldGame+'equity?decision=0',original.token,null,422)).code,'CARDS_UNAVAILABLE');
+    }
+    console.log('PASS replay across staging upgrade with pre-deployment fold history');
     const progress = u => api('players/me/progression',u.token);
     for(const u of seated){
       const before=await progress(u);

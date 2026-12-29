@@ -93,8 +93,8 @@ module.exports = function register(test, LobbyDirectory) {
     const event = {id:'t',status:'completed',entrants:['p','q'],winnerId:'p',prizePool:200,
       createdAt:time,updatedAt:time,finishedAt:time,revision:9};
     const detail = { gameId:'g',format:'tournament',showdown:[{playerId:'p'},{playerId:'q'}],
-      actions:[{phase:'pre_flop',playerId:'p',chips:99,raised:true}] };
-    const hand = {time,hand:1,blind:2,detail,players:[{id:'p',paid:100,award:200},{id:'q',paid:100,award:0}]};
+      actions:[{phase:'pre_flop',playerId:'p',chips:99,raised:true,decisionMs:61}] };
+    const hand = {time,hand:1,blind:2,detail,sealed:{p:'first-envelope',q:'second-envelope'},players:[{id:'p',paid:100,award:200},{id:'q',paid:100,award:0}]};
     const update = {room:'t',event,online:[],results:[hand]};
     await send('activity',update);
     await send('activity',update);
@@ -113,6 +113,15 @@ module.exports = function register(test, LobbyDirectory) {
     assert.equal(row.vpip,100);
     assert.equal(row.showdownWins,1);
     assert.equal((await get('monitor',{})).handsLastHour,1);
+    assert.doesNotMatch(JSON.stringify(await get('history',{player:'p'})),/envelope|decisionMs/);
+    assert.equal((await send('replay',{player:'z',game:'g'})).status,404);
+    const view=await get('replay',{player:'p',game:'g'});
+    assert.equal(view.envelope,'first-envelope');
+    assert.doesNotMatch(JSON.stringify(view),/second-envelope|decisionMs/);
+    db.exec('UPDATE dealt SET played=0');
+    assert.equal((await send('replay',{player:'p',game:'g'})).status,404);
+    db.exec('DELETE FROM hands');
+    assert.equal(db.prepare('SELECT count(*) n FROM private_replay').get().n,0);
   });
   test('progression imports existing results silently, survives restart and ignores replay', async t => {
     const db = new DatabaseSync(':memory:');

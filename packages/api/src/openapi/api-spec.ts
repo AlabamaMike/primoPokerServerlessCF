@@ -829,6 +829,47 @@ export function generateOpenAPISpec(): string {
     parameters:[...paging,query('format',z.enum(['cash','tournament'])),query('gameType',z.enum(['texas_holdem','omaha'])),query('tableId')],
     responses:{200:{description:'Newest first with actions, board, showdown and payouts'}}
   });
+  const replayCard=z.object({rank:z.string(),suit:z.string()});
+  const boardCards=z.array(replayCard);
+  const replayAward=z.object({playerId:z.string(),amount:z.number()});
+  const replayErrors={
+    400:{description:'Invalid game ID, query or decision'},
+    401:{description:'Player authentication required'},
+    404:{description:'No retained, completed hand for this participant'},
+    429:{description:'Analysis limit reached. See Retry-After.'},
+    503:{description:'Analysis unavailable'}
+  };
+  const decisionFields={phase:z.string(),board:boardCards,opponents:z.number(),callPrice:fraction};
+  generator.addEndpoint('/api/games/{gameId}/replay','get',{
+    operationId:'handReplay',summary:'Replay a completed hand from your seat',parameters:[param('gameId')],
+    description:'Private 90-day replay. Use decisions for manual action indices. Reveal settlement only after playback. Missing historical prices or stacks are null.',
+    responses:{...replayErrors,...ok('Private hand replay',z.object({
+      gameId:z.string(),tableId:z.string(),tableName:z.string().optional(),format:z.string(),gameType:z.string(),
+      completedAt:z.number(),handNumber:z.number(),tableNumber:z.number().optional(),round:z.number().optional(),
+      dealerId:z.string(),smallBlindId:z.string(),bigBlindId:z.string(),smallBlind:z.number(),bigBlind:z.number(),
+      blindPosts:z.array(replayAward.extend({type:z.string()})).nullable(),
+      seats:z.array(z.object({id:z.string(),username:z.string().optional(),seat:z.number().optional(),openingStack:z.number().optional()})),
+      hero:z.object({playerId:z.string(),cards:boardCards,source:z.enum(['private','showdown','unavailable']),netChips:z.number()}),
+      truncated:z.boolean(),decisions:z.array(z.number()),
+      actions:z.array(z.object({...decisionFields,index:z.number(),playerId:z.string(),action:z.string(),own:z.boolean(),
+        automatic:z.boolean(),raised:z.boolean(),chips:z.number(),toCall:fraction,callCost:fraction,
+        stackBefore:fraction,stackAfter:fraction,potBefore:fraction,potAfter:fraction})),
+      settlement:z.object({communityCards:boardCards,pot:z.number(),
+        players:z.array(z.object({id:z.string(),paid:z.number(),award:z.number()})),
+        showdown:z.array(z.object({playerId:z.string(),cards:boardCards})),
+        winners:z.array(replayAward),refunds:z.array(replayAward),
+        pots:z.array(z.object({amount:z.number(),eligible:z.array(z.string()),awards:z.array(replayAward).optional()}))})
+    }))}
+  });
+  generator.addEndpoint('/api/games/{gameId}/equity','get',{
+    operationId:'decisionEquity',summary:'Estimate showdown equity at one of your recorded decisions',
+    description:'Expected fractional share against uniform random live hands. Only heads-up Hold’em river is exact. No future information or actual opponent holdings enter the calculation.',
+    parameters:[param('gameId'),{...query('decision',z.number().int().min(0).max(127)),required:true}],
+    responses:{...replayErrors,422:{description:'CARDS_UNAVAILABLE for a hand without known personal cards'},
+      ...ok('Decision analysis',z.object({...decisionFields,gameId:z.string(),decision:z.number(),trials:z.number(),
+        method:z.enum(['exact','monte_carlo']),model:z.enum(['uniform_random']),
+        wins:z.number(),ties:z.number(),losses:z.number(),equity:z.number().min(0).max(1)}))}
+  });
   generator.addEndpoint('/api/games/{gameId}/history','get',{
     operationId:'handHistory',description:'Read data.history[0]. Malformed IDs return 400. Valid unknown, expired and inaccessible IDs return 404.',summary:'Read one completed hand as a participant',parameters:[param('gameId')],
     responses:{200:{description:'Hand history'},404:{description:'Not found or not a participant'}}

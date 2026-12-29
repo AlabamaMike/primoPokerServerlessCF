@@ -52,6 +52,9 @@ module.exports = async function playerStatistics({ api, extraUser, spec }) {
       seated.push(player);
     }
     assert.equal((await read(b)).summary.handsPlayed, 0);
+    const live = await api(table, a.token);
+    assert.doesNotMatch(JSON.stringify(live), /replayCards|sealed|envelope/);
+    await api('games/' + live.gameState.gameId + '/replay', a.token, null, 404);
     // Both contribute 6+18+30. The river bet is returned uncalled.
     await move(a, 'raise', 5);
     await move(b, 'call');
@@ -68,6 +71,7 @@ module.exports = async function playerStatistics({ api, extraUser, spec }) {
   } finally {
     await Promise.all(seated.map(u => api(table + '/leave', u.token, {})));
   }
+  await require('./replay-cases.cjs')({api,spec,a,b,tableId});
   const filter = '?format=cash&gameType=omaha&days=7';
   const r = await read(a, filter);
   assert.deepEqual(await read(a, filter), r);

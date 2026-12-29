@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 6C hand replay](phase-6c.md) covers personal cards, decision history and equity.
+
 [Phase 6B advanced player statistics](phase-6b.md) covers private position, aggression and performance reports.
 
 [Phase 5D progression and badges](phase-5d.md) covers private XP, milestones and the optional profile showcase.

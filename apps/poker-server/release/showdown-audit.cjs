@@ -43,7 +43,7 @@ function score(cards, indices) {
   const digits = high ? [high] : groups;
   return digits.reduce((v, r) => 15 * v + r, category) * 15 ** (5 - digits.length);
 }
-module.exports = function audit({ settle }, iterations) {
+module.exports = function audit({ settle, strength, cardId }, iterations) {
   let seed = 501;
   const deck = ['hearts', 'diamonds', 'spades', 'clubs'].flatMap(suit =>
     '2 3 4 5 6 7 8 9 10 J Q K A'.split(' ').map((rank, i) => ({ rank, suit, value: i + 2 }))
@@ -65,6 +65,7 @@ module.exports = function audit({ settle }, iterations) {
           }
           const board = deck.slice(0, 5);
           const scores = [],
+            simulated = [],
             contributions = {},
             players = new Map();
           for (let seat = 0; seat < count; seat++) {
@@ -73,10 +74,15 @@ module.exports = function audit({ settle }, iterations) {
             players.set(id, { id, position: { seat }, chips: 0, holeCards });
             contributions[id] = unequal ? 100 * (seat + 1) : 100;
             const all = holeCards.concat(board);
+            if (strength) simulated.push(strength(holeCards.map(cardId),board.map(cardId)));
             scores.push(
               Math.max(...(width === 2 ? holdem : omaha).map(indices => score(all, indices)))
             );
           }
+          // Decision analysis must order every pair exactly as the independent
+          // five-card reference, even when a side pot excludes both seats.
+          for (let i=0;i<simulated.length;i++) for(let j=0;j<i;j++)
+            assert.equal(Math.sign(simulated[i]-simulated[j]),Math.sign(scores[i]-scores[j]));
           const total = Object.values(contributions).reduce((a, b) => a + b);
           const game = { contributions, communityCards: board, pot: total };
           settle({ players, game, buttonPosition: count - 1 });

@@ -14,7 +14,7 @@ export type CashGame = GameState & {
   winners?: { playerId: string; amount: number }[]
   deadline?: number
   legacyPot?: number
-  seats?: { id: string; username: string; seat: number }[]
+  seats?: { id: string; username: string; seat: number; openingStack?: number }[]
   blindPosts?: { playerId: string; type: 'small_blind' | 'big_blind'; amount: number }[]
   announced?: boolean
   flopPlayers?: number
@@ -230,7 +230,7 @@ export function startHand(t: Table) {
     tableId: t.tableId,
     handNumber: ++t.handNumber,
     // Keep the dealt order even if a folded player leaves before settlement.
-    seats: players.map(p => ({id:p.id, username:p.username, seat:p.position!.seat})),
+    seats: players.map(p => ({id:p.id, username:p.username, seat:p.position!.seat, openingStack:p.chips})),
     dealerId: dealer.id,
     smallBlindId: sb.id,
     bigBlindId: bb.id,

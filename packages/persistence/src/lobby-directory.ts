@@ -39,6 +39,7 @@ interface Query {
 }
 
 export type Result = {
+  sealed?: Record<string, string>
   detail?: {
     clubId?:string|undefined
     durationMs?: number
@@ -147,7 +148,7 @@ export class LobbyDirectory {
         Date.now()-90*86400000,id,id,id,id,limit,offset).toArray().map(row=>JSON.parse(row.data)))
       return new Response(null,{status:404})
     }
-    if (['/events','/history','/monitor'].includes(path)) return activityQuery(this.sql, path, request)
+    if (['/events','/history','/monitor','/replay'].includes(path)) return activityQuery(this.sql, path, request)
     if (path === '/activity' && request.method === 'PUT') {
       const { room, online, results, event, summary } = await request.json<{
         room: string

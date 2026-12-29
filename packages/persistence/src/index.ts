@@ -1,3 +1,4 @@
+export { openCards } from './replay-cards';
 export * from './repositories';
 export * from './durable-objects';
 export * from './game-table-do';

@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 6C hand replay](phase-6c.md) covers personal cards, decision history and equity.
+
 [Phase 6B advanced player statistics](phase-6b.md) covers private position, aggression and performance reports.
 
 [Phase 6A game integrity](phase-6a.md) covers the staff review queue, replay, alert thresholds and scan costs.

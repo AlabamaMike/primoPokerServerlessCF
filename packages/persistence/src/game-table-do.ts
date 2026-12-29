@@ -1,3 +1,4 @@
+import { sealCards } from './replay-cards'
 import {chatAllowed} from './safety'
 import { openClubRoom, clubRoster, publishClub, reserveLeagueRoom } from './club-room'
 import { boardState, saveBoard, startTournament, validSettings, type EventSettings, prepareTournamentHand, settleTournament, tournamentView, type SitAndGo } from './sit-and-go'
@@ -60,6 +61,7 @@ export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
 }
 
 export interface GameTableState {
+  replayCards?: Record<string, Record<string, string>>
   clubId?: string
   clubClosed?: boolean
   seasonId?:string
@@ -110,6 +112,7 @@ export class GameTableDurableObject {
     private durableObjectState: DurableObjectState,
     private env: {
       DB?: D1Database
+      DATABASE_ENCRYPTION_KEY?: string
       ENVIRONMENT?: string
       WALLET_DO: DurableObjectNamespace
       WALLET_HMAC_SECRET: string
@@ -589,6 +592,19 @@ export class GameTableDurableObject {
     return Response.json({ success: true, action, amount })
   }
 
+  private async captureCards(board: GameTableState) {
+    const secret = this.env.DATABASE_ENCRYPTION_KEY
+    if (!secret || !board.game) return
+    const game = board.game.gameId
+    try {
+      const seats = ordered(board).filter(p => !p.waiting && p.holeCards.length)
+      const envelopes = await sealCards(secret, game, seats)
+      ;(this.state.replayCards ??= {})[game] = envelopes
+    } catch {
+      console.warn('Private replay unavailable')
+    }
+  }
+
   private announce(board: GameTableState, tableNumber?: number) {
     const t = this.state, g = board.game
     if (g?.phase === GamePhase.FINISHED && g.winners && !g.announced) {
@@ -600,7 +616,10 @@ export class GameTableDurableObject {
       totals.flopPlayers += g.flopPlayers ?? 0
       totals.recent = [...totals.recent.filter(at => time - at < 3600000), time]
       const results = (t.results ??= [])
+      const sealed = t.replayCards?.[g.gameId]
+      if (sealed) delete t.replayCards![g.gameId]
       results.push({
+        ...(sealed && {sealed}),
         hand: tableNumber ? (t.tournament!.recorded = (t.tournament!.recorded ?? 0) + 1) : t.handNumber,
         detail: {
           ...(tableNumber ? { tableNumber, round: t.handNumber } : {}),
@@ -643,6 +662,7 @@ export class GameTableDurableObject {
 
   private async tournamentRound(started: boolean, previous:Map<string,number>) {
     const t = this.state, e = t.tournament!, boards = e.boards!
+    if (started) await Promise.all(boards.map(b => this.captureCards(boardState(t, b))))
     await this.save()
     if(started && previous.size) for(const {ws,info} of this.sockets()){
       const from=previous.get(info.playerId), to=this.assigned(info.playerId)?.number
@@ -688,6 +708,7 @@ export class GameTableDurableObject {
     const canDeal = !t.tournament || prepareTournamentHand(t)
     if (t.tournament?.boards) return this.tournamentRound(canDeal,previous)
     const started = canDeal && !t.nextHand && startHand(t)
+    if (started) await this.captureCards(t)
     await this.save()
     if (started) {
       this.broadcast('game_started', { ...t.game, players: this.players() })

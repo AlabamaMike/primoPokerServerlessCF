@@ -30,7 +30,10 @@ import {
   validateRequestBody,
   validateQueryParams
 } from './validation/wallet-schemas';
-import { walletRateLimiter } from './middleware/rate-limiter';
+import { replay, type CompletedHand } from './hand-replay';
+import { equity } from './equity';
+import { openCards } from '@primo-poker/persistence';
+import { RateLimiter } from './middleware/rate-limiter';
 import { IdempotencyManager } from './middleware/idempotency';
 import { openAPIRoute } from './routes/openapi';
 
@@ -41,6 +44,11 @@ interface AuthenticatedRequest extends IRequest {
 }
 
 type WorkerEnv = WorkerEnvironment;
+
+const analysisLimit = new RateLimiter({
+  windowMs: 60000, maxRequests: 30,
+  keyGenerator: (req: AuthenticatedRequest) => 'analysis:' + req.user?.userId
+});
 
 export class PokerAPIRoutes {
   private router: any; // Using any to avoid itty-router type issues
@@ -98,6 +106,9 @@ export class PokerAPIRoutes {
 
     // Game routes
     this.router.get('/api/games/:gameId', this.authenticateRequest.bind(this), this.handleGetGame.bind(this));
+    for (const kind of ['replay','equity'] as const)
+      this.router.get('/api/games/:gameId/' + kind, this.authenticateRequest.bind(this),
+        analysisLimit.middleware(), (req:AuthenticatedRequest) => this.analyzeHand(req,kind));
     this.router.get('/api/games/:gameId/history', this.authenticateRequest.bind(this), this.handleGetGameHistory.bind(this));
 
     this.router.get('/api/players/me/hands', this.authenticateRequest.bind(this), this.handleGetGameHistory.bind(this));
@@ -752,6 +763,43 @@ export class PokerAPIRoutes {
       return this.successResponse(game);
     } catch (error) {
       return this.errorResponse('Failed to fetch game', 500);
+    }
+  }
+
+  private async analyzeHand(req: AuthenticatedRequest, kind: 'replay' | 'equity') {
+    const player = req.user?.userId;
+    if (!player) return this.errorResponse('Authentication required', 401);
+    const game = req.params?.gameId;
+    const query = new URL(req.url).searchParams;
+    const decision = query.get('decision');
+    if (!game || !z.string().uuid().safeParse(game).success)
+      return this.errorResponse('Invalid game ID', 400, 'INVALID_REPLAY_QUERY', 'gameId');
+    let count = 0;
+    query.forEach(() => count++);
+    if (kind === 'replay' ? count : count !== 1 || !decision || !/^(0|[1-9]\d{0,2})$/.test(decision))
+      return this.errorResponse('Invalid replay query', 400, 'INVALID_REPLAY_QUERY');
+    try {
+      const lobby = req.env!.LOBBY_COORDINATOR;
+      const res = await lobby.get(lobby.idFromName('main-lobby')).fetch('https://internal/replay', {
+        method: 'POST', body: JSON.stringify({player, game})
+      });
+      if (res.status === 404) return this.errorResponse('Hand not found', 404, 'HAND_NOT_FOUND');
+      if (!res.ok) throw Error('Directory unavailable');
+      const {hand, envelope} = await res.json<{hand:CompletedHand; envelope?:string}>();
+      await fillMissingNames(req.env?.DB,[hand]);
+      const key = req.env?.DATABASE_ENCRYPTION_KEY;
+      const data = replay(hand, player, envelope && key ? await openCards(key,game,player,envelope) : null);
+      if (kind === 'replay') return this.successResponse(data);
+      const frame = data.actions[Number(decision)];
+      if (!frame?.own)
+        return this.errorResponse('Select one of your decisions', 400, 'INVALID_DECISION', 'decision');
+      if (!data.hero.cards.length)
+        return this.errorResponse('Your cards are unavailable for this hand', 422, 'CARDS_UNAVAILABLE');
+      return this.successResponse({gameId:game,decision:frame.index,phase:frame.phase,
+        board:frame.board,callPrice:frame.callPrice,
+        ...equity(data.hero.cards,frame.board,frame.opponents)});
+    } catch {
+      return this.errorResponse('Hand analysis unavailable', 503);
     }
   }
 

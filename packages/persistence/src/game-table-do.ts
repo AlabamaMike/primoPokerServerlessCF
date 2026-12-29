@@ -588,7 +588,10 @@ export class GameTableDurableObject {
       amount,
       timestamp: Date.now(),
     }, b?.number)
-    await this.changed()
+    // The turn, counters and alarm are already committed above. Only a
+    // finished hand needs the settlement and redeal path.
+    if (running(t)) await this.publishTurn()
+    else await this.changed()
     return Response.json({ success: true, action, amount })
   }
 
@@ -683,9 +686,20 @@ export class GameTableDurableObject {
       else t.nextHand = Date.now() + 3500
     }
     await this.save()
+    await this.publishTurn()
+  }
+
+  private async publishTurn() {
+    const t = this.state
     await this.publishActivity()
-    for (const {ws, info} of this.sockets()) this.send(ws, 'table_state_update', this.view(info.playerId,this.selection(info)))
-    if(e.finishedAt && t.clubId) for(const {ws} of this.sockets())ws.close(1000,'Club event ended')
+    if (t.tournament?.boards) {
+      for (const {ws, info} of this.sockets())
+        this.send(ws, 'table_state_update', this.view(info.playerId,this.selection(info)))
+    } else {
+      await this.publishListing()
+      this.broadcast('table_state_update', this.view())
+    }
+    if(t.tournament?.finishedAt && t.clubId) for(const {ws} of this.sockets())ws.close(1000,'Club event ended')
   }
 
   // A single durable alarm drives the hand clock, reconnect grace and wallet retries.
@@ -725,12 +739,9 @@ export class GameTableDurableObject {
       } else {
         for (const p of ordered(t)) if (!p.chips && p.holdId) await this.release(p)
       }
+      await this.save()
     }
-    await this.save()
-    await this.publishActivity()
-    await this.publishListing()
-    this.broadcast('table_state_update', this.view())
-    if(t.tournament?.finishedAt && t.clubId) for(const {ws} of this.sockets())ws.close(1000,'Club event ended')
+    await this.publishTurn()
   }
 
   private async reconcileClub(){

@@ -170,3 +170,70 @@ test('rollbacks require matching holds, losing wallets must have sufficient bala
   expect((await send('process-winnings', hand)).status).toBe(400);
   expect(await balance('a')).toBe(10000);
 });
+
+test('incremental storage can roll forward and back with in-flight, replayed and failed holds', async () => {
+  const s = state();
+  const start = incremental => ledger(s, { incremental, dailyBuyinLimit: 800 });
+  const legacy = start(false);
+  expect((await legacy.send('table-funds', seat)).ok).toBe(true);
+  const snapshot = structuredClone(s.values.get('walletState'));
+  const next = start(true);
+  expect(await next.balance(playerId)).toBe(9500);
+  expect((await next.send('table-funds', { ...seat, playerId: 'b', holdId: 'b' })).ok).toBe(true);
+  const settle = { ...seat, kind: 'settle', amount: 725 };
+  expect((await next.send('table-funds', settle)).ok).toBe(true);
+  const rollback = start(false);
+  expect(await rollback.balance('b')).toBe(9500);
+  expect((await rollback.send('table-funds', settle)).ok).toBe(true);
+  expect(await rollback.balance(playerId)).toBe(10225);
+  const second = { ...seat, tableId: 'x', holdId: 'second' };
+  expect((await rollback.send('table-funds', second)).status).toBe(400);
+  second.amount = 200;
+  s.storage.put.mockRejectedValueOnce(new Error('storage unavailable'));
+  expect((await rollback.send('table-funds', second)).ok).toBe(false);
+  expect(await rollback.balance(playerId)).toBe(10225);
+  expect((await rollback.send('table-funds', second)).ok).toBe(true);
+  expect(await start(true).balance(playerId)).toBe(10025);
+  expect(s.values.get('walletState')).toEqual(snapshot);
+  s.values.delete('wallet:v2:account:a');
+  expect((await start(false).send('spendable?playerId=a')).ok).toBe(false);
+});
+
+test('large atomic commits reload all pages and only rewrite the accounts that changed', async () => {
+  const { WalletStorage } = require('../wallet-storage');
+  const { serialize } = require('node:v8');
+  const { storage, values } = state();
+  storage.list.mockImplementation(
+    async ({ prefix, startAfter = '', limit }) =>
+      new Map([...values].filter(([k]) => k.startsWith(prefix) && k > startAfter).slice(0, limit))
+  );
+  const legacy = new WalletStorage(storage, false);
+  const original = await legacy.load();
+  for (let i = 0; i < 1000; i++) {
+    const id = String(i).padStart(4, '0');
+    original.wallets.set(id, { playerId: id, balance: 10000 });
+    original.transactions.set(id, [{ playerId: id, type: 'deposit', amount: 10000 }]);
+  }
+  original.totalTransactions = 1000;
+  await legacy.commit(original, {});
+  const size = serialize(storage.put.mock.calls[0][0]).length;
+  const writer = new WalletStorage(storage, true);
+  const data = await writer.load();
+  for (const id of [...data.wallets.keys()].slice(0, 130)) writer.changed(id);
+  await writer.commit(data, { receipt: true });
+  expect(storage.put.mock.calls.slice(1).map(([batch]) => Object.keys(batch).length)).toEqual([
+    128, 4,
+  ]);
+  const reader = new WalletStorage(storage, false);
+  const recovered = await reader.load();
+  expect(storage.list).toHaveBeenCalledTimes(5);
+  expect(recovered.wallets.size).toBe(1000);
+  expect(recovered.transactions).toEqual(original.transactions);
+  reader.changed('0400');
+  await reader.commit(recovered, {});
+  const [delta] = storage.put.mock.calls.at(-1);
+  expect(Object.keys(delta).sort()).toEqual(['wallet:v2:account:0400', 'wallet:v2:head']);
+  expect(serialize(delta).length).toBeLessThan(size / 100);
+  values.get('walletState').totalTransactions++;
+  await expect(reader.load()).rejects.toThrow('version mismatch');
+});

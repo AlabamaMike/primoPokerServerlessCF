@@ -15,7 +15,7 @@ function state(seed = {}) {
     delete: jest.fn(async k => values.delete(k)),
     deleteAll: jest.fn(async () => values.clear()),
     list: jest.fn(
-      async ({ prefix = '' } = {}) => new Map([...values].filter(([k]) => k.startsWith(prefix)))
+      async ({ prefix = '' } = {}) => structuredClone(new Map([...values].filter(([k]) => k.startsWith(prefix))))
     ),
     setAlarm: jest.fn(),
     deleteAlarm: jest.fn(),

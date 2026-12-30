@@ -1,3 +1,4 @@
+import { rehearsalURL, scratchRequest } from './restore-rehearsal';
 import { initializeStatistics, statisticsBatch, expireStatistics } from './player-statistics-store';
 import { initializeReview, review } from './integrity';
 import {
@@ -20,7 +21,7 @@ const minute = 60000;
 export class LobbyDirectory extends Directory {
   constructor(
     state: DurableObjectState,
-    private readonly env: InboxEnv
+    private readonly env: InboxEnv & { ENVIRONMENT?: string }
   ) {
     super(state);
     initializeReview(this.sql);
@@ -291,6 +292,8 @@ export class LobbyDirectory extends Directory {
     this.webSocketClose(ws);
   }
   async fetch(req: Request): Promise<Response> {
+    if (req.url === rehearsalURL)
+      return scratchRequest(req, this.state, this.env.ENVIRONMENT, this.env.LOBBY_COORDINATOR, 'directory');
     const path = new URL(req.url).pathname;
     if (path === '/player-statistics' && req.method === 'POST') {
       const q = await req.json<Parameters<typeof statisticsBatch>[1]>();

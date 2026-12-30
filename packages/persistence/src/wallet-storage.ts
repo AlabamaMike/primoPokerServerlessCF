@@ -76,7 +76,12 @@ export class WalletStorage {
     this.saved.clear();
     // A rollback to the compatibility release must keep using v2 after activation.
     this.incremental = !!head || this.enable;
-    if (!head) return state;
+    if (!head) {
+      // An incomplete restore must never resurrect an older account snapshot.
+      if ((await this.storage.list({ prefix, limit: 1 })).size)
+        throw Error('Missing wallet storage header');
+      return state;
+    }
     if (
       head.version !== 2 ||
       head.baseTransactions !== this.baseTransactions ||

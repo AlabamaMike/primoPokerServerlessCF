@@ -10,7 +10,7 @@ const load = path => {
     write: false,
     format: 'cjs',
     platform: 'node',
-    alias: { zod: require.resolve('zod') },
+    alias: { zod: require.resolve('zod/v3') },
   }).outputFiles[0];
   new Function('module', 'require', file.text)(target, require);
   return target.exports;
@@ -401,7 +401,7 @@ function mailModule(path) {
     write: false,
     format: 'cjs',
     platform: 'node',
-    alias: { zod: require.resolve('zod') },
+    alias: { zod: require.resolve('zod/v3') },
     external: ['@primo-poker/security', 'cloudflare:email'],
   }).outputFiles[0];
   const target = { exports: {} };

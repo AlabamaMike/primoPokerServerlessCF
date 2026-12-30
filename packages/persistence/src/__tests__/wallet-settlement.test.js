@@ -224,6 +224,7 @@ test('large atomic commits reload all pages and only rewrite the accounts that c
   expect(storage.put.mock.calls.slice(1).map(([batch]) => Object.keys(batch).length)).toEqual([
     128, 4,
   ]);
+  storage.list.mockClear();
   const reader = new WalletStorage(storage, false);
   const recovered = await reader.load();
   expect(storage.list).toHaveBeenCalledTimes(5);
@@ -236,4 +237,6 @@ test('large atomic commits reload all pages and only rewrite the accounts that c
   expect(serialize(delta).length).toBeLessThan(size / 100);
   values.get('walletState').totalTransactions++;
   await expect(reader.load()).rejects.toThrow('version mismatch');
+  values.delete('wallet:v2:head');
+  await expect(reader.load()).rejects.toThrow('Missing wallet storage header');
 });

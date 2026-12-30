@@ -22,4 +22,4 @@ Run these commands from this directory with Node 24 after installing release dep
 
 The activation gate runs the original baseline, then `node capacity.cjs active 12 25` (50 funded players and 300 hands), then the 100-socket mixed run. Compare equal workloads before increasing concurrency. Record completed hands, elapsed play time and p50/p95 for joins, leaves, payout and reconnect. Use the operations dashboard to compare wallet CPU per call. Use the local snapshot test to count writes per live turn. The observer update count measures telemetry batches only. Keep staging and production separate. Sampled CPU and serialized byte counts are indicators. Check actual Cloudflare metering, allowances and billing after reconciliation before claiming savings. Smaller payloads can involve more keys per wallet operation.
 
-The next milestone, Phase 6F, covers disaster recovery exercises, security review and launch validation.
+See [Phase 6F](phase-6f.md) for recovery exercises, security review and launch validation.

@@ -54,8 +54,8 @@ async function inspect(request, stage, now = Date.now()) {
     return r.result[0].results;
   }
   const day = new Date(now).toISOString().slice(0, 10);
-  const [previous] = await query('SELECT checked,verified FROM ops_recovery WHERE day=?', [day]);
-  if (!previous?.verified) {
+  const [previous] = await query('SELECT checked,verified FROM ops_recovery WHERE day=? AND length(bookmark)>0', [day]);
+  if (!previous?.verified || !previous.checked || previous.checked > now || now - previous.checked > 86400000) {
     const b = await request(path + '/time_travel/bookmark');
     const bookmark = b.result?.bookmark;
     if (!b.success || typeof bookmark !== 'string' || !bookmark)

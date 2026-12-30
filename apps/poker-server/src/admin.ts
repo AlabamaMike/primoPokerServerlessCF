@@ -1,3 +1,4 @@
+import { rehearse } from './restore-rehearsal';
 import { calibration } from './integrity-calibration';
 import { policy as integrityPolicy } from './integrity-signals';
 import { staffClubs } from './clubs';
@@ -148,6 +149,16 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     });
   }
   if (get && path === 'me') return ok(session);
+  if (write && path === 'operations/rehearsal') {
+    if (role !== 'admin') return denied(path, '');
+    if (env.ENVIRONMENT !== 'staging') return fail(404, 'Unavailable');
+    if (url.search || !z.object({}).strict().safeParse(await request.json().catch(() => null)).success)
+      return fail(400, 'No parameters accepted');
+    await log(path, '', 'read').run();
+    const result = await rehearse(env);
+    await log(path, '', 'applied', '', JSON.stringify(result)).run();
+    return ok(result);
+  }
   if (write && path === 'operations/checkpoint') {
     if (role !== 'admin') return denied(path, '');
     await log(path, '').run();

@@ -1,3 +1,5 @@
+import { boundedBody } from './request-limit';
+import { rehearsalURL, scratchRequest } from './restore-rehearsal';
 import { runCalendar } from './league-scheduler';
 import { LobbyDirectory } from './notification-hub'
 import { lobby } from './inbox'
@@ -15,7 +17,7 @@ import {
   SecureRNGDurableObject,
   RateLimitDurableObject,
   CacheDO,
-  WalletManagerDurableObject
+  WalletManagerDurableObject as WalletBase
 } from '@primo-poker/persistence';
 import { ProfileDurableObject, StatisticsAggregator } from '@primo-poker/profiles';
 import { logger, LogLevel, errorReporter, ErrorReporter } from '@primo-poker/core';
@@ -29,9 +31,19 @@ export {
   RateLimitDurableObject,
   ProfileDurableObject,
   CacheDO,
-  LobbyDirectory,
-  WalletManagerDurableObject
+  LobbyDirectory
 };
+
+export class WalletManagerDurableObject extends WalletBase {
+  constructor(private readonly ctx: DurableObjectState, private readonly bindings: Env) {
+    super(ctx, bindings);
+  }
+  override fetch(req: Request) {
+    if (req.url === rehearsalURL)
+      return scratchRequest(req, this.ctx, this.bindings.ENVIRONMENT, this.bindings.WALLET_DO, 'wallet');
+    return super.fetch(req);
+  }
+}
 
 // Environment interface
 interface Env {
@@ -124,35 +136,15 @@ export default {
       }
       // Handle API routes
       if (url.pathname.startsWith('/api/')) {
-        // Apply global request size limit for POST/PUT/PATCH requests
-        if (['POST', 'PUT', 'PATCH'].includes(request.method)) {
-          const contentLength = request.headers.get('content-length');
-          if (contentLength) {
-            const size = parseInt(contentLength, 10);
-            const maxSize = 1048576; // 1MB global limit
-            if (size > maxSize) {
-              logger.warn('Request size limit exceeded at worker level', {
-                size,
-                limit: maxSize,
-                path: url.pathname,
-                method: request.method
-              });
-              
-              return new Response(JSON.stringify({
-                success: false,
-                error: {
-                  code: '413',
-                  message: 'Request payload too large'
-                },
-                timestamp: new Date().toISOString()
-              }), {
-                status: 413,
-                headers: { 'Content-Type': 'application/json' }
-              });
-            }
-          }
+        if (request.body || request.headers.has('Content-Length')) {
+          const limited = await boundedBody(request);
+          if (!limited) return Response.json({
+            success: false, error: {code:'413', message:'Request payload too large'},
+            timestamp: new Date().toISOString()
+          }, {status:413, headers:{'Cache-Control':'private, no-store','Access-Control-Allow-Origin':'*'}});
+          request = limited;
         }
-        
+
         // Check if it's an RNG API route
         for (const [path, operation] of Object.entries(RNG_API_ROUTES)) {
           if (url.pathname === path) {
@@ -179,6 +171,8 @@ export default {
         // Keep live occupancy, friendships and changes to profile visibility out of caches.
         if (response.status !== 101 && /^\/api\/(clubs|notifications|account|cases|challenges|achievements|auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
           const live = new Response(response.body, response);
+          live.headers.set('X-Content-Type-Options','nosniff');
+          live.headers.set('Referrer-Policy','no-referrer');
           live.headers.set('Cache-Control', 'private, no-store');
           live.headers.set('Access-Control-Allow-Origin', '*');
           live.headers.set('Access-Control-Expose-Headers', 'Retry-After, X-RateLimit-Remaining, X-RateLimit-Reset');
@@ -223,12 +217,10 @@ export default {
       } catch (error) {
         logger.error('Queue processing error', error, { 
           messageId: message.id,
-          messageBody: message.body 
         });
         await errorReporter.report(error, {
           queue: 'tournament',
           messageId: message.id,
-          messageBody: message.body,
         });
         message.retry();
       }

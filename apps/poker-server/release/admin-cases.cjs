@@ -21,6 +21,7 @@ module.exports = async function adminCases(
   for (const path of [
     '/admin',
     '/api/admin/me',
+    '/api/admin/operations/rehearsal',
     '/api/admin/integrity/review',
     '/api/admin/statistics/jobs',
     '/api/admin/login',
@@ -40,6 +41,10 @@ module.exports = async function adminCases(
   assert.match(shell.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
   const html = await shell.text();
   assert.match(html, /Staff sign in/);
+  assert.match(html, /Live readiness checks/);
+  assert.equal(shell.headers.get('X-Frame-Options'),'DENY');
+  assert.equal(shell.headers.get('Cross-Origin-Opener-Policy'),'same-origin');
+  assert.match(shell.headers.get('Permissions-Policy'), /microphone=\(\)/);
   assert.match(html, /function clubView/);
   new (require('node:vm').Script)(html.match(/<script[^>]*>([\s\S]*)<\/script>/)[1]);
   assert(!html.includes('localStorage'));
@@ -55,7 +60,7 @@ module.exports = async function adminCases(
         ...(privileged ? { Origin: ops.origin } : {}),
       },
       body: data ? JSON.stringify(data) : undefined,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(path === 'admin/operations/rehearsal' ? 60000 : 15000),
     });
     assert.equal(
       response.status,
@@ -64,6 +69,8 @@ module.exports = async function adminCases(
     );
     if (path.startsWith('admin/')) {
       assert.match(response.headers.get('Cache-Control'), /no-store/);
+      assert.equal(response.headers.get('Cross-Origin-Resource-Policy'),'same-origin');
+      assert.equal(response.headers.get('Referrer-Policy'),'no-referrer');
       assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
       if (path === 'admin/login' && status === 200) {
         const cookie = response.headers.get('set-cookie');
@@ -172,11 +179,21 @@ module.exports = async function adminCases(
     for (const member of [finance, moderator, auditor]) {
       await staff('operations', member, null, 403);
       await staff('operations/checkpoint',member,{},403);
+      await staff('operations/rehearsal',member,{},403);
       await staff('operations/policy', member, {}, 403);
     }
     await staff('operations?month=not-a-month', admin, null, 400);
     await staff('operations/policy', admin, { budget: -1 }, 400);
     if(ops.hostname!=='127.0.0.1')assert((await staff('operations/checkpoint',admin,{})).checked);
+    if (ops.hostname === '127.0.0.1') {
+      await staff('operations/rehearsal',admin,{},404);
+    } else {
+      await staff('operations/rehearsal',admin,{target:'custom'},400);
+      const recovery = await staff('operations/rehearsal',admin,{});
+      assert.deepEqual(Object.keys(recovery).sort(),['directoryMs','walletMs']);
+      for (const elapsed of Object.values(recovery)) assert(Number.isFinite(elapsed) && elapsed >= 0);
+      console.log('PASS isolated wallet and directory restore, settlement replay and cleanup', JSON.stringify(recovery));
+    }
     const notice={kind:'service',requestId:crypto.randomUUID(),playerId:b.id,message:'Controlled staging service notice'}
     await staff('announcements',moderator,notice,403)
     await staff('announcements',admin,{...notice,message:''},400)
@@ -186,6 +203,9 @@ module.exports = async function adminCases(
     assert.equal((await request('notifications',a)).unread,0)
     const opsReport = await staff('operations', admin);
     assert(opsReport.costs.inbox.volumes.service>=1)
+    assert.equal(opsReport.readiness.wallet,true);
+    assert.equal(opsReport.readiness.games,true);
+    if(ops.hostname!=='127.0.0.1')assert.equal(opsReport.readiness.backups,true);
     console.log('PASS admin-only targeted service notice, duplicate prevention and volume reporting')
     if(ops.hostname!=='127.0.0.1')assert(opsReport.recovery.objectsChecked);
     assert(Array.isArray(opsReport.costs.releases));

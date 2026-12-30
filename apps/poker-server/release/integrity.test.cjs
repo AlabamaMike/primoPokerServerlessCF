@@ -16,7 +16,7 @@ const bundle = buildSync({
   platform: 'node',
   bundle: true,
   write: false,
-  alias: { zod: require.resolve('zod') },
+  alias: { zod: require.resolve('zod/v3') },
 });
 const mod = { exports: {} };
 new Function('module', 'require', bundle.outputFiles[0].text)(mod, require);

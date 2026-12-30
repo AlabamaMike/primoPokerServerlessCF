@@ -1147,7 +1147,7 @@ async function main() {
   if(process.argv.includes('--inbox-only'))return;
   const spec = await api('openapi.json');
   assert(spec.paths['/api/notifications/watch'].get);
-  for (const name of ['achievements','profiles/me/badges','players/me/progression','profiles/{id}/achievements','tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
+  for (const name of ['achievements','profiles/me/badges','status','players/me/status','players/me/progression','profiles/{id}/achievements','tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);
   await require('./challenge-cases.cjs')({api,extraUser,spec});
   await require('./statistics-cases.cjs')({api,extraUser,spec});

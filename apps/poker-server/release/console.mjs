@@ -90,7 +90,7 @@ async function show(account){
  $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
  for(const name of ['Tables','Players','Hands',
  ...(['admin','moderator'].includes(role)?['Cases']:[]),
- ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Operations','Costs']:[])])
+ ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Operations','Costs','Launch Controls']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
 }
@@ -261,8 +261,97 @@ function operations(out,r){
  reportTable(out,'Daily usage',['UTC day','Source','Requests','Sample estimate','CPU ms','Errors','Hands','Events'],c.daily.map(d=>[d.day,d.source,d.requests,d.estimatedCalls,d.cpuMs,d.errors,d.hands,d.tournaments]))
 }
 
+function launchView(r){
+ const out=$('rows'),p=r.policy,version=r.status.revision;
+ out.replaceChildren();
+ const live=node('div',''),warning=node('p',''),reason=node('input','');
+ reason.maxLength=300;reason.placeholder='Required for every change';
+ out.append(live,warning);
+ const render=(c,now,v)=>{
+   $('stamp').textContent=when(now);live.replaceChildren();
+   cards(live,{'Registrations today · UTC':c.registeredToday+' / '+(p.registrationsPerDay??'∞'),'Concurrent players':c.concurrentPlayers+' / '+(p.concurrentPlayers??'∞'),'Funded seats':c.fundedSeats,'Revision':v});
+   warning.textContent=v!==version?'Policy changed. Refresh before editing.':p.maintenance?.end>now?
+     (p.maintenance.start>now?'Scheduled for '+when(p.maintenance.start):'Maintenance active')+' until '+when(p.maintenance.end)+' · '+p.maintenance.message:'No maintenance scheduled.';
+   warning.className=p.maintenance?.end>now||v!==version?'alert':'';
+ };
+ render(r.counts,r.status.serverTime,version);
+ const timer=setInterval(()=>{if(!live.isConnected||!role){clearInterval(timer);return}
+   if(!document.hidden)api('admin/launch?counts=1').then(c=>{if(live.isConnected)render(c,c.now,c.revision)}).catch(()=>{warning.textContent='Unable to refresh counts. Reload this page.'})
+ },15000);
+ const label=(box,name,field)=>{const l=node('label',name);l.append(field);box.append(l);return field};
+ const field=(box,name,type,value)=>{const input=node('input','');input.type=type;
+   if(type==='checkbox')input.checked=value;else input.value=value??'';
+   if(type==='number')input.min=1;
+   return label(box,name,input)};
+ const section=title=>{const box=node('section','');box.append(node('h2',title));out.append(box);return box};
+ const row=box=>{const line=node('div','');line.className='row';box.append(line);return line};
+ const box=section('Player access'),settings=row(box),mode=label(settings,'Registration ',node('select',''));
+ for(const option of ['open','invite','closed'])mode.add(new Option(option==='invite'?'Invite only':option,option));
+ mode.value=p.registration;
+ const daily=field(settings,'Daily limit','number',p.registrationsPerDay),cap=field(settings,'Concurrent players','number',p.concurrentPlayers);
+ box.append(node('p','Blank limits are unlimited. Each player with funded seats counts once.'));
+ const flags=row(box),toggles={};
+ for(const [id,title] of Object.entries({newTables:'New cash tables',tournaments:'Tournament entry',transfers:'Transfers',deposits:'Deposits',chat:'Chat'}))
+   toggles[id]=field(flags,title,'checkbox',p.features[id]);
+ const freeze=field(box,'Suspend financial operations','checkbox',p.financialFreeze);
+ box.append(node('p','Settlement and tournament refunds remain available during a freeze.'));
+ const groups=section('Early access');
+ groups.append(node('p','Allow an invitation group to use selected features while those switches are off.'));
+ const rows=[];
+ function group(name,selected){
+   const line=row(groups),id=field(line,'Group','text',name),checks={};
+   for(const f of Object.keys(toggles))checks[f]=field(line,f,'checkbox',selected.includes(f));
+   rows.push({id,checks});line.append(button('Remove',()=>line.remove()))
+ }
+ for(const [id,list] of Object.entries(p.cohorts))group(id,list);
+ groups.append(button('Add group',()=>group('',[])));
+ const schedule=section('Maintenance'),times=row(schedule);
+ const local=t=>t?new Date(t-new Date(t).getTimezoneOffset()*60000).toISOString().slice(0,16):'';
+ const start=field(times,'Start · local time','datetime-local',local(p.maintenance?.start)),end=field(times,'End · local time','datetime-local',local(p.maintenance?.end)),
+ message=field(schedule,'Player announcement','text',p.maintenance?.message);
+ message.maxLength=240;
+ schedule.append(node('p','Cash tables finish the hand and settle. Tournaments pause between hands.'));
+ schedule.append(button('Start now',()=>{start.value=local(Date.now());if(!(Date.parse(end.value)>Date.now()))end.value=local(Date.now()+3600000)}),
+ button('Clear schedule',()=>{start.value=end.value=message.value=''}));
+ label(out,'Reason for audit log',reason);
+ const change=async data=>{
+   if(reason.value.trim().length<3){reason.focus();throw Error('Enter a reason for the audit log.')}
+   if(data.action==='publish'&&!confirm('Publish this policy to all players?'))return;
+   const result=await api('admin/launch',{...data,reason:reason.value.trim()});
+   if(tab==='Launch Controls'){
+     await refresh();
+     $('notice').textContent=result.code?'Copy this invitation now. It will only be displayed once. '+result.code:
+       result.notified===false?'Saved. Announcement delivery failed. Republish to retry.':'Change saved.';
+     $('notice').scrollIntoView()
+   }
+ };
+ const publish=button('Publish settings',()=>{
+   const entries=rows.filter(g=>g.id.isConnected).map(g=>[g.id.value.trim(),Object.keys(g.checks).filter(k=>g.checks[k].checked)]);
+   if(new Set(entries.map(x=>x[0])).size!==entries.length)throw Error('Group names must be unique.');
+   const maintenance=start.value||end.value||message.value?{start:Date.parse(start.value),end:Date.parse(end.value),message:message.value}:null;
+   if(maintenance&&!(maintenance.end>maintenance.start))throw Error('Choose a valid maintenance interval.');
+   return change({action:'publish',revision:version,policy:{registration:mode.value,registrationsPerDay:daily.value?Number(daily.value):null,
+     concurrentPlayers:cap.value?Number(cap.value):null,features:Object.fromEntries(Object.entries(toggles).map(([k,v])=>[k,v.checked])),
+     financialFreeze:freeze.checked,maintenance,cohorts:Object.fromEntries(entries)}})
+ });
+ publish.className='primary';out.append(publish);
+ const invites=section('Invitations'),fields=row(invites),cohort=field(fields,'Group','text','beta'),max=field(fields,'Uses','number',1),expiry=field(fields,'Expires · local time','datetime-local',local(Date.now()+86400000));
+ invites.append(button('Issue code',()=>change({action:'invite',cohort:cohort.value,maxUses:Number(max.value),expires:Date.parse(expiry.value)})));
+ const uses=node('div','');
+ grid(invites,['ID','Group','Used','Expires','Status','Players'],r.invites.map(i=>[i.id,i.cohort,i.uses+' / '+i.maxUses,when(i.expires),i.revoked?'Revoked':i.expires<=Date.now()?'Expired':i.uses>=i.maxUses?'Used':button('Revoke',()=>change({action:'revoke',id:i.id})),
+ button('View',async()=>{const data=await api('admin/launch?invite='+i.id);uses.replaceChildren();grid(uses,['Recent redemptions','Time'],data.map(u=>[u.username,when(u.redeemed)]))})]));
+ invites.append(uses);
+ const history=section('Policy history');
+ grid(history,['Revision','When','Reason','Settings','Restore'],[...r.history,{revision:0,reason:'Open defaults'}].map(h=>{
+   const view=node('details','');view.append(node('summary','View'),node('code',h.policy||'All enabled, no limits'));
+   return [h.revision,when(h.created),h.reason,view,h.revision===version?'Current':button('Restore',()=>{
+     if(confirm('Restore revision '+h.revision+' for all players?'))return change({action:'rollback',revision:version,target:h.revision})
+   })]
+ }))
+}
+
 function openTab(name){
- $('search').disabled=$('pager').hidden=['Operations','Costs','Security'].includes(name);
+ $('search').disabled=$('pager').hidden=['Operations','Costs','Security','Launch Controls'].includes(name);
  tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables'||$('search').disabled;
  $('search').placeholder=name==='Clubs'?'Club ID':name==='Players'?'Username or player ID':name==='Cases'?'Case or player ID':['Integrity','Ledger','Audit'].includes(name)?'Player ID':'Hand, player or table ID';
  $('title').textContent=name==='Tables'?'Tables and tournaments':name==='Hands'?'Hand history':name==='Audit'?'Audit log':name;
@@ -276,6 +365,7 @@ let loading=false;
 async function refresh(){
  const ticket=++seq;loading=true;
  try{
+ if(tab==='Launch Controls'){const r=await api('admin/launch');if(ticket===seq&&role==='admin')launchView(r);return}
  if(tab==='Security'){
    const status=await api('admin/mfa');
    if(ticket===seq)security(status);

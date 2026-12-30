@@ -44,6 +44,14 @@ module.exports = async function consoleCheck(ops, account, player) {
         ]);
     await page.goto(ops.origin);
     const click = name => page.getByRole('button', { name, exact: true }).click();
+    await click('Launch Controls');
+    await page.getByText('Policy history',{exact:true}).waitFor();
+    await page.getByLabel('Daily limit').fill('123');
+    await click('Add group');
+    await click('Start now');
+    await click('Clear schedule');
+    await click('Publish settings');
+    await page.getByText('Enter a reason for the audit log.',{exact:true}).waitFor();
     await click('Integrity');
     await page.getByText('Investigation queue', { exact: true }).waitFor();
     await click('Thresholds');

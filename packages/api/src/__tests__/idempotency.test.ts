@@ -29,7 +29,7 @@ function walletFixture() {
     WALLET_HMAC_SECRET: 'test-local-wallet-signing',
     WALLET_DO: {idFromName: String, get: () => wallet},
     GAME_TABLES: {idFromName: String, get: () => ({fetch: table})},
-    DB: {prepare: () => ({bind: (id: string) => ({first: async () => ({id})})})},
+    DB: {prepare: (sql:string) => ({bind: (id: string) => ({first: async () => sql.includes('launch_revisions') ? null : {id}})})},
     KV: {
       get: async (key: string, type: string) => type === 'json' ? JSON.parse(kv.get(key) ?? 'null') : kv.get(key),
       put: async (key: string, value: string) => kv.set(key,value),

@@ -1,3 +1,4 @@
+import {readLaunch, launchError} from '@primo-poker/persistence';
 import { sendWallet } from '@primo-poker/persistence';
 /**
  * Enhanced Wallet Routes
@@ -76,6 +77,14 @@ export class WalletRoutes {
     // Apply request size limit middleware to all POST routes
     const sizeLimitMiddleware = requestSizeLimiter.middleware();
     
+    this.router.post('/:operation',async (req:AuthenticatedRequest)=>{
+      const op=req.params?.operation?.toLowerCase()??'';
+      if(!req.env?.DB || !req.user || !['deposit','transfer','withdraw','buyin','cashout'].includes(op))return;
+      const feature=op==='deposit'?'deposits':op==='transfer'?'transfers':undefined;
+      const blocked=launchError((await readLaunch(req.env.DB,req.user.userId)).status,feature,true);
+      if(blocked)return Response.json({success:false,error:{code:blocked.code,message:blocked.message}},{status:blocked.status});
+      return;
+    });
     // Wallet information endpoints
     this.router.get('/', enhancedWalletRateLimiter.middleware(), this.handleGetWallet.bind(this));
     this.router.get('/balance', enhancedWalletRateLimiter.middleware(), this.handleGetBalance.bind(this));
@@ -445,14 +454,14 @@ export class WalletRoutes {
       headers: { 'X-Player-ID': user.userId, 'X-Username': user.username },
       body: JSON.stringify(join ? { buyIn: body.amount, password: body.password } : {})
     });
-    const result = await response.json<{ error?: string }>();
+    const result = await response.json<{ error?: string; code?:string }>();
     if (!join && [404, 409].includes(response.status)) {
       const released = await sendWallet(this.getWalletDO(request.env), new Request('https://wallet/wallet/legacy-release', {
         method: 'POST', body: JSON.stringify({ playerId: user.userId, tableId: body.tableId })
       }), request.env);
       if (released.ok) return released;
     }
-    if (!response.ok) return this.errorResponse(result.error || 'Table operation failed', response.status);
+    if (!response.ok) return this.errorResponse(result.error || 'Table operation failed', response.status,result.code);
     return this.successResponse(result, request.rateLimitInfo);
   }
 
@@ -1074,11 +1083,11 @@ export class WalletRoutes {
     }
   }
 
-  private errorResponse(message: string, status: number = 500): Response {
+  private errorResponse(message: string, status: number = 500, code=status.toString()): Response {
     const response: ApiResponse = {
       success: false,
       error: {
-        code: status.toString(),
+        code,
         message,
       },
       timestamp: new Date().toISOString(),

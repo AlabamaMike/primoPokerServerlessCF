@@ -64,6 +64,7 @@ export function generateOpenAPISpec(): string {
     security: false,
     requestBody: {
       schema: z.object({
+        inviteCode:z.string().regex(/^[a-f0-9]{32}$/).optional().describe('Required in invite mode. A supplied code is consumed only on successful account creation.'),
         username: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/),
         email: z.string().email(),
         password: z.string().min(8).max(128).describe('Use uppercase, lowercase, a digit and a supported special character. Same policy as password reset.')
@@ -89,12 +90,14 @@ export function generateOpenAPISpec(): string {
           message: z.string()
         }))
       },
+      '403': {description:'INVITE_REQUIRED, INVITE_INVALID or REGISTRATION_CLOSED'},
+      '503': {description:'MAINTENANCE'},
       '400': {
         description: 'Invalid request data',
         schema: createApiResponseSchema(z.never())
       },
       '409': {
-        description: 'User already exists',
+        description: 'User already exists, REGISTRATION_LIMIT or STATUS_CHANGED',
         schema: createApiResponseSchema(z.never())
       }
     }
@@ -564,6 +567,20 @@ export function generateOpenAPISpec(): string {
   const param = (name: string) => ({name, in: 'path' as const, schema: z.string()});
   const ok = (description: string, data: z.ZodSchema) => ({
     200: {description, schema: createApiResponseSchema(data)}
+  });
+  const launch=z.object({
+    registration:z.enum(['open','closed','invite']),revision:z.number(),serverTime:z.number(),
+    financialFreeze:z.boolean(),features:z.object({tournaments:z.boolean(),chat:z.boolean(),deposits:z.boolean(),transfers:z.boolean(),newTables:z.boolean()}),
+    maintenance:z.object({start:z.number(),end:z.number(),message:z.string(),active:z.boolean(),secondsUntilStart:z.number(),secondsUntilEnd:z.number()}).nullable()
+  });
+  generator.addEndpoint('/api/status','get',{
+    operationId:'serviceStatus',summary:'Public launch policy and maintenance countdown',security:false,tags:['Operations'],
+    description:'Times are Unix milliseconds. Public settings also arrive in service_status socket frames. MAINTENANCE and FINANCIAL_FREEZE return 503, FEATURE_DISABLED returns 403 and PLAYER_CAPACITY returns 409.',
+    responses:ok('Public settings without cohort grants',launch)
+  });
+  generator.addEndpoint('/api/players/me/status','get',{
+    operationId:'playerStatus',summary:'Effective feature flags including invitation grants',tags:['Operations'],
+    responses:ok('Personalized flags. Maintenance and financial suspension take precedence.',launch)
   });
   const tableId = z.string().uuid();
   generator.addEndpoint('/api/wallet', 'get', {

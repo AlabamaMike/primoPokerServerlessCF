@@ -110,6 +110,8 @@ export class LobbyDirectory {
   }
 
   // Optional observers run after the directory transaction commits.
+  protected competitiveHand?(result: Result):void
+  protected competitiveEvent?(event: ReturnType<typeof tournamentView>):void
   protected progressionChanged?(notices:ProgressNotice[]):void
   protected presenceChange?(player: string, online: boolean): void
   protected seatMetrics?(room:string,counts:SeatHour):void
@@ -167,7 +169,7 @@ export class LobbyDirectory {
       const { room, online, results, event, summary, telemetry } = await request.json<{
         telemetry?:SeatHour
         room: string
-        summary?: object
+        summary?: {private?:boolean;clubId?:string}
         online: string[]
         results: Result[]
         event?: ReturnType<typeof tournamentView>
@@ -179,7 +181,11 @@ export class LobbyDirectory {
           ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,updated=excluded.updated
           WHERE staff_rooms.summary<>excluded.summary OR staff_rooms.updated<excluded.updated-60000`,
           room,Date.now(),JSON.stringify(summary))
-        if (event) publishEvent(this.sql, event, notices)
+        const competitive = summary?.private === false && !summary.clubId
+        if (event) {
+          publishEvent(this.sql, event, notices)
+          if (competitive && event.status==='completed' && !event.clubId) this.competitiveEvent?.(event)
+        }
         // Stable presence needs no writes even if every hand republishes.
         const previous = new Set([...this.sql.exec<{player:string}>('SELECT player FROM online WHERE room=?',room)].map(r=>r.player))
         for (const id of new Set(online))
@@ -206,6 +212,7 @@ export class LobbyDirectory {
             for(const p of r.players) credit(this.sql,p.id,r.time,{cashHands:1,cashWins:Number(p.award>0)},notices)
           }
           recordDetail(this.sql, room, r)
+          if (competitive && r.detail?.format==='cash' && !r.detail.clubId) this.competitiveHand?.(r)
           if (r.detail?.format === 'tournament' || r.detail?.clubId) continue
           for (const { id, paid, award } of r.players) {
             this.sql.exec(

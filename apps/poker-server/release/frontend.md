@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 7E competitive rankings and seasons](phase-7e.md) covers cash and tournament ratings, privacy, qualification and final standings.
+
 [Phase 7D engagement and player retention](phase-7d.md) covers private activity, weekly goals and optional inbox recaps.
 
 [Phase 7C cash matchmaking](phase-7c.md) covers Quick Seat, waitlists, scheduled games and opt-in consolidation.

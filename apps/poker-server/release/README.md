@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 7E competitive rankings and seasons](phase-7e.md) covers cash and tournament ratings, privacy, qualification and final standings.
+
 [Phase 7D engagement and player retention](phase-7d.md) covers private activity, weekly goals and optional inbox recaps.
 
 [Phase 7 backend roadmap](../../../PHASE_7_ROADMAP.md)

@@ -1107,6 +1107,11 @@ async function phaseTwo() {
     assert.equal(tournamentStats.summary.netChips,score.winnings);
     assert.equal(tournamentStats.summary.vpip,100);
     assert.equal(score.tournamentsPlayed,1);
+    const ranked = await api('rankings/me?ladder=tournament',u.token);
+    assert.equal(ranked.games,1);
+    assert.equal(ranked.rating,u.id===finished.winnerId?1050:950);
+    assert.equal(ranked.rank,null);
+    assert.equal((await api('rankings/me',u.token)).games,0);
     assert.equal(score.tournamentsWon,Number(finished.winnerId === u.id));
     assert.equal(score.winnings,w.balance - 10000);
     assert.equal((await api('players/me/statistics?gameType=cash',u.token)).statistics[0].handsPlayed,0);
@@ -1150,6 +1155,7 @@ async function main() {
   for (const name of ['achievements','profiles/me/badges','status','players/me/status','players/me/progression','profiles/{id}/achievements','tournaments','games/{gameId}/history','players/me/hands','monitoring/summary','wallet','wallet/buyin','profiles/me','friends','lobby/tables','players/{id}/statistics'])
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);
   await require('./challenge-cases.cjs')({api,extraUser,spec});
+  await require('./ranking-cases.cjs')({host,api,spec,extraUser});
   await require('./statistics-cases.cjs')({api,extraUser,spec});
   await require('./stabilization-cases.cjs')({host,agent,api,extraUser});
   const verifyExpiry=await require('./matchmaking-cases.cjs')({host,api,extraUser,connect,wait,pause});

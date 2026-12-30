@@ -165,12 +165,12 @@ export default {
         (extendedRequest as any).ctx = ctx;
         
         // Get response from API routes
-        const response = /^\/api\/(clubs|notifications|engagement|matchmaking|feedback|cases|account)(\/|$)/.test(url.pathname)
+        const response = /^\/api\/(clubs|notifications|rankings|engagement|matchmaking|feedback|cases|account)(\/|$)/.test(url.pathname)
           ? await playerSafety(extendedRequest,env,ctx).catch(()=>Response.json({success:false,error:{code:'503',message:'Service unavailable'}},{status:503}))
           : await apiRoutes.getRouter().handle(extendedRequest, env, ctx);
         
         // Keep live occupancy, friendships and changes to profile visibility out of caches.
-        if (response.status !== 101 && /^\/api\/(status|clubs|notifications|engagement|matchmaking|account|feedback|cases|challenges|achievements|auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
+        if (response.status !== 101 && /^\/api\/(status|clubs|notifications|rankings|engagement|matchmaking|account|feedback|cases|challenges|achievements|auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
           const live = new Response(response.body, response);
           live.headers.set('X-Content-Type-Options','nosniff');
           live.headers.set('Referrer-Policy','no-referrer');
@@ -233,6 +233,9 @@ export default {
     switch (event.cron) {
       case '7 * * * *':
         ctx.waitUntil(capture(env));
+        ctx.waitUntil(lobby(env).fetch('https://internal/rankings/close',{method:'POST'}).then(r=>{
+          if(!r.ok)throw Error('Ranking rollover unavailable')
+        }));
         break;
       case '*/10 * * * *':
         ctx.waitUntil(lobby(env).fetch('https://internal/staff/integrity', {

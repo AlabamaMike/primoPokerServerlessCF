@@ -22,6 +22,8 @@ async function checkSecurity(environment) {
     check(staff, '/api/admin/me', 401),
     check(player, '/api/players/me', 401),
     check(staff, '/api/wallet', 404),
+    check(staff, '/api/admin/launch-review', 401),
+    check(player, '/api/admin/launch-review', 404),
     check(player, '/api/admin/operations/rehearsal', 404),
   ]);
   assert.match(shell.get('content-security-policy') || '', /frame-ancestors 'none'/);
@@ -39,26 +41,47 @@ async function checkSecurity(environment) {
 async function probe(base, environment) {
   async function read(path, status = 200) {
     const url = new URL('/api/' + path, base);
-    url.searchParams.set('probe', crypto.randomUUID());
+    if (!['status','engagement','rankings','matchmaking'].includes(path)) url.searchParams.set('probe', crypto.randomUUID());
     const response = await fetch(url, {
       signal: AbortSignal.timeout(12000),
       cache: 'no-store',
       redirect: 'error',
     });
     assert.equal(response.status, status, path + ' HTTP ' + response.status);
+    if (path === 'status') {
+      assert.equal(response.headers.get('access-control-allow-origin'),'*');
+      assert.match(response.headers.get('cache-control')||'',/no-store/);
+    }
     const { success, data } = await response.json();
     assert.equal(success, status === 200, path + ' unexpected response');
     return data;
   }
-  const [health, summary, events] = await Promise.all([
+  const [health, summary, events, policy] = await Promise.all([
     read('health'),
     read('monitoring/summary'),
     read('tournaments?limit=1'),
+    read('status'),
+    read('engagement',401),
+    read('rankings',401),
+    read('matchmaking',401),
     read('notifications', 401),
     read('players/me/hands', 401),
     read('wallet/balance', 401),
     read('admin/players', 404),
   ]);
+  assert(['open','invite','closed'].includes(policy.registration));
+  assert(Number.isSafeInteger(policy.revision));
+  assert.deepEqual(Object.keys(policy.features).sort(),['chat','deposits','newTables','tournaments','transfers']);
+  assert(!('cohorts' in policy || 'invites' in policy || 'staff' in policy));
+  const preflight=await fetch(new URL('/api/matchmaking/queue',base),{method:'OPTIONS',
+    signal:AbortSignal.timeout(12000),redirect:'error',headers:{
+      Origin:'https://frontend.example','Access-Control-Request-Method':'POST',
+      'Access-Control-Request-Headers':'authorization,content-type'}});
+  assert.equal(preflight.status,204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'),'*');
+  assert.match(preflight.headers.get('access-control-allow-headers')||'',/authorization/i);
+  assert.match(preflight.headers.get('access-control-allow-methods')||'',/POST/);
+  console.log('PASS launch status, private feature boundaries and browser preflight');
   assert.equal(health.environment, environment, 'Unexpected Worker environment');
   assert.equal(health.status, 'healthy', 'Unhealthy Worker');
   for (const component of ['database', 'durableObjects', 'sessionStore'])

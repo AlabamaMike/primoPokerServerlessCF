@@ -37,6 +37,7 @@ interface Query {
     minStakes?: number
     maxStakes?: number
     search?: string
+    occupiedOnly?: boolean
     hasSeats?: boolean
   }
   sort?: { field: string; direction: string }
@@ -296,6 +297,10 @@ export class LobbyDirectory {
     const rows: TableSummary[] = []
     for (const { summary } of this.sql.exec<{ summary: string }>('SELECT summary FROM listings')) {
       const row: TableSummary = JSON.parse(summary)
+      // Preserve addressability by ID and outstanding reservations. Retire idle
+      // listings before sorting and pagination, without deleting table state.
+      if (!row.playerCount && (filters.occupiedOnly || (!row.reserved && !occupancy?.has(row.id) &&
+        (/^Quick Seat [0-9]+\/[0-9]+$/.test(row.name) || row.lastActivity < Date.now()-600000)))) continue
       const level = row.bigBlind <= 2 ? 'low' : row.bigBlind <= 10 ? 'medium' : 'high'
       const available = openings(row)
       if (row.bigBlind < (filters.minStakes ?? 0) || row.bigBlind > (filters.maxStakes ?? Infinity))

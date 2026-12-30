@@ -238,9 +238,17 @@ async function release() {
     throw Error(
       'New releases require CLOUDFLARE_D1_API_TOKEN for isolated staff tests and D1 migrations. No changes made.'
     );
-  let finishCalendar;
+  let finishCalendar, stageQuery;
+  const recordProof = async (query, proof) => {
+    const [row]=await query(`INSERT INTO launch_proofs(id,version,verified,run,evidence)
+      VALUES(?,?,?,?,?) RETURNING id`,[proof.id,sha.slice(0,12),proof.verified,
+      process.env.GITHUB_RUN_ID || 'manual',JSON.stringify(proof.evidence)]);
+    if(row?.id!==proof.id)throw Error('Release proof was not recorded');
+    console.log('PASS launch evidence saved for',sha.slice(0,12));
+  };
   if (!alreadyLive) {
     const query = await operationsDB(request, base, true, stage);
+    stageQuery = query;
     await require('./readiness.cjs').rehearsal(request,base);
     await uploadObserver(request, base, true, observerJS, sha);
     console.log(await stagingUpgrade(sha, stage, () => upload(request, base, true, js, sha, stage)));
@@ -271,7 +279,7 @@ async function release() {
   if (!alreadyLive) {
     await runProbe(['capacity.cjs', 'active', '12', '10', '--launch'], 360000);
     await runProbe(['capacity.cjs', 'active', '12', '25', '--launch'], 360000);
-    await runProbe(['capacity.cjs', '100'], 240000);
+    await runProbe(['capacity.cjs', '200'], 360000);
     await finishCalendar();
     if (
       testedConsole !== (await current(true, true)) ||
@@ -279,6 +287,11 @@ async function release() {
       !(await matches(true))
     )
       throw Error('Staging changed during active load test');
+    const proof={id:crypto.randomUUID(),verified:Date.now(),evidence:{
+      backend:sha,console:consoleSHA,observer:observerSHA,activeTables:[10,25],rounds:12,mixedSockets:200,
+      checks:['D1 restore','staff isolation','browser','gameplay','wallet','tournaments','reconnect','capacity']
+    }};
+    await recordProof(stageQuery,proof);
     const query = await operationsDB(request, base, false, prod);
     const guard = await require('./readiness.cjs').promotionGuard(request,base,prod,query);
     const { previousBuild } = guard;
@@ -315,6 +328,7 @@ async function release() {
         await ready(false, sha);
         await require('./monitor.cjs')(url(false), 'production');
         await guard.verify();
+        await recordProof(query,proof);
       },
       async () =>
         previousBuild !== 'e3d69ecefb10' ||

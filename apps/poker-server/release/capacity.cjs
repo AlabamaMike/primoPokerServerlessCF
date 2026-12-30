@@ -237,7 +237,7 @@ async function settle(room) {
 }
 async function main() {
   const max = Number(process.argv[2]);
-  check(active || [100, 500, 1000].includes(max), 'Choose 100, 500 or 1000');
+  check(active || [100, 200, 500, 1000].includes(max), 'Choose 100, 200, 500 or 1000');
   const tables = Number(process.argv[4] ?? 10);
   if (active) check(Number.isInteger(tables) && tables >= 1 && tables <= 40, 'Select 1 to 40 tables');
   const health = await api('health?probe=' + randomUUID());
@@ -298,7 +298,7 @@ async function main() {
       }
       return;
     }
-    for (const target of [100, 500, 1000].filter(n => n <= max)) {
+    for (const target of [100, 200, 500, 1000].filter(n => n <= max && (n!==200 || max===200))) {
       await parallel(Array.from({ length: (target - clients.length) / 20 }), 4, addRoom);
       await recoverRamp();
       check(

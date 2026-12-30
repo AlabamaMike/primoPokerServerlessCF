@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-module.exports = async function matchCases({ host, api, extraUser, connect, wait, pause }) {
+module.exports = async function matchCases({ host, agent, api, extraUser, connect, wait, pause }) {
   assert(
     ['127.0.0.1', 'primo-poker-server-staging.alabamamike.workers.dev'].includes(
       new URL(host).hostname
@@ -79,7 +79,16 @@ module.exports = async function matchCases({ host, api, extraUser, connect, wait
   await mm(a, 'quick-seat', { idempotencyKey: crypto.randomUUID() }, 404);
   const first = await create(base),
     second = await create(base);
+  await mm(a, 'quick-seat', { idempotencyKey: crypto.randomUUID() }, 404);
+  assert.equal((await api('players/me/statistics?period=bad', a.token, null, 400)).field, 'period');
+  await api('lobby/tables?occupiedOnly=bad', a.token, null, 400);
   await join(second, b);
+  const occupied = await api(
+    'lobby/tables?occupiedOnly=true&minStakes=' + base.bigBlind + '&maxStakes=' + base.bigBlind
+  );
+  assert(
+    occupied.tables.some(t => t.id === second) && occupied.tables.every(t => t.seats.occupied > 0)
+  );
   const intent = { idempotencyKey: crypto.randomUUID() };
   const seated = await mm(a, 'quick-seat', intent);
   assert.equal(seated.tableId, second);
@@ -88,34 +97,69 @@ module.exports = async function matchCases({ host, api, extraUser, connect, wait
   await mm(a, 'quick-seat', { ...intent, preferences: { buyIn: 4010 } }, 409);
   await balance(a, 6000);
   const enqueue = u => mm(u, 'queue', { tableId: second, preferences: base });
-  const one = (await enqueue(c)).ticket,
-    two = (await enqueue(d)).ticket;
-  assert.equal(one.position, 1);
-  assert.equal(two.position, 2);
-  await mm(d, 'cancel', { ticketId: one.ticketId }, 409);
-  await balance(c, 10000);
-  await leave(second, b);
-  const offer = (await mm(c)).ticket;
-  assert.equal(offer.state, 'offered');
-  assert.equal(offer.tableId, second);
-  assert.equal((await table(second, e, 'join', { buyIn: 4000 }, 409)).code, 'SEAT_HELD');
-  const listing = (
-    await api('lobby/tables?minStakes=' + base.bigBlind + '&maxStakes=' + base.bigBlind)
-  ).tables.find(r => r.id === second);
-  assert.equal(listing.waitingList, 2);
-  assert.equal(listing.seats.available, 0);
-  assert(!/members|holdId|matchKey/.test(JSON.stringify(listing)));
-  await connect(e, second);
+  const muted = await api('notifications/preferences', c.token);
+  muted.inApp.tables = false;
+  await api('notifications/preferences', c.token, muted);
+  const WebSocket = require('ws');
+  const session = new WebSocket(
+    host.replace(/^http/, 'ws') + '/api/notifications/socket',
+    ['primo.notifications.v1', c.token],
+    { agent, handshakeTimeout: 12000 }
+  );
+  const events = [];
+  session.on('message', m => events.push(JSON.parse(m)));
+  session.on('error', () => {});
+  const synced = async () => {
+    await eventually(
+      () => events.some(e => e.type === 'matchmaking_changed' && e.silent && e.kind === 'refresh'),
+      'Missing matchmaking sync'
+    );
+    events.length = 0;
+  };
+  let two;
   try {
-    await wait(e, 'table_state_update');
-    e.socket.send(JSON.stringify({ type: 'reserve_seat', payload: { seatIndex: 0 } }));
-    assert.equal((await wait(e, 'seat_unavailable')).code, 'SEAT_HELD');
+    await eventually(() => events.some(e => e.type === 'notification_sync'), 'Missing sync');
+    await mm(c, 'preferences', base);
+    await synced();
+    const one = (await enqueue(c)).ticket;
+    await synced();
+    two = (await enqueue(d)).ticket;
+    assert.equal(one.position, 1);
+    assert.equal(two.position, 2);
+    await mm(d, 'cancel', { ticketId: one.ticketId }, 409);
+    await balance(c, 10000);
+    await leave(second, b);
+    const offer = (await mm(c)).ticket;
+    assert.equal(offer.state, 'offered');
+    assert.equal(offer.tableId, second);
+    assert.equal((await table(second, e, 'join', { buyIn: 4000 }, 409)).code, 'SEAT_HELD');
+    const listing = (
+      await api('lobby/tables?minStakes=' + base.bigBlind + '&maxStakes=' + base.bigBlind)
+    ).tables.find(r => r.id === second);
+    assert.equal(listing.waitingList, 2);
+    assert.equal(listing.seats.available, 0);
+    assert(!/members|holdId|matchKey/.test(JSON.stringify(listing)));
+    await connect(e, second);
+    try {
+      await wait(e, 'table_state_update');
+      e.socket.send(JSON.stringify({ type: 'reserve_seat', payload: { seatIndex: 0 } }));
+      assert.equal((await wait(e, 'seat_unavailable')).code, 'SEAT_HELD');
+    } finally {
+      e.socket.close();
+    }
+    await synced();
+    assert(!(await api('notifications', c.token)).items.some(n => n.kind === 'seat_offered'));
+    await mm(c, 'cancel', { ticketId: one.ticketId });
+    await mm(c, 'accept', { ticketId: one.ticketId }, 409);
+    await synced();
+    console.log(
+      'PASS preference, queue and cancel socket updates, muted seat offer excluded from stored inbox'
+    );
   } finally {
-    e.socket.close();
+    session.close();
   }
-  await mm(c, 'cancel', { ticketId: one.ticketId });
   assert.equal((await mm(d)).ticket.state, 'offered');
-  await mm(c, 'accept', { ticketId: one.ticketId }, 409);
+
   const claimed = await mm(d, 'accept', { ticketId: two.ticketId });
   assert.equal(claimed.tableId, second);
   assert.deepEqual(await mm(d, 'accept', { ticketId: two.ticketId }), claimed);
@@ -179,6 +223,9 @@ module.exports = async function matchCases({ host, api, extraUser, connect, wait
   await leave(peer.tableId, e);
   await leave(peer.tableId, f);
   await conserved(e, f);
+  const retired = await api('lobby/tables?minStakes='+scheduled.bigBlind+'&maxStakes='+scheduled.bigBlind);
+  assert(!retired.tables.some(t=>t.id===peer.tableId));
+  await mm(e, 'quick-seat', { idempotencyKey: crypto.randomUUID(), preferences: scheduled }, 404);
   console.log(
     'PASS scheduled interest opens one shared public table with no wallet changes until acceptance'
   );
@@ -187,11 +234,20 @@ module.exports = async function matchCases({ host, api, extraUser, connect, wait
     source = await create(merge);
   await join(destination, g);
   await join(source, h);
+  // An existing viewer at the destination must not count as arrival.
+  const observer = { token: h.token };
+  await connect(observer, destination);
+  await wait(observer, 'table_state_update');
   await connect(h, source);
   try {
     await wait(h, 'table_state_update');
     await mm(g, 'consolidation', { tableId: source, enabled: true }, 409);
+    const consent = async u =>
+      (await api('matchmaking?tableId=' + source, u.token)).consolidation.enabled;
+    assert.equal(await consent(g), null);
+    assert.equal(await consent(h), false);
     await mm(h, 'consolidation', { tableId: source, enabled: true });
+    assert.equal(await consent(h), true);
     let moved;
     await eventually(async () => {
       moved = (await mm(h)).lastMatch;
@@ -202,10 +258,19 @@ module.exports = async function matchCases({ host, api, extraUser, connect, wait
     assert.equal((await api('tables/' + source, h.token)).playerCount, 0);
     const notification = await wait(h, 'table_moved');
     assert.equal(notification.tableId, destination);
+    await pause(4500);
     const arrival = await api('tables/' + destination, h.token);
     assert.equal(arrival.playerCount, 2);
+    const transferred = arrival.players.find(p => p.id === h.id);
+    assert.equal(transferred.position, moved.seatIndex);
+    assert.equal(transferred.seatIndex, moved.seatIndex);
+    assert.equal(transferred.awaitingArrival, true);
+    assert.equal(transferred.currentBet, 0);
+    assert.equal(transferred.chips, 4000);
     assert.equal(arrival.isActive, false);
     assert.equal(arrival.handNumber, 0);
+    assert(!observer.messages.some(m=>m.type==='hole_cards'));
+    console.log('PASS seat consent readback, arrival seat index and no blind or cards on an old spectator socket');
     h.socket.close();
     await connect(h, destination);
     await wait(h, 'hole_cards');
@@ -218,6 +283,7 @@ module.exports = async function matchCases({ host, api, extraUser, connect, wait
       'PASS automatic opt-in consolidation, same stakes, original hold settled, destination funded and chips conserved'
     );
   } finally {
+    observer.socket.close();
     h.socket.close();
   }
   const before = await wallet(c);

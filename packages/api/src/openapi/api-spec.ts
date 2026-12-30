@@ -64,7 +64,7 @@ export function generateOpenAPISpec(): string {
     security: false,
     requestBody: {
       schema: z.object({
-        inviteCode:z.string().regex(/^[a-f0-9]{32}$/).optional().describe('Required in invite mode. A supplied code is consumed only on successful account creation.'),
+        inviteCode:z.string().nullable().optional().describe('Required in invite mode (32 lowercase hex characters). Open registration ignores missing and unavailable codes. Only a valid code is redeemed.'),
         username: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/),
         email: z.string().email(),
         password: z.string().min(8).max(128).describe('Use uppercase, lowercase, a digit and a supported special character. Same policy as password reset.')
@@ -638,19 +638,19 @@ export function generateOpenAPISpec(): string {
   const matchSeat=z.object({id:z.string().uuid(),tableId:z.string().uuid(),sourceTableId:z.string().uuid().nullable(),
     createdAt:z.number(),state:z.enum(['seated','pending','failed','unknown','cancelled']),
     buyIn:z.number().optional(),seatIndex:z.number().optional(),code:z.string().optional(),message:z.string().optional(),status:z.number().optional()});
-  const matchState=z.object({preferences:matchTerms,serverTime:z.number(),lastMatch:matchSeat.nullable(),
+  const matchState=z.object({consolidation:z.object({tableId:z.string().uuid(),enabled:z.boolean().nullable()}).optional(),preferences:matchTerms,serverTime:z.number(),lastMatch:matchSeat.nullable(),
     ticket:z.object({ticketId:z.string().uuid(),tableId:z.string().uuid().nullable(),state:z.enum(['scheduled','waiting','offered']),
       startsAt:z.number(),expiresAt:z.number(),position:z.number().nullable(),preferences:matchTerms}).nullable()});
   const matchErrors={400:{description:'INVALID_MATCH_INPUT or rejected buy-in'},401:{description:'Sign-in required'},
     404:{description:'NO_MATCH'},409:{description:'MATCH_CONFLICT, MATCH_PENDING, SEAT_HELD, PLAYER_CAPACITY or QUEUE_FULL'},
     429:{description:'RATE_LIMIT_EXCEEDED with Retry-After'},503:{description:'MAINTENANCE, FINANCIAL_FREEZE or service unavailable'}};
   generator.addEndpoint('/api/matchmaking','get',{
-    operationId:'getMatchmaking',tags:['Matchmaking'],summary:'Read saved cash preferences, current ticket and last seat receipt',
+    parameters:[query('tableId',z.string().uuid())],operationId:'getMatchmaking',tags:['Matchmaking'],summary:'Read saved cash preferences, current ticket and last seat receipt',
     responses:{...ok('Private player matchmaking state',matchState),...matchErrors}
   });
   const matchActions:[string,string,string,z.ZodSchema,z.ZodSchema][]=[
     ['preferences','saveMatchPreferences','Patch saved cash preferences',matchTerms.partial(),matchState],
-    ['quick-seat','quickSeat','Join the busiest compatible public cash table. Replay the same UUID and body on retry.',
+    ['quick-seat','quickSeat','Join an occupied compatible public cash table. Replay the same UUID and body on retry.',
       z.object({idempotencyKey:z.string().uuid(),preferences:matchTerms.partial().optional()}),matchSeat],
     ['queue','queueCashGame','Join a FIFO table waitlist or request an immediate or scheduled game. Times are Unix milliseconds.',
       z.object({tableId:z.string().uuid().optional(),startsAt:z.number().int().optional(),preferences:matchTerms.partial().optional()}),matchState],
@@ -823,7 +823,7 @@ export function generateOpenAPISpec(): string {
   });
   generator.addEndpoint('/api/lobby/tables','get',{
     operationId:'discoverTables',summary:'Find public cash tables',tags:['Lobby'],security:false,
-    parameters:[query('gameType'),query('minStakes',z.number()),query('hasSeats',z.boolean()),
+    parameters:[query('gameType'),query('minStakes',z.number()),query('hasSeats',z.boolean()),query('occupiedOnly',z.boolean()),
       query('search'),query('page',z.number()),query('limit',z.number()),query('offset',z.number())],
     responses:ok('Public tables',z.object({tables:z.array(z.object({id:tableId,name:z.string(),bettingStructure:z.string().nullable()}))}))
   });

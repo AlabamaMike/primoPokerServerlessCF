@@ -53,7 +53,7 @@ function setup() {
       }),
     },
   };
-  const tools = { wake: async () => {}, defer: () => {}, notice: async (...a) => notices.push(a) };
+  const tools = { refresh: async () => {}, wake: async () => {}, defer: () => {}, notice: async (...a) => notices.push(a) };
   const open = () => new Matchmaker(sql, env, tools),
     pool = open();
   const insert = (id, extra = {}) => {

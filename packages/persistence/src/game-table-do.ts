@@ -60,6 +60,7 @@ export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
   matchKey?:string
   autoConsolidate?:boolean
   waitingSince?: number
+  awaitingArrival?: boolean
   disconnectAt?: number
   idleUntil?: number
   socketId?: string
@@ -507,6 +508,9 @@ export class GameTableDurableObject {
     const t=this.state,p=t.players.get(id)
     if(!this.publicCash()||!id)return failure('Table unavailable',404,'NO_MATCH')
     const data=await req.json<MatchRequest & {hold:string;enabled:boolean;username:string;tableId:string;seatIndex:number}>()
+    if(path==='/match/status'){
+      return Response.json({enabled:p?.holdId && !p.leaving ? !!p.autoConsolidate : null})
+    }
     if(path==='/match/consent'){
       if(!p?.holdId||p.leaving)return failure('No active cash seat',409,'SEAT_CHANGED')
       p.autoConsolidate=data.enabled
@@ -543,7 +547,7 @@ export class GameTableDurableObject {
       return Response.json({settled:true,username:p.username})
     }
     if(path==='/match/in'){
-      if(data.source && !t.players.size)return failure('Destination empty',409,'SEAT_CHANGED')
+      if((data.source || data.requireOpponent) && !t.players.size)return failure('Destination empty',409,'SEAT_CHANGED')
       return this.join(id,data.username,data.buyIn,undefined,undefined,false,data)
     }
     return failure('Not found',404)
@@ -613,11 +617,11 @@ export class GameTableDurableObject {
       currentBet: 0,
       hasActed: false,
       holeCards: [],
-      waiting: running(t),
+      waiting: running(t) || !!match?.source,
       ...(match?{matchKey:match.key,autoConsolidate:match.autoConsolidate}:{}),
       // A moved player cannot post blinds or face a turn while switching sockets.
-      ...(socketId ? { socketId, socketIds } : t.tournament ? {} : match?.source ?
-        {disconnectAt:Date.now()+grace} : { idleUntil: Date.now() + idle }),
+      ...(match?.source ? { awaitingArrival:true, disconnectAt:Date.now()+grace } :
+        socketId ? { socketId, socketIds } : t.tournament ? {} : { idleUntil: Date.now() + idle }),
     }
     t.pending = {
       kind: 'reserve',
@@ -1291,6 +1295,8 @@ export class GameTableDurableObject {
       id: p.id,
       username: p.username,
       position: p.position!.seat,
+      seatIndex: p.position!.seat,
+      awaitingArrival: !!p.awaitingArrival,
       chips: p.chips,
       chipCount: p.chips,
       currentBet: p.currentBet,
@@ -1442,6 +1448,8 @@ export class GameTableDurableObject {
       }
       p.socketIds = [...existing.map(s => s.info.socketId), socketId]
       p.socketId = socketId
+      if(p.awaitingArrival && !running(t)) p.waiting=false
+      delete p.awaitingArrival
       delete p.disconnectAt
       delete p.idleUntil
       p.status = PlayerStatus.ACTIVE

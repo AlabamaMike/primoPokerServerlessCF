@@ -1,3 +1,4 @@
+import { launchReview } from './launch-review';
 import {analytics,range,isoDay} from './analytics';
 import {launchAdmin} from './launch-admin';
 import {readLaunch} from '@primo-poker/persistence';
@@ -124,6 +125,7 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     await log(path,isoDay(dates.from)+'/'+isoDay(dates.to)).run();
     return ok(await analytics(env,dates.from,dates.to,now));
   }
+  if(path==='launch-review')return role==='admin'?launchReview(request,env,actor,log):denied(path,'');
   if(path==='launch')return role==='admin'?launchAdmin(request,env,actor,log):denied(path,'');
   const directory = async (kind: string, id = filter) => {
     const ns = env.LOBBY_COORDINATOR;

@@ -8,6 +8,7 @@ export interface LobbyTableFilter {
   gameType?: string | undefined;
   minStakes?: number | undefined;
   maxStakes?: number | undefined;
+  occupiedOnly?: boolean | undefined;
   hasSeats?: boolean | undefined;
   search?: string | undefined;
 }
@@ -63,6 +64,8 @@ export class LobbyTablesRoute {
       const queryParams = url.searchParams;
 
       const invalid = (field: string) => this.errorResponse('Invalid lobby parameter', 400, field);
+      const occupied = queryParams.get('occupiedOnly');
+      if (occupied !== null && !['true','false','1','0'].includes(occupied)) return invalid('occupiedOnly');
       const hasSeats = queryParams.get('hasSeats');
       const gameKey = queryParams.has('game_type') ? 'game_type' : 'gameType';
       const game = queryParams.get(gameKey);
@@ -77,6 +80,7 @@ export class LobbyTablesRoute {
         'page',
         'minStakes',
         'maxStakes',
+        'occupiedOnly',
         'hasSeats',
         'game_type',
         'gameType',
@@ -115,6 +119,7 @@ export class LobbyTablesRoute {
         return invalid('sort');
       const filters: LobbyTableFilter = {
         search: queryParams.get('search')?.trim().toLowerCase(),
+        occupiedOnly: occupied === null ? undefined : occupied === 'true' || occupied === '1',
         hasSeats: hasSeats === null ? undefined : ['true', '1'].includes(hasSeats),
         minStakes: queryParams.has('minStakes') ? Number(queryParams.get('minStakes')) : undefined,
         maxStakes: queryParams.has('maxStakes') ? Number(queryParams.get('maxStakes')) : undefined,

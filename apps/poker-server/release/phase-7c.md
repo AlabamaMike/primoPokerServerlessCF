@@ -1,6 +1,6 @@
 # Phase 7C — Cash game matchmaking
 
-Use the **player Worker** and the player bearer token for every request. Start with `GET /api/matchmaking` on login, reconnection and return from the background. All paths below are relative to `/api/matchmaking`. Use JSON bodies for POST, no query parameters, UUIDs for IDs and integer Unix milliseconds for times. Read successful results under `data` and errors under `error.code` and `error.message`.
+Use the **player Worker** and the player bearer token for every request. Start with `GET /api/matchmaking` on login, reconnection and return from the background. All paths below are relative to `/api/matchmaking`. Use JSON bodies for POST, an optional `?tableId=<uuid>` on GET for private seat consent (see [Phase 7F](phase-7f.md)), UUIDs for IDs and integer Unix milliseconds for times. Read successful results under `data` and errors under `error.code` and `error.message`.
 
 | Method and path | Body | Result |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ Default settings are shown below.
 
 Other options include `omaha` and `pot_limit`. Seat count is 2–10. Whole chip amounts must satisfy 1 ≤ small blind ≤ big blind ≤ buy-in ≤ 1,000,000. Request-level overrides apply for that request only. A queue ticket keeps a snapshot of its settings.
 
-Quick Seat immediately reserves wallet chips. Confirm the amount with the player before submitting. Generate one UUID per action, keep the same body on retry and connect to the returned table using the [normal socket flow](frontend.md). The server checks public cash tables with equal rules, blinds and seat count, a buy-in within the limits and open capacity. It prefers more seated players, then older tables, then table ID. Private, password-protected, club and tournament play remain separate.
+Quick Seat immediately reserves wallet chips. Confirm the amount with the player before submitting. Generate one UUID per action, keep the same body on retry and connect to the returned table using the [normal socket flow](frontend.md). The server checks occupied public cash tables with equal rules, blinds and seat count, a buy-in within the limits and open capacity. It prefers more seated players, then older tables, then table ID. Private, password-protected, club and tournament play remain separate.
 
 ```js
 // post sends authenticated JSON and returns the response's data property.
@@ -55,7 +55,7 @@ Listen for `matchmaking_changed` on the notification socket and refresh status. 
 
 Keep consent off by default. `autoConsolidate` applies to new matched seats. Use `/consolidation` to change consent on a current funded seat. Only a lone connected player between hands with no seat reservations can move. After roughly ten seconds the service looks for an occupied table with the same game, betting structure, blinds, seat count, buy-in range and time bank. It rechecks consent, session, stack and hold before releasing the original seat. The destination uses that stack only after settlement succeeds.
 
-Handle `player_stood_up` and `table_moved` on the original socket. The move payload has `sourceTableId`, `tableId` and `seatIndex`. Reconnect promptly to the destination and request state. The player stays out of play until connected and the ordinary disconnect timeout can cash out the seat. If an event is missed, read `lastMatch` and refresh both tables and wallet. A cancelled attempt leaves the original seat intact. A confirmed rejection after settlement leaves those chips in the wallet.
+Handle `player_stood_up` and `table_moved` on the original socket. The move payload has `sourceTableId`, `tableId` and `seatIndex`. Open a new connection promptly to the destination and request state. The player stays out of play until connected and the ordinary disconnect timeout can cash out the seat. If an event is missed, read `lastMatch` and refresh both tables and wallet. A cancelled attempt leaves the original seat intact. A confirmed rejection after settlement leaves those chips in the wallet.
 
 ## Errors and recovery
 

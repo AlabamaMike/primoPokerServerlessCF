@@ -50,9 +50,10 @@ async function upload(request, base, stage, js, sha, expectedVersion, testRecipi
     : undefined;
   if (stage && (!Array.isArray(recipients) || !recipients.length))
     throw Error('Set a controlled staging inbox before release');
+  const live = await require('./rollout.cjs').activeRelease(get, target, expectedVersion, true);
   if (
     find('VERSION')?.text === sha.slice(0, 12) &&
-    (await require('./rollout.cjs').activeRelease(get, target, expectedVersion)) === sha.slice(0, 12) &&
+    live === sha.slice(0, 12) &&
     currentMail &&
     JSON.stringify(currentMail.allowed_sender_addresses?.slice().sort()) ===
       JSON.stringify(allowed_sender_addresses.slice().sort()) &&
@@ -61,6 +62,7 @@ async function upload(request, base, stage, js, sha, expectedVersion, testRecipi
   )
     return { id, sha, unchanged: true };
   const bindings = [
+    { name: 'WALLET_LAYOUT', type: 'plain_text', text: '2' },
     {
       name: 'EMAIL',
       type: 'send_email',
@@ -71,7 +73,7 @@ async function upload(request, base, stage, js, sha, expectedVersion, testRecipi
   const keep_bindings = ['secret_text', 'r2_bucket', 'analytics_engine', 'queue'];
   for (const b of old.bindings) {
     const { type, name } = b;
-    if (keep_bindings.includes(type) || name === 'EMAIL') continue;
+    if (keep_bindings.includes(type) || name === 'EMAIL' || name === 'WALLET_LAYOUT') continue;
     if (type === 'plain_text')
       bindings.push({ name, type, text: name === 'VERSION' ? sha.slice(0, 12) : b.text });
     else if (type === 'durable_object_namespace' && !b.script_name)

@@ -865,16 +865,16 @@ export function generateOpenAPISpec(): string {
   const boardCards=z.array(replayCard);
   const replayAward=z.object({playerId:z.string(),amount:z.number()});
   const replayErrors={
-    400:{description:'Invalid game ID, query or decision'},
+    400:{description:'INVALID_REPLAY_QUERY for a malformed game ID or query. INVALID_DECISION for a non-manual or absent decision.'},
     401:{description:'Player authentication required'},
-    404:{description:'No retained, completed hand for this participant'},
-    429:{description:'Analysis limit reached. See Retry-After.'},
+    404:{description:'HAND_NOT_FOUND. No retained, completed hand for this participant. Counts toward the shared analysis limit.'},
+    429:{description:'RATE_LIMIT_EXCEEDED. Replay and equity share 30 lookups per player in a rolling 60 seconds, including 404s. See Retry-After.'},
     503:{description:'Analysis unavailable'}
   };
   const decisionFields={phase:z.string(),board:boardCards,opponents:z.number(),callPrice:fraction};
   generator.addEndpoint('/api/games/{gameId}/replay','get',{
     operationId:'handReplay',summary:'Replay a completed hand from your seat',parameters:[param('gameId')],
-    description:'Private 90-day replay. Use decisions for manual action indices. Reveal settlement only after playback. Missing historical prices or stacks are null.',
+    description:'Private 90-day replay. Use decisions for manual action indices. Reveal settlement only after playback. Older seats may lack username, seat or openingStack. Missing blindPosts, derived pots, prices and stacks can be null. Apply refunds separately from pot awards.',
     responses:{...replayErrors,...ok('Private hand replay',z.object({
       gameId:z.string(),tableId:z.string(),tableName:z.string().optional(),format:z.string(),gameType:z.string(),
       completedAt:z.number(),handNumber:z.number(),tableNumber:z.number().optional(),round:z.number().optional(),

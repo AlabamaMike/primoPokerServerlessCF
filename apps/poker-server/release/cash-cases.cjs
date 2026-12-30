@@ -111,6 +111,29 @@ module.exports = function register(test, engine) {
       [30, 40, 20]
     );
   });
+  test('folds refund only unmatched chips, including the blind and prior streets', () => {
+    const headsUp = table(100, 100);
+    startHand(headsUp);
+    assert.equal(act(headsUp, '0', 'fold'), undefined);
+    assert.deepEqual(headsUp.game.refunds, [{ playerId: '1', amount: 1 }]);
+    assert.deepEqual(headsUp.game.winners, [{ playerId: '1', amount: 2 }]);
+    assert.deepEqual([...headsUp.players.values()].map(p => p.chips), [99, 101]);
+
+    const t = table(100, 100, 100);
+    startHand(t);
+    for (const [id, action, amount] of [
+      ['0', 'call'], ['1', 'call'], ['2', 'check'], ['1', 'bet', 8],
+      ['2', 'raise', 20], ['0', 'fold'], ['1', 'fold']
+    ]) assert.equal(act(t, id, action, amount), undefined);
+    const g = t.game;
+    assert.deepEqual(g.refunds, [{ playerId: '2', amount: 12 }]);
+    assert.deepEqual(g.winners, [{ playerId: '2', amount: 22 }]);
+    assert.deepEqual(g.contributions, { 0: 2, 1: 10, 2: 10 });
+    assert.deepEqual(g.pots.map(p => p.amount), [22]);
+    assert.deepEqual(g.pots[0].awards, g.winners);
+    settle(t);
+    assert.deepEqual([...t.players.values()].map(p => p.chips), [98, 90, 112]);
+  });
   test('tied pot splits with the odd chip left of dealer and no folded winner', () => {
     const t = table(20, 20, 20);
     startHand(t);
@@ -222,6 +245,9 @@ module.exports = function register(test, engine) {
     const db = new Map();
     const storage = {
       get: async key => structuredClone(db.get(key)),
+      list: async ({ prefix, startAfter = '', limit }) => structuredClone(new Map(
+        [...db].filter(([key]) => key.startsWith(prefix) && key > startAfter).sort().slice(0, limit)
+      )),
       put: async (key, value) => {
         for (const [k, v] of Object.entries(typeof key === 'string' ? { [key]: value } : key))
           db.set(k, structuredClone(v));
@@ -322,9 +348,9 @@ module.exports = function register(test, engine) {
     await table().alarm();
     assert.equal((await (await run('state')).json()).playerCount, 0);
     assert.equal((await funds()).frozenAmount, 0);
-    const ledger = await walletState.storage.get('walletState');
+    const ledger = await walletState.storage.get('wallet:v2:account:' + playerId);
     assert.deepEqual(
-      Array.from(ledger.transactions[playerId], x => x.type),
+      Array.from(ledger.transactions, x => x.type),
       ['deposit', 'buy_in', 'cash_out']
     );
   });

@@ -33,7 +33,6 @@ import {
 import { replay, type CompletedHand } from './hand-replay';
 import { equity } from './equity';
 import { openCards } from '@primo-poker/persistence';
-import { RateLimiter } from './middleware/rate-limiter';
 import { IdempotencyManager } from './middleware/idempotency';
 import { openAPIRoute } from './routes/openapi';
 
@@ -44,11 +43,6 @@ interface AuthenticatedRequest extends IRequest {
 }
 
 type WorkerEnv = WorkerEnvironment;
-
-const analysisLimit = new RateLimiter({
-  windowMs: 60000, maxRequests: 30,
-  keyGenerator: (req: AuthenticatedRequest) => 'analysis:' + req.user?.userId
-});
 
 export class PokerAPIRoutes {
   private router: any; // Using any to avoid itty-router type issues
@@ -108,7 +102,7 @@ export class PokerAPIRoutes {
     this.router.get('/api/games/:gameId', this.authenticateRequest.bind(this), this.handleGetGame.bind(this));
     for (const kind of ['replay','equity'] as const)
       this.router.get('/api/games/:gameId/' + kind, this.authenticateRequest.bind(this),
-        analysisLimit.middleware(), (req:AuthenticatedRequest) => this.analyzeHand(req,kind));
+        (req:AuthenticatedRequest) => this.analyzeHand(req,kind));
     this.router.get('/api/games/:gameId/history', this.authenticateRequest.bind(this), this.handleGetGameHistory.bind(this));
 
     this.router.get('/api/players/me/hands', this.authenticateRequest.bind(this), this.handleGetGameHistory.bind(this));
@@ -785,6 +779,7 @@ export class PokerAPIRoutes {
       const res = await lobby.get(lobby.idFromName('main-lobby')).fetch('https://internal/replay', {
         method: 'POST', body: JSON.stringify({player, game})
       });
+      if (res.status === 429) return res;
       if (res.status === 404) return this.errorResponse('Hand not found', 404, 'HAND_NOT_FOUND');
       if (!res.ok) throw Error('Directory unavailable');
       const {hand, envelope} = await res.json<{hand:CompletedHand; envelope?:string}>();

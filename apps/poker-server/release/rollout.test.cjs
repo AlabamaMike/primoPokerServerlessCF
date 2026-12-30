@@ -48,3 +48,17 @@ test('a missing route times out and unexpected failures propagate immediately', 
     /invalid status/
   );
 });
+
+test('activation requires a rollback target that knows the incremental wallet layout', async () => {
+  const bindings = [{ name: 'VERSION', text: 'cc9e4c89e0fe' }];
+  const get = async () => ({ id: 'live', resources: { bindings } });
+  const check = () => activeRelease(get, '/production', 'live', true);
+  await assert.rejects(check, /Unsafe wallet/);
+  bindings[0].text = '5459e2724104';
+  assert.equal(await check(), bindings[0].text);
+  bindings[0].text = 'newer';
+  bindings.push({ name: 'WALLET_LAYOUT', text: '1' });
+  await assert.rejects(check, /Unsafe wallet/);
+  bindings[1].text = '2';
+  assert.equal(await check(), 'newer');
+});

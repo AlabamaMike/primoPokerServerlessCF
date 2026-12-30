@@ -265,7 +265,9 @@ async function release() {
     throw Error('Staging changed after verification');
   if (!(await matches(true))) throw Error('Staging settings changed');
   if (!alreadyLive) {
-    await runProbe(['capacity.cjs', 'active', '12'], 360000);
+    await runProbe(['capacity.cjs', 'active', '12', '10'], 360000);
+    await runProbe(['capacity.cjs', 'active', '12', '25'], 360000);
+    await runProbe(['capacity.cjs', '100'], 240000);
     await finishCalendar();
     if (
       testedConsole !== (await current(true, true)) ||

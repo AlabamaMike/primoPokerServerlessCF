@@ -10,6 +10,8 @@ const retention = 90 * day
 // Public hands never include private cards. Encrypted seat envelopes are
 // separate and expire with the hand, including on a cascade delete.
 export function initializeActivity(sql: SqlStorage) {
+  sql.exec('CREATE TABLE IF NOT EXISTS replay_limits(player TEXT PRIMARY KEY, hits TEXT, expires INTEGER)')
+  sql.exec('CREATE INDEX IF NOT EXISTS replay_expiry ON replay_limits(expires)')
   sql.exec(`CREATE TABLE IF NOT EXISTS club_scores(
     club TEXT, player TEXT, hands INTEGER, wins INTEGER, net INTEGER, PRIMARY KEY(club,player))`)
   sql.exec(`CREATE TABLE IF NOT EXISTS club_play(
@@ -116,9 +118,35 @@ export function readScores(sql: SqlStorage, start: number, end: number, player: 
     format,format,start,end,player,player,start,end,format,format,start,end,format).toArray()
 }
 
+// Both routes use the same lobby object. Keep the read, check and write
+// synchronous so concurrent requests on different Workers share one budget.
+function checkReplayLimit(sql: SqlStorage, player: string, now: number) {
+  const windowMs = 60000
+  const limit = 30
+  const row = sql.exec<{hits:string}>('SELECT hits FROM replay_limits WHERE player=?',player).toArray()[0]
+  const hits = row ? (JSON.parse(row.hits) as number[]).filter(at => at > now-windowMs) : []
+  if (hits.length >= limit) {
+    const reset = hits[0]! + windowMs
+    const retryAfter = Math.ceil((reset-now)/1000)
+    return Response.json({ success:false, error:{
+      code:'RATE_LIMIT_EXCEEDED', message:'Too many requests. Please try again later.', retryAfter
+    }}, { status:429, headers:{
+      'Retry-After':String(retryAfter), 'X-RateLimit-Limit':String(limit),
+      'X-RateLimit-Remaining':'0', 'X-RateLimit-Reset':new Date(reset).toISOString(),
+    }})
+  }
+  if (!hits.length) {
+    sql.exec('DELETE FROM replay_limits WHERE player IN (SELECT player FROM replay_limits WHERE expires<=? LIMIT 32)',now)
+  }
+  hits.push(now)
+  sql.exec(`INSERT INTO replay_limits VALUES(?,?,?) ON CONFLICT(player)
+    DO UPDATE SET hits=excluded.hits,expires=excluded.expires`,player,JSON.stringify(hits),now+windowMs)
+  return undefined
+}
+
 export async function activityQuery(sql: SqlStorage, path: string, req: Request) {
-  const now = Date.now()
   if (path === '/monitor') {
+    const now = Date.now()
     const counts = sql.exec(`SELECT
       (SELECT count(*) FROM listings WHERE activity>=?) publicTables,
       (SELECT count(DISTINCT player) FROM online) onlinePlayers,
@@ -134,7 +162,10 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
   const { player, game, limit, offset, status,format,gameType,tableId } = await req.json<{
     player: string; game?: string; limit: number; offset: number; status?: string; format?:string; gameType?:string; tableId?:string
   }>()
+  const now = Date.now()
   if (path === '/replay' && game && player) {
+    const limited = checkReplayLimit(sql,player,now)
+    if (limited) return limited
     const row = sql.exec<{data:string; envelopes:string|null}>(`SELECT h.data, p.envelopes FROM dealt d
       JOIN hands h ON h.game=d.game LEFT JOIN private_replay p ON p.game=d.game
       WHERE d.player=? AND d.game=? AND d.played>=?`, player, game, now-retention).toArray()[0]
@@ -143,16 +174,19 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
     for (const action of hand.actions ?? []) delete action.decisionMs
     return Response.json({ hand, envelope: row.envelopes && JSON.parse(row.envelopes)[player] })
   }
+  // Keep the exact lookup on the (player,game) key. An optional OR here
+  // makes SQLite walk every newer deal before finding an old hand.
+  const byGame = game == null ? '' : 'AND d.game=?'
   const rows = path === '/events'
     ? sql.exec<{data: string}>(`SELECT data FROM events WHERE json_extract(data,'$.clubId') IS NULL AND (? IS NULL OR status=?)
         ORDER BY created DESC, id LIMIT ? OFFSET ?`,status ?? null,status ?? null,limit+1,offset).toArray()
     : sql.exec<{data: string}>(`SELECT h.data FROM dealt d JOIN hands h ON h.game=d.game
-        WHERE d.player=? AND d.played>=? AND (? IS NULL OR d.game=?)
+        WHERE d.player=? AND d.played>=? ${byGame}
         AND (? IS NULL OR json_extract(h.data,'$.format')=?)
         AND (? IS NULL OR json_extract(h.data,'$.gameType')=?)
         AND (? IS NULL OR json_extract(h.data,'$.tableId')=?)
         ORDER BY d.played DESC,d.game DESC LIMIT ? OFFSET ?`,
-        player,now-retention,game ?? null,game ?? null,format??null,format??null,gameType??null,gameType??null,tableId??null,tableId??null,limit+1,offset).toArray()
+        player,now-retention,...(game == null ? [] : [game]),format??null,format??null,gameType??null,gameType??null,tableId??null,tableId??null,limit+1,offset).toArray()
   const values = rows.slice(0,limit).map(r => JSON.parse(r.data))
   if (path === '/history') {
     for (const hand of values) {

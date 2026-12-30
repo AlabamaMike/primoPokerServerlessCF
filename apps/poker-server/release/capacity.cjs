@@ -200,11 +200,17 @@ async function exercise(room) {
     next = pair.find(u => u !== actor);
   }
   const start = Date.now();
-  await expect(next, 'hand_complete', {
+  const { payload } = await expect(next, 'hand_complete', {
     type: 'player_action',
     payload: { action: 'fold', expectedGameId: p.tableState.gameState.gameId },
   });
   collect('foldToPayout', start);
+  const winner = active ? actor : pair.find(u => u !== actor);
+  check(payload.refunds?.length === 1 && payload.refunds[0].playerId === winner.id &&
+    payload.refunds[0].amount === (active ? 5 : 1), 'Uncalled chips');
+  check(payload.pots.length === 1 && payload.pots[0].amount === (active ? 4 : 2) &&
+    payload.winners.length === 1 && payload.winners[0].playerId === winner.id &&
+    payload.winners[0].amount === payload.pots[0].amount, 'Contested award');
   await settle(room);
   for (const u of pair) {
     u.ws.expectedClose = true;
@@ -220,6 +226,7 @@ async function settle(room) {
       await api('tables/' + room.id + '/leave', u, {});
       collect('leave', start);
       u.joined = false;
+      u.seated = false;
     }
   const wallets = await Promise.all(pair.map(u => api('wallet/balance', u)));
   check(

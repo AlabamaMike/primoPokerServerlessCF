@@ -72,3 +72,35 @@ test('hand history uses an indexed point read and retains ownership, expiry and 
   assert.equal(page.pagination.nextOffset, 5);
   assert(plan.some(detail => detail.includes('recent_deals')));
 });
+
+test('replay misses share a durable rolling budget without extending it on rejection', async t => {
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  let now = 120000;
+  t.mock.method(Date, 'now', () => now);
+  const sql = { exec(statement, ...params) {
+    const rows = db.prepare(statement).all(...params);
+    return { toArray: () => rows };
+  }};
+  const read = player => engine.exports.activityQuery(sql, '/replay', {
+    json: async () => ({ player, game: 'missing' }),
+  });
+  engine.exports.initializeActivity(sql);
+  assert.equal((await read('a')).status, 404);
+  now += 5000;
+  const responses = await Promise.all(Array.from({length: 37}, () => read('a')));
+  assert.equal(responses.filter(r => r.status === 404).length, 29);
+  assert.equal(responses.filter(r => r.status === 429).length, 8);
+  engine.exports.initializeActivity(sql);
+  assert.equal((await read('a')).headers.get('Retry-After'), '55');
+  assert.equal((await read('b')).status, 404);
+  now += 54999;
+  assert.equal((await read('a')).headers.get('Retry-After'), '1');
+  now++;
+  assert.equal((await read('a')).status, 404);
+  assert.equal((await read('a')).headers.get('Retry-After'), '5');
+  now += 60000;
+  assert.equal((await read('c')).status, 404);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM replay_limits').get().n, 1);
+});

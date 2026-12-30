@@ -118,15 +118,14 @@ export function settle(t: Table) {
   // Return the uncalled portion separately. A player who loses every
   // contested pot must not be reported as a winner for getting change.
   g.refunds = []
-  if (live.length > 1) {
-    const [top, second] = Object.entries(g.contributions).sort((a, b) => b[1] - a[1])
-    if (top && second && top[1] > second[1] && live.some(p => p.id === top[0])) {
-      const amount = top[1] - second[1]
-      g.refunds.push({ playerId: top[0], amount })
-      g.contributions[top[0]] = second[1]
-      t.players.get(top[0])!.chips += amount
-      g.pot -= amount
-    }
+  // Folded bets still match the winner up to the second-largest contribution.
+  const [top, second] = Object.entries(g.contributions).sort((a, b) => b[1] - a[1])
+  if (top && second && top[1] > second[1] && live.some(p => p.id === top[0])) {
+    const amount = top[1] - second[1]
+    g.refunds.push({ playerId: top[0], amount })
+    g.contributions[top[0]] = second[1]
+    t.players.get(top[0])!.chips += amount
+    g.pot -= amount
   }
   updatePots(g, live, true)
   const rankings = new Map(

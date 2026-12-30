@@ -111,6 +111,29 @@ module.exports = function register(test, engine) {
       [30, 40, 20]
     );
   });
+  test('folds refund only unmatched chips, including the blind and prior streets', () => {
+    const headsUp = table(100, 100);
+    startHand(headsUp);
+    assert.equal(act(headsUp, '0', 'fold'), undefined);
+    assert.deepEqual(headsUp.game.refunds, [{ playerId: '1', amount: 1 }]);
+    assert.deepEqual(headsUp.game.winners, [{ playerId: '1', amount: 2 }]);
+    assert.deepEqual([...headsUp.players.values()].map(p => p.chips), [99, 101]);
+
+    const t = table(100, 100, 100);
+    startHand(t);
+    for (const [id, action, amount] of [
+      ['0', 'call'], ['1', 'call'], ['2', 'check'], ['1', 'bet', 8],
+      ['2', 'raise', 20], ['0', 'fold'], ['1', 'fold']
+    ]) assert.equal(act(t, id, action, amount), undefined);
+    const g = t.game;
+    assert.deepEqual(g.refunds, [{ playerId: '2', amount: 12 }]);
+    assert.deepEqual(g.winners, [{ playerId: '2', amount: 22 }]);
+    assert.deepEqual(g.contributions, { 0: 2, 1: 10, 2: 10 });
+    assert.deepEqual(g.pots.map(p => p.amount), [22]);
+    assert.deepEqual(g.pots[0].awards, g.winners);
+    settle(t);
+    assert.deepEqual([...t.players.values()].map(p => p.chips), [98, 90, 112]);
+  });
   test('tied pot splits with the odd chip left of dealer and no folded winner', () => {
     const t = table(20, 20, 20);
     startHand(t);

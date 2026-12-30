@@ -1200,11 +1200,20 @@ async function main() {
   assert.deepEqual(await board(), []);
   const stats = (await api('lobby/tables?search=' + encodeURIComponent(table.config.name)))
     .tables[0].statistics;
-  assert.deepEqual(stats, { avgPot: 3.5, handsPerHour: 2, playersPerFlop: 1 });
+  assert.deepEqual(stats, { avgPot: 3, handsPerHour: 2, playersPerFlop: 1 });
   console.log('PASS live presence, statistics, public-only rankings and live table metrics');
   const page = await api('players/me/hands?limit=1',a.token);
   assert.equal(page.pagination.hasMore,true);
   assert.deepEqual(page.history[0].showdown,[]);
+  const folded = page.history[0];
+  assert.deepEqual(folded.refunds, [{playerId:folded.bigBlindId, amount:1}]);
+  assert.equal(folded.pot, 2);
+  assert.deepEqual(folded.winners, [{playerId:folded.bigBlindId, amount:2}]);
+  const replay = await api('games/'+folded.gameId+'/replay', b.token);
+  assert.deepEqual(replay.settlement.refunds, folded.refunds);
+  assert.equal(replay.settlement.pot, 2);
+  assert(replay.settlement.players.every(p => p.paid === 1));
+  console.log('PASS uncalled blind returned once in history and replay');
   const earlier = (await api('players/me/hands?limit=1&offset=1',a.token)).history[0];
   assert.equal(earlier.tableName,table.config.name);
   assert.deepEqual(earlier.players.map(p=>p.seat),[0,1]);
@@ -1228,6 +1237,25 @@ async function main() {
   assert.equal(result.equity,(result.wins+result.ties/2)/990);
   assert.deepEqual(result.board,earlier.communityCards);
   console.log('PASS Hold’em river equity over all 990 opponent hands');
+  const reader = await extraUser();
+  const read = i => review + (i % 2 ? 'replay' : 'equity?decision=0');
+  try {
+    assert.equal((await api('games/invalid/replay',reader.token,null,400)).code,'INVALID_REPLAY_QUERY');
+    for (let batch = 0; batch < 6; batch++) {
+      await Promise.all(Array.from({length:5},async (_,i) => {
+        const err = await api(read(batch*5+i),reader.token,null,404);
+        assert.equal(err.code,'HAND_NOT_FOUND');
+      }));
+    }
+    await Promise.all(Array.from({length:8},async (_,i) => {
+      const err = await api(read(i),reader.token,null,429);
+      assert.equal(err.code,'RATE_LIMIT_EXCEEDED');
+    }));
+    assert.equal((await api(review+'replay',a.token)).gameId,earlier.gameId);
+    console.log('PASS shared replay and equity budget, 30 misses, eight concurrent refusals and player isolation');
+  } finally {
+    await api('auth/logout',reader.token,{});
+  }
   assert.equal(own.trackedHands,2);
   assert.equal(own.showdowns,1);
   console.log('PASS paginated cash history, folded-card privacy and tracked statistics');

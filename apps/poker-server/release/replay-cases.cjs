@@ -27,6 +27,10 @@ module.exports = async function checkOmaha({ api, spec, a, b, tableId }) {
     assert.equal(view.hero.cards.length, 4);
     assert.deepEqual(view.settlement.showdown, []);
     assert.deepEqual(view.settlement.pots, hand.pots);
+    assert.equal(view.settlement.pot, 108);
+    assert.deepEqual(view.settlement.refunds, [{ playerId: a.id, amount: 8 }]);
+    assert.deepEqual(view.settlement.winners, [{ playerId: a.id, amount: 108 }]);
+    assert(view.settlement.players.every(p => p.paid === 54));
     assert.equal(view.actions.length, 12);
     assert(!view.truncated);
     assert.doesNotMatch(

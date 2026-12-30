@@ -1,3 +1,4 @@
+import { socialPage } from './social-page';
 import { syncSocial } from './social-sync';
 import type { IRequest } from 'itty-router';
 import type { WorkerEnvironment } from '@primo-poker/shared';
@@ -55,12 +56,14 @@ export async function directory(req: IRequest, env: WorkerEnvironment) {
       });
     }
     if (req.method === 'GET') {
+      const page = socialPage(params);
+      if (!page) return error('Invalid pagination', 400, 'INVALID_PAGINATION');
       const rows = await db
         .prepare(
           `SELECT b.id, blocked_id as blockedId, username, reason, b.created_at as createdAt
-        FROM block_list b JOIN players p ON b.blocked_id=p.id WHERE b.blocker_id=? ORDER BY b.id DESC`
+        FROM block_list b JOIN players p ON b.blocked_id=p.id WHERE b.blocker_id=? ORDER BY b.id DESC LIMIT ? OFFSET ?`
         )
-        .bind(uid)
+        .bind(uid,page.limit,page.offset)
         .all();
       return ok({ blocks: rows.results });
     }

@@ -38,8 +38,8 @@ Use an IANA time zone and a local clock without an offset. Seconds are optional.
 | GET | Fields under data |
 | --- | --- |
 | `/templates` | `templates` with id, creation time and settings, plus `canManage` |
-| `/seasons?offset=0` | `seasons`, `hasMore`, `canManage`. Includes archives. Advance offset by 50. |
-| `/seasons/{seasonId}` | id, league, name, templateId, status, starts, ends, schedule, scoring, created, finalized, champion, events, standings, canManage |
+| `/seasons?offset=0` | `seasons`, `hasMore`, `canManage`. Rows include `club` and `champion`. Includes archives. Advance offset by 50. |
+| `/seasons/{seasonId}` | id, club, league, name, templateId, status, starts, ends, schedule, scoring, created, finalized, champion, events, standings, canManage |
 | `/seasons/{seasonId}/calendar` | `events` in start order, including results from completed games |
 | `/seasons/{seasonId}/standings` | `standings` plus `champion`, null until finalized or if no one scored |
 
@@ -48,6 +48,8 @@ Example calendar row before the game opens (IDs abbreviated).
 ```json
 {"eventId":"event-1","tournamentId":null,"startsAt":1804296600000,"registrationClosesAt":1804296600000,"status":"scheduled","registered":0,"registrationPaused":false,"results":[]}
 ```
+
+Unopened games on a paused season have calendar status `paused`. A `club_game` inbox item has `detail.tableId`, `detail.name` and an optional `detail.startsAt`. Link to the tournament with the table ID. The notice omits `seasonId`. Read tournament details to resolve the season.
 
 The scheduler checks the next 25 due games every ten minutes. A temporary failure sets `retrying`. An uncreated game past its deadline is `missed`. Each occurrence keeps one tournament ID across retries and deployments. A game that has opened follows the standard tournament lifecycle. Existing club alerts, registered-player reminders and tournament results respect [inbox preferences](phase-5a.md). Optional email reminders require a verified address and opt-in. The reminder scan looks 15 minutes ahead every ten minutes. Delivery is best effort.
 
@@ -59,11 +61,11 @@ POST an empty JSON object to `/seasons/{seasonId}/{action}`. Refresh the calenda
 | --- | --- |
 | `pause` | Suspend creation of future games. Already published tournaments retain their own controls and start deadlines. |
 | `resume` | Resume dispatch of eligible games. Past starts are skipped. |
-| `sync` | Check due games immediately, including retries after freeing a room. |
+| `sync` | Check due games immediately, including retries after freeing a room. Only active seasons accept sync. A paused season returns 409 `SEASON_CONFLICT` with reason `INVALID_TRANSITION`. |
 | `finalize` | Freeze standings and champion. Cancel unpublished dates. All published games must be settled or cancelled first. |
 | `archive` | Move a finalized season to read-only history. |
 
-For a published game, use the tournament pause, resume and cancel routes. A season pause never removes a seat or moves chips. Finish running games normally. A finalized season stays locked. Templates and scoring settings are immutable. Choose a new template name for revised settings.
+For a published game, use the tournament pause, resume and cancel routes. A season pause never removes a seat or moves chips. Finish running games normally. A finalized season stays locked. Finalizing releases the remaining dates for another season in the same league, even before archive. The original dates and standings remain in history. Names remain unique within the league. Templates and scoring settings are immutable. Choose a new template name for revised settings.
 
 ## Scoring and limits
 
@@ -78,6 +80,20 @@ A calendar result records playerId, username, place, prize, participation, place
 - Club limits include 100 named templates, 12 active or paused seasons and 20 open rooms across all games. The existing 30 club writes per minute still applies.
 - 400 `INVALID_LEAGUE_INPUT` identifies a field. 403 `CLUB_FORBIDDEN` requires an owner or manager. 404 `CLUB_NOT_FOUND` and `SEASON_NOT_FOUND` protect membership and cross-club access.
 - 409 `TEMPLATE_CONFLICT` covers duplicate names or capacity. 409 `SEASON_CONFLICT` covers a missing club template, duplicate name, overlapping league dates, season limit, invalid transition or unsettled games. Check current state before retrying. If creation times out, look up the season by league and name first.
+
+`error.reason` distinguishes season conflicts. Display `error.message` as a fallback when the client encounters an older response.
+
+| Reason | Recovery |
+| --- | --- |
+| `TEMPLATE_MISSING` | Choose a template owned by this club. |
+| `NAME_TAKEN` | Choose a different season name within the league. |
+| `OVERLAP` | Move the dates or finalize the conflicting active or paused season. |
+| `SEASON_LIMIT` | Finalize one of the 12 active or paused seasons. |
+| `INVALID_TRANSITION` | Read the latest season status and select an available action. |
+| `OPEN_GAMES` | Finish or cancel published games before finalizing. |
+| `STATE_CHANGED` | Refresh standings and season state before retrying. |
+
+A start outside the next 366 days identifies `schedule.firstLocal`, even if the interval is also too long. Invalid zones identify `schedule.timeZone`. An invalid end or excessive span identifies `schedule.endsOn`.
 
 ## Staff and operations
 

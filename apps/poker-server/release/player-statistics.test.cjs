@@ -256,3 +256,16 @@ test('6,001 hands resume after twelve bounded batches without missing or countin
   assert.equal(r.summary.netChips, 12002);
   assert.deepEqual(statisticsBatch(sql, query), r);
 });
+
+test('report orders observed positions around the table and puts unknown last', () => {
+  const seats = [...hand().players,{id:'C',seat:8,paid:0,award:0}];
+  const rows = day(
+    hand({players:seats,dealerId:'C',smallBlindId:'B',bigBlindId:'A'}),
+    hand({players:seats,dealerId:'B',smallBlindId:'A',bigBlindId:'C'}),
+    hand({players:seats,dealerId:'A',smallBlindId:'C',bigBlindId:'B'}),
+    hand(),
+    hand({players:seats.map(p=>({...p,seat:undefined})),dealerId:'C',smallBlindId:'C',bigBlindId:'B'})
+  );
+  assert.deepEqual(buildReport(query,new Map([[start,rows]])).positions.map(p=>p.position),
+    ['BTN','BTN/SB','SB','BB','Unknown']);
+});

@@ -110,6 +110,11 @@ export class OpenAPIGenerator {
       };
     }
 
+    if (config.requestBody) {
+      operation.responses['413'] = {
+        description:'PAYLOAD_TOO_LARGE. Global limits are 1,048,576 bytes, 64 JSON levels and 4,096 entries. Individual endpoints can impose smaller limits.',
+      };
+    }
     // Add responses
     for (const [statusCode, response] of Object.entries(config.responses)) {
       const responseObj: OpenAPIV3.ResponseObject = {

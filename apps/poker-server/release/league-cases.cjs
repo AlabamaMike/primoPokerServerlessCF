@@ -60,11 +60,17 @@ module.exports = async function leagues({ origin, request, staff, roles, registe
   }
   assert.equal((await request(tour, guest)).seasonId, created.id);
   await request(tour, other, null, 404);
-  await post('seasons', { ...season, name: 'Overlapping' }, 409);
-  await post(route + '/finalize', {}, 409);
+  const conflict=async (path,body,reason)=>{
+    const err=await post(path,body,409);
+    assert.equal(err.code,'SEASON_CONFLICT');
+    assert.equal(err.reason,reason);
+  };
+  await conflict('seasons',{...season,name:'Overlapping'},'OVERLAP');
+  await conflict(route+'/finalize',{},'OPEN_GAMES');
   await post(route + '/pause', {}, 403, guest);
   await post(route + '/pause');
   assert.equal((await get(route + '/calendar', guest)).events[1].status, 'paused');
+  await conflict(route+'/sync',{},'INVALID_TRANSITION');
   await post(route + '/resume');
   // Replay a lost acknowledgement, racing two dispatchers on the same D1 row.
   await query('UPDATE league_events SET due=0 WHERE room=? AND season=?', [id, created.id]);
@@ -137,6 +143,44 @@ module.exports = async function leagues({ origin, request, staff, roles, registe
   assert.equal(review.failures, 0);
   assert(review.sampledObjectUsd > 0 && review.events[0].attempts >= 2);
   assert.equal((await get('seasons', guest)).seasons[0].status, 'archived');
+  // Exercise the manager role independently of the owner's mutation budget.
+  await post('role',{playerId:guest.id,role:'manager'});
+  const manage=(path,body={},status=200)=>post(path,body,status,guest);
+  const managerConflict=async(body,reason)=>{
+    const err=await manage('seasons',body,409);
+    assert.equal(err.code,'SEASON_CONFLICT');
+    assert.equal(err.reason,reason);
+  };
+  // Use dates beyond automatic provisioning to check name and calendar locks.
+  const future=n=>new Date(Date.now()+n*86400000).toISOString();
+  const planned={...season,league:'Autumn',name:'Early end',schedule:{
+    ...season.schedule, firstLocal:future(45).slice(0,19), endsOn:future(68).slice(0,10)}};
+  for(const [field,value] of [['firstLocal','2020-01-01T10:00'],['endsOn',future(400+45).slice(0,10)],
+    ['timeZone','Invalid/Zone']]){
+    const err=await manage('seasons',{...planned,schedule:{...planned.schedule,[field]:value}},400);
+    assert.equal(err.field,'schedule.'+field);
+  }
+  await managerConflict({...planned,templateId:crypto.randomUUID()},'TEMPLATE_MISSING');
+  const early=await manage('seasons',planned);
+  await manage('seasons/'+early.id+'/pause');
+  await managerConflict({...planned,name:'New'},'OVERLAP');
+  await manage('seasons/'+early.id+'/finalize');
+  await managerConflict(planned,'NAME_TAKEN');
+  const replacement=await manage('seasons',{...planned,name:'New'});
+  await manage('seasons/'+replacement.id+'/finalize');
+  for(const s of [early,replacement])await manage('seasons/'+s.id+'/archive');
+  const last=await manage('seasons',{...planned,name:'Restart'});
+  await manage('seasons/'+last.id+'/finalize');
+  assert.equal((await get('seasons/'+early.id)).status,'archived');
+  const capacityClub='clubs/'+(await request('clubs',other,{name:'Calendar limits'})).id+'/';
+  const capacity=(suffix,body,status=200)=>request(capacityClub+suffix,other,body,status);
+  const limitTemplate=await capacity('templates',settings);
+  const scheduled=[];
+  for(let i=0;i<12;i++)scheduled.push(await capacity('seasons',{...planned,league:'Calendar '+i,templateId:limitTemplate.id}));
+  assert.equal((await capacity('seasons',{...planned,templateId:limitTemplate.id},409)).reason,'SEASON_LIMIT');
+  for(const row of scheduled)await capacity('seasons/'+row.id+'/finalize',{});
+  await capacity('archive',{});
+  console.log('PASS league conflict reasons, date fields and reuse after finalization and archive');
   // Reuse a template across seasons. The next January 31 is always within a year.
   const today = new Date();
   const year = today.getUTCFullYear() + (today.getUTCMonth() === 0 ? 0 : 1);

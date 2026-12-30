@@ -21,7 +21,7 @@ For seven days of Omaha cash results, request `/api/players/me/statistics/advanc
 Read the response under `data`. Use the resolved filters and dates returned with the report. Every completed response has these four sections.
 
 - **summary** contains totals and weighted rates for the whole selection.
-- **positions** has one row per observed position, including each row's sample sizes. Heads-up uses `BTN/SB` and `BB`. Other tables use `BTN`, `SB`, `BB`, and as applicable `UTG`, `UTG+1` through `UTG+3`, `LJ`, `HJ`, `CO`. Position follows the occupied seats at the deal. Older incomplete seat layouts can return `Unknown`.
+- **positions** has one row per observed position, including each row's sample sizes. Heads-up uses `BTN/SB` and `BB`. Other tables use `BTN`, `SB`, `BB`, and as applicable `UTG`, `UTG+1` through `UTG+3`, `LJ`, `HJ`, `CO`. Observed rows follow table order starting at the button. The combined order is `BTN`, `BTN/SB`, `SB`, `BB`, `UTG`, numbered UTG offsets, `LJ`, `HJ`, `CO`, `Unknown`. Position follows the occupied seats at the deal. Older incomplete seat layouts can return `Unknown`.
 - **streets** always contains flop, turn and river, in order. Each row contains its betting counts and aggression rates.
 - **trends** is chronological. Each row has inclusive `startDate` and `endDate`, the same metrics as the summary, and `cumulativeNetChips` and `cumulativeNetBigBlinds` from the beginning of the selection. Weeks start Monday UTC. Partial weeks and months stop at the requested boundaries. Empty periods carry the previous cumulative result forward.
 
@@ -48,6 +48,7 @@ Show percentages on a 0–100 scale. Use a dash for `null` when the denominator 
 | --- | --- |
 | `handsPlayed`, `handsWon`, `handsWonPercent` | Settled hands, hands receiving any pot share, and percentage of settled hands won. Split pots count as a win for each recipient. |
 | `netChips`, `netBigBlinds`, `bigBlindsPer100` | Awards minus settled contributions, the sum of each hand's net divided by its own big blind, and that sum times 100 divided by hands played. Uncalled returns are excluded. Tournament results measure playing chips only. Entry fees and prizes belong to separate reports. |
+| `handsWonPercent` | Percentage of all played hands won, including pot shares. |
 | `trackedHands` | Hands with a complete action log. Truncated logs contribute only to settlement and position totals. Compare with `handsPlayed` when showing coverage. |
 | `vpipHands`, `vpip` | Hands with a voluntary preflop payment and their percentage of tracked hands. Posting a blind or checking for free does not qualify. |
 | `pfrHands`, `pfr` | Hands with at least one preflop raise and their percentage of tracked hands. Multiple raises in a hand count once. |
@@ -57,15 +58,17 @@ Show percentages on a 0–100 scale. Use a dash for `null` when the denominator 
 | `flopsSeen`, `showdowns`, `showdownWins` | Tracked hands still live at the flop, reaching a revealed showdown, and receiving a share at showdown. |
 | `wentToShowdown`, `wonAtShowdown` | Percentage of flops seen that reached showdown and percentage of showdowns won. |
 
+The summary includes `checks`, `showdowns` and `showdownWins` alongside the rates. Both aggression metrics use manual **postflop** actions only.
+
 ## Refresh and errors
 
 Load when the player opens the dashboard or changes filters. Refresh after settlement. Keep only the latest request for the active account and filters. Responses are private and marked `no-store`. Private cards, identifiers of opponents, timing evidence and staff findings are absent.
 
 - **200** returns a complete report, including for a new account.
 - **202** returns `data.status = "preparing"` for unusually large uncached histories. Repeat the identical GET after the `Retry-After` interval, currently two seconds. Cancel on navigation. Do not show a partial graph.
-- **400** indicates invalid or repeated filters, an unsupported key, invalid dates or a range outside retention. A player ID cannot be supplied.
-- **401** requires a valid player session. Other players have no advanced report URL.
-- **429** shares the statistics limit of 30 requests per minute per account. Honor `Retry-After`.
+- **400** `INVALID_STATISTICS_QUERY` identifies `error.field`, including the repeated or unsupported key. Combining `days` with `startDate` identifies `days`. A reversed range identifies `startDate`. This indicates invalid or repeated filters, an unsupported key, invalid dates or a range outside retention. A player ID cannot be supplied.
+- **401** (string code `401`) requires a valid player session. Other players have no advanced report URL.
+- **429** `RATE_LIMIT_EXCEEDED` includes `error.retryAfter` in seconds. Basic and advanced player statistics share 30 requests per rolling 60 seconds across tabs, sessions and Workers. Invalid 400 requests consume a slot. Refusals do not extend the window. Public leaderboard reads use a separate IP budget. Replay has its own budget. Honor `Retry-After`.
 - **503** means the report is temporarily unavailable. Retry with backoff.
 
 The server reads completed receipts in batches of at most 500, with up to 12 batches per request. Daily counts are cached privately and reused across filters. Late receipts rebuild the affected day when needed. The ten-minute maintenance job expires old aggregates. This feature requires no D1 migration and makes no changes to hand settlement or existing leaderboard formulas.

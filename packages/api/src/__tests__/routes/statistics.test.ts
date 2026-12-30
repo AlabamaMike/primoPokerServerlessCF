@@ -15,7 +15,7 @@ describe('Statistics HTTP API', () => {
   const readScores = jest.fn()
   const env = {
     PROFILE_DO: namespace(jest.fn(async () => Response.json(profiles))),
-    LOBBY_COORDINATOR: namespace(readScores)
+    LOBBY_COORDINATOR: namespace(jest.fn(async (url,init) => url.endsWith('/statistics-limit') ? new Response(null,{status:204}) : readScores(url,init)))
   }
   beforeEach(() => {
     readScores.mockReset().mockImplementation(async (_, init) => {

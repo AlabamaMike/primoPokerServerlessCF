@@ -209,8 +209,9 @@ module.exports = async function inboxTests({ host, agent, api }) {
     await api('friends/' + quiet.id, d.token, null, 200, 'DELETE');
     assert(!(await page(b)).items.some(i => i.actorId === d.id));
     await api('auth/logout', b.token, {});
-    back.send('sync');
-    await until(() => back.finalCode === 4003, 'revoked session');
+    await frame(back,m=>m.payload?.code==='SESSION_REVOKED','logout delivery without client sync');
+    for(let i=0;i<360 && !back.finalCode;i++)await sleep(100);
+    assert.equal(back.finalCode,4003);
     assert(back.frames.some(m => m.payload?.code === 'SESSION_REVOKED'));
     console.log(
       'PASS quiet mode, disabled categories, request withdrawal and revoked session eviction'

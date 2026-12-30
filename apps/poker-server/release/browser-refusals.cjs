@@ -42,6 +42,12 @@ async function check(origin) {
     },
     token
   );
+  const outsiderName = 'outside'+crypto.randomUUID().slice(0,8);
+  const outsider = (await create('auth/register',{username:outsiderName,password:crypto.randomUUID()+'Aa1!',
+    email:outsiderName+'@example.invalid'})).tokens.accessToken;
+  const {id:clubId}=await create('clubs',{name:'Socket checks'},token);
+  const {id:clubEvent}=await create('tournaments',{clubId,name:'Browser test',buyIn:50,maxPlayers:2},token);
+  await create('tournaments/'+clubEvent+'/cancel',{},token);
   const executablePath = [
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
@@ -54,7 +60,7 @@ async function check(origin) {
     await page.goto(url.origin + '/api/health');
     assert.equal(new URL(page.url()).origin, url.origin);
     await page.evaluate(
-      async ({ token, tableId }) => {
+      async ({ token, tableId, clubEvent, outsider }) => {
         const board = await fetch('/api/players/me/challenges', {headers:{Authorization:'Bearer '+token}});
         if(!board.ok || !board.headers.get('cache-control')?.includes('no-store') || (await board.json()).data.stars!==0)
           throw Error('Invalid private challenge response in browser');
@@ -99,6 +105,11 @@ async function check(origin) {
           });
         await expectRefusal(notifications, [], 'INVALID_PROTOCOL', 4001);
         await expectRefusal(notifications, [protocol, 'bad'], 'AUTH_REQUIRED', 4001);
+        const room=(id,t)=>base+'/?browser=1&tableId='+id+'&token='+t;
+        await expectRefusal(room(tableId,'invalid'),[],'AUTH_REQUIRED',4001);
+        await expectRefusal(room(clubEvent,outsider),[],'TABLE_UNAVAILABLE',4000);
+        await expectRefusal(room(crypto.randomUUID(),token),[],'TABLE_UNAVAILABLE',4000);
+        await expectRefusal(room(clubEvent,token),[],'TOURNAMENT_CLOSED',4000);
         for (const number of [9, 2])
           await expectRefusal(table + '&table=' + number, [], 'INVALID_TABLE_NUMBER', 4000);
         const live = await Promise.all(
@@ -120,13 +131,14 @@ async function check(origin) {
         await expectRefusal(notifications, [protocol, token], 'CONNECTION_LIMIT', 4008);
         for (const ws of live) ws.close();
       },
-      { token, tableId }
+      { token, tableId, clubEvent, outsider }
     );
     console.log(
-      'PASS Chromium readable protocol, token, ninth connection and invalid board refusals'
+      'PASS Chromium readable protocol, token, private room, closed event, ninth connection and invalid board refusals'
     );
   } finally {
     await browser.close();
+    await create('clubs/'+clubId+'/archive',{},token);
   }
 }
 module.exports = check;

@@ -52,8 +52,8 @@ Create or edit the profile with [the profile API](frontend.md). Send an ordered 
 
 The response contains `data.featuredBadgeIds`. Send `{"badgeIds":[]}` to clear the selection. Each write replaces the selection. The normal profile editor cannot grant or pin badges.
 
-- Profiles start with an empty selection. A private profile retains the selection for its owner. Publishing a profile also publishes its selected badges, including any league badges chosen by the player.
-- Public profile reads include `featuredBadgeIds`. `GET /api/profiles/{playerId}/achievements` returns just those catalog entries, in order. No XP, dates, private totals, club identifiers or full collection are included.
+- `GET /api/profiles/me` can return a private placeholder without `createdAt`. Registering does not create a saved social profile. Save it with `PUT /api/profiles/me` before equipping badges or cosmetics. Profiles start with an empty selection. A private profile retains the selection for its owner. Publishing a profile also publishes its selected badges, including any league badges chosen by the player.
+- Public profile reads include `featuredBadgeIds`. `GET /api/profiles/{playerId}/achievements` returns an array directly under `data`, in showcase order. Private and missing profiles both return 404 `PROFILE_NOT_FOUND`. No XP, dates, private totals, club identifiers or full collection are included.
 - Deleting the profile removes its showcase. Creating a new profile starts with an empty showcase.
 - Handle 400 `INVALID_BADGES` for invalid, unknown, repeated or excess IDs, 401 for authentication, 404 `PROFILE_NOT_FOUND` for a missing editable profile and 409 `BADGE_LOCKED` for an unearned badge. A private or missing public profile returns 404. Retry a 503 after refreshing account state.
 
@@ -65,6 +65,6 @@ Listen on the [notification socket](phase-5a.md). A `progression` inbox item can
 {"xp":100,"level":2,"levelUp":true,"badges":["first-tournament","first-prize","tournament-winner"]}
 ```
 
-Season champion notices contain only `badges` and `levelUp`. Refresh progress on receipt and deduplicate by inbox item ID. Quiet time and the optional `inApp.progression` switch apply. New accounts default to enabled. Older clients can omit the key without resetting a prior opt-out. Notification delivery is best effort. The private progression read remains authoritative.
+Season champion notices contain only `badges` and `levelUp`. Refresh progress on receipt and deduplicate by inbox item ID. Quiet time and the optional `inApp.progression` switch apply. New accounts default to enabled. Older clients can omit the key without resetting a prior opt-out. Notification delivery is best effort. When progression is disabled the server skips the inbox item. Refresh manually after play. The private progression read remains authoritative. Retry 503 `PROGRESSION_UNAVAILABLE` with backoff.
 
 The lobby records progress in SQLite within the existing transaction for hand and tournament receipts. Previous cash totals and tournament finishes are included without sending historical alerts. D1 migration `0022_season_champions.sql` indexes the existing finalized standings. The staff notification report includes progression item volumes. Preserve the additive index and lobby storage on rollback.

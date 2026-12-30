@@ -1,6 +1,7 @@
 // Player-owned aggregates derived solely from completed, retained hands.
 // No cards, identifiers, action sequences or decision times enter a rollup.
 export const dayMs = 86400000;
+const positionOrder = ['BTN','BTN/SB','SB','BB','UTG','UTG+1','UTG+2','UTG+3','LJ','HJ','CO','Unknown'];
 const streets = ['flop', 'turn', 'river'] as const;
 type Street = (typeof streets)[number];
 type Seat = { id: string; seat?: number; paid: number; award: number };
@@ -228,7 +229,7 @@ export function buildReport(q: ReportQuery, days: Map<number, Day>) {
     endDate: utc(q.end),
     summary: metrics(total),
     positions: Object.entries(all.positions)
-      .sort(([a], [b]) => a.localeCompare(b))
+      .sort(([a], [b]) => positionOrder.indexOf(a) - positionOrder.indexOf(b))
       .map(([position, c]) => ({ position, ...metrics(c) })),
     streets: streets.map(street => ({ street, ...all[street], ...aggressionRates(all[street]) })),
     trends,

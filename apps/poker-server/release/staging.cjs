@@ -1151,6 +1151,7 @@ async function main() {
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);
   await require('./challenge-cases.cjs')({api,extraUser,spec});
   await require('./statistics-cases.cjs')({api,extraUser,spec});
+  await require('./stabilization-cases.cjs')({host,agent,api,extraUser});
   await browserWallet();
   await api('players/me', null, null, 401);
   const a = await user(),
@@ -1384,12 +1385,12 @@ async function checkRedeploy(expected) {
       assert.equal(stats.summary.handsPlayed,2);
       assert.equal(stats.summary.pfr,0);
       assert.equal(stats.summary.netChips,0);
-      assert.equal(stats.positions.length,2);
+      assert.deepEqual(stats.positions.map(row => row.position), ['BTN/SB', 'BB']);
       assert.equal(current.xp,10+5*current.totals.cashWins);
       assert.equal(current.achievements.find(x=>x.id==='first-hand').imported,!wasTracking);
     }
     console.log('PASS challenge rollout preserves existing XP and credits the first newly settled hand once');
-    console.log('PASS retained hand and first post-deploy hand counted once in advanced statistics');
+    console.log('PASS retained and post-deploy hands counted once with button-first position order');
     console.log('PASS pre-upgrade hand credited once, next hand earned XP and badge history preserved');
     await join(c);
     assert.equal((await state()).playerCount, 3);

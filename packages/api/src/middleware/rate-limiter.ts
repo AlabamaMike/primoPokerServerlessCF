@@ -2,6 +2,7 @@ import { IRequest } from 'itty-router';
 import { logger } from '@primo-poker/core';
 
 interface RateLimitConfig {
+  sharedStatistics?: boolean;
   windowMs: number;     // Time window in milliseconds
   maxRequests: number;  // Max requests per window
   keyGenerator?: (request: IRequest) => string; // Function to generate rate limit key
@@ -29,8 +30,24 @@ export class RateLimiter {
       this.cleanup();
       
       const key = this.getKey(request);
+      if (this.config.sharedStatistics && request.env) {
+        try {
+          const ns: DurableObjectNamespace = request.env.LOBBY_COORDINATOR;
+          // No raw player IDs or IPs in the transient statistics counters.
+          const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
+          const digest = Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+          const response = await ns.get(ns.idFromName('main-lobby')).fetch('https://internal/statistics-limit',
+            {method:'POST',body:digest});
+          if (response.status === 429) return response;
+          if (response.status !== 204) throw Error('Budget unavailable');
+          return;
+        } catch {
+          return Response.json({success:false,error:{code:'STATISTICS_UNAVAILABLE',
+            message:'Statistics temporarily unavailable'}},{status:503});
+        }
+      }
       const now = Date.now();
-      
+
       const entry = this.limits.get(key);
       
       if (!entry || entry.resetTime <= now) {
@@ -154,6 +171,7 @@ export const socialRateLimiter = new RateLimiter({
 });
 
 export const statisticsRateLimiter = new RateLimiter({
+  sharedStatistics: true,
   windowMs: 60 * 1000,       // 1 minute
   maxRequests: 30,           // 30 requests per minute for stats
   keyGenerator: (request) => {

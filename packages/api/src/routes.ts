@@ -1,4 +1,4 @@
-import { launchDigest, readLaunch, launchError } from '@primo-poker/persistence';
+import { disconnectSessions, launchDigest, readLaunch, launchError } from '@primo-poker/persistence';
 import { fillMissingNames, type EventNames } from './activity-names';
 import { z } from 'zod';
 import { directory } from './routes/player-directory';
@@ -406,6 +406,7 @@ export class PokerAPIRoutes {
     }
 
     await this.authManager.revokeSession(request.user.userId, request.user.sessionId);
+    await disconnectSessions(request.env?.LOBBY_COORDINATOR, request.user.userId, [request.user.sessionId]);
     return this.successResponse({ message: 'Logged out successfully' });
   }
 
@@ -565,7 +566,7 @@ export class PokerAPIRoutes {
       const gameTable = request.env.GAME_TABLES.get(durableObjectId);
       
       // Send create request to Durable Object
-      if(body.clubId!==undefined && !z.string().uuid().safeParse(body.clubId).success)return this.errorResponse('Invalid club',400);
+      if(body.clubId!==undefined && !z.string().uuid().safeParse(body.clubId).success)return this.errorResponse('Invalid club',400,'INVALID_CLUB_INPUT','clubId');
       const requestPayload = { config: configResult.data, clubId:body.clubId };
       logger.debug('Sending create request to Durable Object', { tableId });
       
@@ -891,6 +892,8 @@ export class PokerAPIRoutes {
       const result = TournamentTemplateSchema.extend({
         clubId:z.string().uuid().optional(),startsAt:z.string().datetime({offset:true}).optional()
       }).strict().safeParse(await req.json().catch(() => null));
+      if (!result.success && result.error.issues.some(issue=>issue.path[0]==='clubId'))
+        return this.errorResponse('Invalid club',400,'INVALID_CLUB_INPUT','clubId');
       if (!result.success || result.data.bigBlind > result.data.buyIn)
         return this.errorResponse('Invalid tournament settings', 400);
       const { clubId,buyIn, handsPerLevel, maxPlayers, seatsPerTable, minPlayers, startsAt, prizePercentages, ...settings } = result.data;

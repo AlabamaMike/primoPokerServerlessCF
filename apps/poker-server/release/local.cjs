@@ -24,7 +24,7 @@ print(json.dumps([row[0] for row in db.execute("SELECT sql FROM sqlite_master WH
 );
 const key = () => randomBytes(32).toString('hex');
 async function run() {
-  const mf = new Miniflare({
+  const options = {
     host: '127.0.0.1',
     port: 0,
     workers: [
@@ -68,10 +68,20 @@ async function run() {
       stdout.resume();
       stderr.resume();
     },
-  });
+  };
+  const playerWorker=options.workers[0];
+  const durableObjects=Object.fromEntries(Object.entries(playerWorker.durableObjects).map(([key,value])=>[
+    key,{...(typeof value==='string'?{className:value}:value),scriptName:'player'}
+  ]));
+  options.workers.push({...playerWorker,name:'replica',unsafeDirectSockets:[{host:'127.0.0.1',port:0}],durableObjects});
+  const mf=new Miniflare(options);
   try {
     const db = await mf.getD1Database('DB', 'player');
     await db.batch(statements.map(s => db.prepare(s)));
+    if(!process.argv.includes('--inbox-only')){
+      await require('./shared-statistics.cjs')(mf);
+      await require('./browser-refusals.cjs')(await mf.ready);
+    }
     if(!process.argv.includes('--inbox-only')) await require('./admin-cases.cjs')(
       await mf.ready,
       (sql, params) =>
@@ -92,7 +102,7 @@ async function run() {
     const proc = spawn(process.execPath, ['staging.cjs', 'local', (await mf.ready).port,...process.argv.slice(2)], {
       cwd: __dirname,
       stdio: 'inherit',
-      timeout: 210000,
+      timeout: 300000,
     });
     const [code] = await once(proc, 'exit');
     if (code !== 0) throw Error('Local Workers integration tests failed');

@@ -26,18 +26,29 @@ function resolver(zone: string) {
     return choices.find(t => local(t) >= wall)!;
   };
 }
-export function dates(schedule: Season['schedule']) {
+export class ScheduleError extends Error {
+  constructor(public readonly field: string) {
+    super('Invalid date range');
+  }
+}
+export function dates(schedule: Season['schedule'], now?: number) {
   const { firstLocal, endsOn, timeZone, frequency } = schedule;
   const start = new Date(firstLocal + 'Z'),
     last = new Date(endsOn + 'T00:00:00Z');
-  if (
-    start.toISOString().slice(0, firstLocal.length) !== firstLocal ||
-    last.toISOString().slice(0, 10) !== endsOn ||
-    endsOn < firstLocal.slice(0, 10) ||
-    +last - +start > 366 * day
-  )
-    throw Error('Invalid date range');
-  const instant = resolver(timeZone);
+  if (!Number.isFinite(+start) || start.toISOString().slice(0, firstLocal.length) !== firstLocal)
+    throw new ScheduleError('schedule.firstLocal');
+  let instant;
+  try {
+    instant = resolver(timeZone);
+  } catch {
+    throw new ScheduleError('schedule.timeZone');
+  }
+  const first = instant(+start);
+  if (!Number.isSafeInteger(first) || (now !== undefined && (first <= now || first > now + 366 * day)))
+    throw new ScheduleError('schedule.firstLocal');
+  if (!Number.isFinite(+last) || last.toISOString().slice(0, 10) !== endsOn ||
+      endsOn < firstLocal.slice(0, 10) || +last - +start > 366 * day)
+    throw new ScheduleError('schedule.endsOn');
   const starts: number[] = [];
   for (let i = 0; i <= 53; i++) {
     const next = new Date(start);
@@ -46,7 +57,7 @@ export function dates(schedule: Season['schedule']) {
       next.setUTCDate(Math.min(next.getUTCDate(), start.getUTCDate()));
     } else next.setUTCDate(start.getUTCDate() + i * (frequency === 'weekly' ? 7 : 14));
     if (next.toISOString().slice(0, 10) > endsOn) break;
-    const t = instant(+next);
+    const t = i === 0 ? first : instant(+next);
     if (!Number.isSafeInteger(t)) throw Error('Invalid local time');
     starts.push(t);
   }

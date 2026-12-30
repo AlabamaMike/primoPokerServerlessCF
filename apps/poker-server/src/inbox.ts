@@ -26,7 +26,9 @@ const integer = z.number().int().safe().positive();
 const uuid = z.string().uuid();
 const tableId = z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/);
 const invalid = () => failure(400, 'Invalid notification request', 'INVALID_INPUT');
-const block = `NOT EXISTS (SELECT 1 FROM block_list WHERE (blocker_id=i.player AND blocked_id=i.actor) OR (blocked_id=i.player AND blocker_id=i.actor))`;
+const block = `NOT EXISTS (SELECT 1 FROM block_list WHERE (blocker_id=i.player AND blocked_id=i.actor) OR (blocked_id=i.player AND blocker_id=i.actor))
+ AND (i.kind NOT GLOB 'club_*' OR NOT EXISTS(
+   SELECT 1 FROM poker_clubs c WHERE c.id=i.ref AND c.status='archived'))`;
 
 export function lobby(env: InboxEnv) {
   const ns = env.LOBBY_COORDINATOR;

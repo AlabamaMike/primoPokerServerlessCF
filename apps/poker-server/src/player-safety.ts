@@ -1,3 +1,4 @@
+import { disconnectSessions } from '@primo-poker/persistence';
 import { clubRoute } from './clubs';
 import { signal, inboxRoute, type InboxEnv } from './inbox';
 import { type MailEnv, send, notify } from './mail';
@@ -89,7 +90,7 @@ async function reset(env: Env, ctx: ExecutionContext, input: unknown) {
     WHERE c.digest=? AND c.purpose='reset' AND c.expires>? AND c.email=s.verified_email AND c.email=p.email) RETURNING id`
       )
       .bind(hash, salt, key, key, Date.now()),
-    db.prepare('DELETE FROM sessions WHERE player_id IN ' + affected).bind(hash, salt),
+    db.prepare('DELETE FROM sessions WHERE player_id IN ' + affected + ' RETURNING id').bind(hash, salt),
     db.prepare('DELETE FROM security_codes WHERE player IN ' + affected).bind(hash, salt),
     db
       .prepare('UPDATE player_security SET recovery_hash=NULL WHERE player IN ' + affected)
@@ -98,6 +99,8 @@ async function reset(env: Env, ctx: ExecutionContext, input: unknown) {
   const player = (result[0]?.results[0] as { id?: string } | undefined)?.id;
   if (typeof player !== 'string')
     return failure(400, 'Invalid or expired code', 'INVALID_OR_EXPIRED_CODE', 'code');
+  await disconnectSessions(env.LOBBY_COORDINATOR, player,
+    (result[1]!.results as {id:string}[]).map(row => row.id));
   ctx.waitUntil(
     signal(env, player, 'security', crypto.randomUUID(), null).catch(() =>
       console.warn('Security inbox unavailable')
@@ -122,7 +125,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
     });
   if (!post && req.method !== 'GET') return failure(405, 'Method not allowed');
   if (post && Number(req.headers.get('Content-Length') ?? Infinity) > 16384)
-    return failure(413, 'Request too large');
+    return failure(413, 'Request too large', 'PAYLOAD_TOO_LARGE');
   const read = () => req.json().catch(() => null);
   if (
     post &&
@@ -269,7 +272,8 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
         "DELETE FROM sessions WHERE player_id=? AND (?='all' OR (?='others' AND id<>?) OR id=?) RETURNING id"
       )
       .bind(id, target, target, payload.sessionId, target)
-      .all();
+      .all<{id:string}>();
+    await disconnectSessions(env.LOBBY_COORDINATOR, id, result.results.map(row => row.id));
     return success({ revoked: result.results.length });
   }
   if (post && ['account/verify', 'account/recovery-key'].includes(path)) {

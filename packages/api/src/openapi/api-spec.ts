@@ -273,7 +273,7 @@ export function generateOpenAPISpec(): string {
         }))
       },
       '400': {
-        description: 'Invalid table configuration',
+        description: 'Invalid table configuration. INVALID_CLUB_INPUT identifies field clubId.',
         schema: createApiResponseSchema(z.never())
       }
     }
@@ -621,7 +621,7 @@ export function generateOpenAPISpec(): string {
     description:'UTC days, Monday weeks and calendar quarters. End timestamps are exclusive. Rewards have no chip value.',
     tags:['Progression'],security:false,
     responses:{...ok('Challenge catalog',z.object({version:z.number(),objectives:z.array(objective),
-      cosmetics:z.array(cosmetic),milestones:z.array(milestone)})),400:{description:'No filters supported'}}
+      cosmetics:z.array(cosmetic),milestones:z.array(milestone)})),400:{description:'INVALID_CHALLENGE_QUERY. No filters supported.'}}
   });
   generator.addEndpoint('/api/players/me/challenges','get',{
     operationId:'playerChallenges',summary:'Private progress and automatically earned cosmetics',tags:['Progression'],
@@ -629,13 +629,13 @@ export function generateOpenAPISpec(): string {
     responses:{...ok('Current objectives and permanent collection',z.object({version:z.number(),stars:z.number(),
       nextMilestone:milestone.nullable(),inventory:z.array(z.object({id:z.string(),unlockedAt:z.number()})),
       objectives:z.array(objective.extend({current:z.number(),remaining:z.number(),completedAt:z.number().nullable()}))})),
-      400:{description:'No filters supported'},401:{description:'Player authentication required'},503:{description:'Progress unavailable'}}
+      400:{description:'INVALID_CHALLENGE_QUERY. No filters supported.'},401:{description:'Player authentication required'},503:{description:'PROGRESSION_UNAVAILABLE'}}
   });
   generator.addEndpoint('/api/profiles/me/cosmetics','put',{
     operationId:'equipCosmetics',summary:'Replace both profile slots with earned cosmetic IDs or null to clear',tags:['Progression'],
     requestBody:{schema:outfit},responses:{...ok('Equipped cosmetics',equipped),
-      400:{description:'Invalid selection or slot'},401:{description:'Player authentication required'},
-      404:{description:'Create a profile first'},409:{description:'Locked cosmetic'},503:{description:'Service unavailable'}}
+      400:{description:'INVALID_COSMETICS with field'},401:{description:'Player authentication required'},
+      404:{description:'PROFILE_NOT_FOUND. Create a profile first.'},409:{description:'Locked cosmetic'},503:{description:'Service unavailable'}}
   });
   generator.addEndpoint('/api/achievements','get',{
     operationId:'achievementCatalog',summary:'Badge definitions, level rules and XP weights',tags:['Progression'],security:false,
@@ -651,11 +651,11 @@ export function generateOpenAPISpec(): string {
   generator.addEndpoint('/api/profiles/me/badges','put',{
     operationId:'selectBadges',summary:'Replace up to three featured badges in order. Send an empty list to clear.',tags:['Progression'],
     requestBody:{schema:z.object({badgeIds:z.array(z.string()).max(3)})},responses:{...ok('Selection',featured),
-      400:{description:'Invalid selection'},404:{description:'Create a profile first'},409:{description:'Unowned badge'}}
+      400:{description:'Invalid selection'},404:{description:'PROFILE_NOT_FOUND. Create a profile first.'},409:{description:'Unowned badge'}}
   });
   generator.addEndpoint('/api/profiles/{id}/achievements','get',{
     operationId:'featuredAchievements',summary:'Only the badges featured on a public profile',security:false,
-    parameters:[param('id')],tags:['Progression'],responses:ok('Featured badges',z.array(badge))
+    parameters:[param('id')],tags:['Progression'],responses:{...ok('Featured badges',z.array(badge)),404:{description:'PROFILE_NOT_FOUND for missing or private profiles'}}
   });
   generator.addEndpoint('/api/profiles/me/achievements','get',{
     operationId:'myAchievements',summary:'All unlocked badges',tags:['Progression'],responses:ok('Earned badges',z.array(achievement))
@@ -670,7 +670,7 @@ export function generateOpenAPISpec(): string {
   generator.addEndpoint('/api/profiles/{id}','get',{
     operationId:'readPublicSocialProfile',summary:'Public profile with selected badges and cosmetics',tags:['Profiles'],
     parameters:[param('id')],security:false,responses:{...ok('Public profile',profile.merge(featured).merge(equipped)),
-      404:{description:'Missing or private profile'}}
+      404:{description:'PROFILE_NOT_FOUND for missing or private profiles'}}
   });
   generator.addEndpoint('/api/profiles/me','get',{
     operationId:'getMySocialProfile',summary:'Get my social profile',tags:['Profiles'],
@@ -685,16 +685,21 @@ export function generateOpenAPISpec(): string {
     operationId:'deleteMySocialProfile',summary:'Delete my social profile',tags:['Profiles'],
     responses:{200:{description:'Profile deleted'}}
   });
+  const socialPaging = {
+    parameters:[query('limit',z.number().int().min(1).max(100)),query('offset',z.number().int().min(0))],
+    description:'Omit both parameters for the full list. Offset alone selects up to 50. Invalid or repeated pagination returns INVALID_PAGINATION.',
+  };
+  const paginationError={400:{description:'INVALID_PAGINATION'}};
   const friends = z.array(z.object({userId:z.string(),username:z.string(),isOnline:z.boolean()}));
   generator.addEndpoint('/api/friends','get',{
     operationId:'getFriends',summary:'List friends with live table presence',tags:['Friends'],
-    responses:ok('Accepted friends',z.object({friends}))
+    ...socialPaging,responses:{...ok('Accepted friends',z.object({friends})),...paginationError}
   });
   for (const sent of [false,true]) {
     generator.addEndpoint('/api/friends/requests' + (sent ? '/sent' : ''),'get',{
       operationId:sent ? 'sentRequests':'incomingRequests',tags:['Friends'],
       summary:sent ? 'List outgoing requests':'List incoming requests',
-      responses:ok('Pending requests',z.object({requests:friends}))
+      ...socialPaging,responses:{...ok('Pending requests',z.object({requests:friends})),...paginationError}
     });
   }
   generator.addEndpoint('/api/friends/request','post',{
@@ -724,7 +729,7 @@ export function generateOpenAPISpec(): string {
     responses:{200:{description:'Matching players, excluding blocked accounts'}}
   });
   generator.addEndpoint('/api/blocks','get',{
-    operationId:'listBlocks',summary:'List blocked players',responses:{200:{description:'Blocked players'}}
+    operationId:'listBlocks',summary:'List blocked players',...socialPaging,responses:{...paginationError,200:{description:'Blocked players'}}
   });
   generator.addEndpoint('/api/blocks','post',{
     operationId:'blockPlayer',summary:'Block a player',requestBody:{schema:z.object({blockedId:z.string().uuid()})},
@@ -761,6 +766,11 @@ export function generateOpenAPISpec(): string {
     flopsSeen:z.number(),showdowns:z.number(),showdownWins:z.number(),
     wentToShowdown:fraction,wonAtShowdown:fraction
   };
+  const statisticsLimit = {
+    description:'RATE_LIMIT_EXCEEDED. Thirty reads per rolling minute across basic and advanced statistics, including invalid filters. The public leaderboard has a separate IP budget.',
+    headers:{'Retry-After':{description:'Seconds before retrying',schema:{type:'integer' as const}}},
+    schema:z.object({success:z.boolean(),error:z.object({code:z.enum(['RATE_LIMIT_EXCEEDED']),message:z.string(),retryAfter:z.number()})})
+  };
   const advancedFilters={
     format:z.enum(['cash','tournament']),gameType:z.enum(['all','texas_holdem','omaha']),
     scope:z.enum(['standard','club','all']),interval:z.enum(['day','week','month']),
@@ -773,7 +783,7 @@ export function generateOpenAPISpec(): string {
       'Use days (1–90) or startDate and optional endDate (inclusive YYYY-MM-DD in the most recent 90 UTC dates). '+
       'Weekly buckets begin Monday. Tournament chips exclude entry fees and prizes. VPIP and PFR are percentages of tracked hands. '+
       'Postflop aggression factor is bets plus raises divided by calls. Frequency is the percent of bets, raises, calls and folds that were bets or raises. '+
-      'All percentages use 0–100. Undefined rates are null. Truncated hands count only toward settlement metrics.',
+      'All percentages use 0–100. Undefined rates are null. Truncated hands count only toward settlement metrics. Positions follow BTN, BTN/SB, SB, BB, UTG, numbered UTG offsets, LJ, HJ, CO, Unknown. Only observed positions appear.',
     parameters:[...Object.entries(advancedFilters).map(([name,schema])=>query(name,schema)),query('days',z.number().int().min(1).max(90))],
     responses:{
       ...ok('Private statistics',z.object({...advancedFilters,version:z.number(),summary:z.object(metrics),
@@ -782,8 +792,8 @@ export function generateOpenAPISpec(): string {
         trends:z.array(z.object({startDate:z.string(),endDate:z.string(),...metrics,cumulativeNetChips:z.number(),cumulativeNetBigBlinds:z.number()}))
       })),
       202:{description:'Large history still preparing. Repeat the same GET after Retry-After seconds.',schema:createApiResponseSchema(z.object({status:z.enum(['preparing'])}))},
-      400:{description:'Invalid date, range or filter'},401:{description:'Player login required'},
-      429:{description:'Too many statistics requests'},503:{description:'Statistics temporarily unavailable'}
+      400:{description:'INVALID_STATISTICS_QUERY with field for invalid dates, ranges, duplicate or unsupported filters'},401:{description:'Player login required'},
+      429:statisticsLimit,503:{description:'Statistics temporarily unavailable'}
     }
   });
   generator.addEndpoint('/api/players/{id}/statistics','get',{
@@ -791,12 +801,12 @@ export function generateOpenAPISpec(): string {
     description:rates, parameters:[param('id'),...periods],
     responses:{...ok('Player statistics',z.object({playerId:z.string(),statistics:z.array(z.object({
       handsPlayed:z.number(),handsWon:z.number(),winnings:z.number()
-    }))})),403:{description:'Profile is private'}}
+    }))})),403:{description:'Profile is private'},429:statisticsLimit}
   });
   generator.addEndpoint('/api/leaderboards','get',{
     operationId:'leaderboards',summary:'Rank public players',tags:['Statistics'],security:false,
     description:rates, parameters:[...periods,query('limit',z.number()),query('offset',z.number()),query('sortOrder'),query('sortBy')],
-    responses:{200:{description:'Ranked players and pagination'}}
+    responses:{200:{description:'Ranked players and pagination'},400:{description:'INVALID_QUERY'},429:statisticsLimit}
   });
   const clubProfile = z.object({name:z.string().min(3).max(50),description:z.string().max(500).optional()});
   const clubPlayer = z.object({playerId:z.string().uuid()});
@@ -835,12 +845,16 @@ export function generateOpenAPISpec(): string {
       operationId:'leagueWrite'+action,summary:'Club manager action '+action,tags:['Leagues'],
       parameters:creation?[param('id')]:[param('id'),param('seasonId')],
       requestBody:{schema:action==='templates'?TournamentTemplateSchema:action==='seasons'?SeasonSchema:z.object({})},
-      responses:{200:{description:'League action committed'},400:{description:'Invalid settings'},403:{description:'Club manager required'},409:{description:'Season or template conflict'}}
+      responses:{200:{description:'League action committed'},400:{description:'INVALID_LEAGUE_INPUT with field'},403:{description:'Club manager required'},
+        409:action==='templates'?{description:'TEMPLATE_CONFLICT'}:{
+          description:'SEASON_CONFLICT. Only active and paused seasons reserve dates.',
+          schema:z.object({success:z.boolean(),error:z.object({code:z.enum(['SEASON_CONFLICT']),message:z.string(),
+            reason:z.enum(['TEMPLATE_MISSING','NAME_TAKEN','OVERLAP','SEASON_LIMIT','INVALID_TRANSITION','OPEN_GAMES','STATE_CHANGED'])})})}}
     });
   }
   generator.addEndpoint('/api/tables/{id}/close','post',{
     operationId:'closeClubTable',summary:'Close an empty club cash table as owner or manager',
-    parameters:[param('id')],responses:{200:{description:'Table closed'},409:{description:'Game is still open'}}
+    parameters:[param('id')],responses:{200:{description:'Table closed',schema:createApiResponseSchema(z.object({closed:z.boolean()}))},403:{description:'Club manager required'},404:{description:'Unavailable room'},409:{description:'Only an empty cash room without pending transfers can close'}}
   });
   const paging = [query('limit', z.number().int().min(1).max(50)), query('offset', z.number().int().min(0))];
   generator.addEndpoint('/api/tournaments','get',{
@@ -856,7 +870,7 @@ export function generateOpenAPISpec(): string {
       handsPerLevel:z.number().int().min(1).max(100).optional(),
       gameType:z.enum(['texas_holdem','omaha']).optional(),bettingStructure:z.enum(['no_limit','pot_limit']).optional(),
       bigBlind:z.number().int().min(2).optional(),timeBank:z.number().int().min(5).max(120).optional()})},
-    responses:{200:{description:'Registering tournament with tableId'},400:{description:'Invalid settings'}}
+    responses:{200:{description:'Registering tournament with tableId'},400:{description:'Invalid settings. INVALID_CLUB_INPUT identifies field clubId.'}}
   });
   generator.addEndpoint('/api/tournaments/{id}','get',{
     operationId:'getTournament',summary:'Read tournament status, seats, blinds and winner',security:false,
@@ -870,7 +884,7 @@ export function generateOpenAPISpec(): string {
     generator.addEndpoint('/api/tournaments/{id}/'+operation,'post',{
       operationId:operation+'Tournament',summary:operation+' during registration',parameters:[param('id')],
       ...(operation === 'remove' ? {requestBody:{schema:z.object({playerId:z.string().uuid()})}} : {}),
-      responses:{200:{description:'Updated tournament'},403:{description:'Creator required'},409:{description:'Registration conflict'}}
+      responses:{200:{description:'Updated tournament'},403:{description:'TOURNAMENT_FORBIDDEN for public events or CLUB_FORBIDDEN for club games'},409:{description:'Registration conflict'}}
     });
   }
   generator.addEndpoint('/api/players/me/hands','get',{

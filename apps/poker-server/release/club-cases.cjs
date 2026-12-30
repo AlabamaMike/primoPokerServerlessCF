@@ -139,6 +139,9 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
       throw Error('Missing club notification');
     }
     await received(m => m.type === 'notification_sync');
+    await op('update',a,{name:'Updated club'});
+    await received(m=>m.type==='club_changed'&&m.action==='update'&&m.clubId===id&&m.silent);
+    await op('update',a,{name});
     await op('role', a, { ...player(d), role: 'moderator' });
     await received(m => m.type === 'club_changed' && m.action === 'role' && m.clubId === id);
     frames.length = 0;
@@ -179,6 +182,8 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
     await request('clubs/join', d, { code: joinCode }, 404);
     await request(table, d, null, 404);
     await op('unban', b, player(d));
+    await received(m=>m.type==='club_changed'&&m.action==='unban'&&m.clubId===id);
+    await request(route,d,null,404);
     await op('invite', b, player(d));
     await op('accept', d);
     await request(table + '/join', d, { buyIn: 50 });
@@ -274,7 +279,14 @@ module.exports = async function clubCases({ origin, request, staff, roles, regis
   await op('transfer', a, player(b));
   await op('archive', a, {}, 403);
   await op('leave', a);
+  await op('announce',b,{message:'Closing for the season'});
+  assert(await has(c,'club_announcement'));
   await op('archive', b);
+  for(const u of [a,b,c]){
+    const inbox=await request('notifications',u);
+    assert(!inbox.items.some(i=>i.ref===id&&i.kind.startsWith('club_')));
+  }
+  console.log('PASS club update and unban notices, archived club inbox cleanup');
   await request(route, c, null, 404);
   assert((await staff(route, admin)).history.some(h => h.action === 'transfer'));
   // Use an isolated owner. No other player receives the test room notices.

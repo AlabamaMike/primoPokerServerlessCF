@@ -30,6 +30,7 @@ type Input = {
 type Dependencies = {
   wake: (at: number) => Promise<void>;
   defer: (p: Promise<unknown>) => void;
+  refresh: (player: string) => Promise<void>;
   notice: (
     player: string,
     kind: string,
@@ -76,8 +77,8 @@ export class Matchmaker extends MatchPool {
   }
   private clean(now: number) {
     for (const t of this.expired(now))
-      if (t.room)
-        this.tools.defer(this.tools.notice(t.player, 'offer_expired', t.room, { ticketId: t.id }));
+      if (!t.room) this.changed(t.player);
+      else this.tools.defer(this.tools.notice(t.player, 'offer_expired', t.room, { ticketId: t.id }));
   }
   private dispatch(room: string, route: string, player: string, data: object) {
     const ns = this.env.GAME_TABLES;
@@ -95,6 +96,7 @@ export class Matchmaker extends MatchPool {
       job.key
     ).rowsWritten;
     // If the source seat never changed, a retry should not generate a move alert.
+    if (changed && !job.source) this.changed(job.player);
     if (changed && job.source && 'state' in result && result.state !== 'cancelled') {
       this.tools.defer(
         this.tools.notice(job.player, 'table_move', job.room, {
@@ -190,7 +192,10 @@ export class Matchmaker extends MatchPool {
     }
     return new Response(null, { status: 204 });
   }
-  private snapshot(player: string) {
+  private changed(player: string) {
+    this.tools.defer(this.tools.refresh(player));
+  }
+  private snapshot(player: string, consolidation?: { tableId: string; enabled: boolean | null }) {
     const ticket = this.ticket(player),
       job = this.latest(player);
     let current = null;
@@ -218,6 +223,7 @@ export class Matchmaker extends MatchPool {
       };
     }
     return success({
+      consolidation,
       preferences: this.prefs(player),
       ticket: current,
       lastMatch: job ? publicJob(job) : null,
@@ -252,13 +258,14 @@ export class Matchmaker extends MatchPool {
     );
     return { player, key, room, source, intent, created, result: null };
   }
-  private async seat(j: Job, p: MatchTerms, username: string) {
+  private async seat(j: Job, p: MatchTerms, username: string, requireOpponent = false) {
     try {
       const response = await this.dispatch(j.room, 'match/in', j.player, {
         ...p,
         username,
         key: j.key,
         source: j.source,
+        requireOpponent,
       });
       if (response.ok) {
         const { position } = await response.json<{ position: { seat: number } }>();
@@ -305,7 +312,16 @@ export class Matchmaker extends MatchPool {
     this.clean(now);
     this.pump(now);
     try {
-      if (action === 'status') return this.snapshot(player);
+      if (action === 'status') {
+        if (!body.tableId) return this.snapshot(player);
+        const tableId = body.tableId;
+        const listed = this.sql.exec('SELECT 1 FROM listings WHERE id=?', tableId).toArray().length;
+        if (!listed) return this.snapshot(player, {tableId, enabled:null});
+        const res = await this.dispatch(tableId, 'match/status', player, {});
+        if (!res.ok) return unavailable();
+        const {enabled} = await res.json<{enabled:boolean|null}>();
+        return this.snapshot(player, {tableId,enabled});
+      }
       const prefs = this.prefs(player);
       const terms = {
         ...prefs,
@@ -339,6 +355,7 @@ export class Matchmaker extends MatchPool {
           player,
           JSON.stringify(terms)
         );
+        this.changed(player);
         return this.snapshot(player);
       }
       if (action === 'cancel') {
@@ -348,6 +365,7 @@ export class Matchmaker extends MatchPool {
           body.ticketId!
         ).rowsWritten;
         if (!n) return conflict();
+        this.changed(player);
         this.pump(now);
         return this.snapshot(player);
       }
@@ -356,6 +374,7 @@ export class Matchmaker extends MatchPool {
           enabled: body.enabled,
         });
         if (!res.ok) return res.status === 404 ? unavailable() : conflict();
+        this.changed(player);
         return success({ tableId: body.tableId, enabled: body.enabled });
       }
       const key = body.idempotencyKey ?? body.ticketId;
@@ -400,11 +419,12 @@ export class Matchmaker extends MatchPool {
       const rooms = this.listings(at);
       if (action === 'quick-seat') {
         const room = pick(rooms, this.counts(at), player, terms);
-        if (!room) return unavailable();
+        if (!room?.playerCount) return unavailable();
         return this.seat(
           this.begin(player, key!, room.id, null, terms, fingerprint),
           terms,
-          username
+          username,
+          true
         );
       }
       if (action !== 'queue') return conflict();
@@ -432,6 +452,7 @@ export class Matchmaker extends MatchPool {
         start + 30 * minute
       );
       this.pump(at);
+      this.changed(player);
       if (!body.tableId && start <= at && !this.ticket(player)?.room)
         this.tools.defer(this.tools.wake(at + 100));
       return this.snapshot(player);

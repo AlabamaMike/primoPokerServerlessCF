@@ -1,5 +1,7 @@
 # Staff console
 
+[Phase 7F public launch preparation](phase-7f.md) covers the launch review and nine frontend observations, including seat arrival, consent and lobby filtering.
+
 [Phase 7B analytics and beta operations](phase-7b.md) covers authenticated feedback, admin reporting, cost scenarios and operational alerts.
 
 [Phase 6A game integrity](phase-6a.md) covers the staff review queue, replay, alert thresholds and scan costs.

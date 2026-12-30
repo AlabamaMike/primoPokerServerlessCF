@@ -1158,7 +1158,7 @@ async function main() {
   await require('./ranking-cases.cjs')({host,api,spec,extraUser});
   await require('./statistics-cases.cjs')({api,extraUser,spec});
   await require('./stabilization-cases.cjs')({host,agent,api,extraUser});
-  const verifyExpiry=await require('./matchmaking-cases.cjs')({host,api,extraUser,connect,wait,pause});
+  const verifyExpiry=await require('./matchmaking-cases.cjs')({host,agent,api,extraUser,connect,wait,pause});
   await browserWallet();
   await api('players/me', null, null, 401);
   const a = await user(),

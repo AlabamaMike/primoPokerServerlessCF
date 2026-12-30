@@ -208,7 +208,7 @@ function advance(t: Table, seat: number) {
 export function startHand(t: Table) {
   if (running(t)) return false
   delete t.nextHand
-  const players = ordered(t).filter(p => (!!t.tournament || !p.disconnectAt) && !p.leaving && p.chips > 0)
+  const players = ordered(t).filter(p => (!!t.tournament || (!p.disconnectAt && !p.awaitingArrival)) && !p.leaving && p.chips > 0)
   if (players.length < 2 || players.some(p => !p.holdId)) return false
   const dealer = after(players, t.buttonPosition)
   t.buttonPosition = dealer.position!.seat

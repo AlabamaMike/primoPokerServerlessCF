@@ -57,6 +57,15 @@ module.exports = async function consoleCheck(ops, account, player) {
     const csv=require('node:fs').readFileSync(await file.path(),'utf8');
     assert(csv.includes('UTC date')&&csv.includes(lastDay)&&!csv.includes(player));
     console.log('PASS Chromium admin analytics chart, date selection and aggregate CSV download');
+    await click('Launch Review');
+    await page.getByRole('heading',{name:'Public launch assessment'}).waitFor({timeout:30000});
+    assert(await page.getByRole('button',{name:'Record ready'}).isDisabled());
+    await click('Record hold');
+    await page.getByText('Enter a reason for the launch review.',{exact:true}).waitFor();
+    const [evidence]=await Promise.all([page.waitForEvent('download'),click('Download evidence')]);
+    const report=JSON.parse(require('node:fs').readFileSync(await evidence.path(),'utf8'));
+    assert(report.blockers.length && !report.history && !JSON.stringify(report).includes(player));
+    console.log('PASS Chromium launch review, disabled approval and aggregate evidence download');
     await click('Launch Controls');
     await page.getByText('Policy history',{exact:true}).waitFor();
     await page.getByLabel('Daily limit').fill('123');

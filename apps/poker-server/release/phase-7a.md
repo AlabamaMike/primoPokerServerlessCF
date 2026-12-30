@@ -30,12 +30,12 @@ Read [public status](https://primo-poker-server.alabamamike.workers.dev/api/stat
 
 Timestamps are Unix milliseconds. Maintenance is null outside a scheduled or active window. Render the message as plain text. Anchor a countdown to serverTime plus elapsed time since the response. The same revision can transition to active and back to null. Ignore older snapshots using revision and then serverTime. Keep action clocks, hand results, state sync and settlement visible while a hand is in flight. Refresh the wallet when the player stands up. A tournament may remain running while waiting for the next deal.
 
-For `POST /api/auth/register`, add `inviteCode` to the existing JSON when supplied. It must contain exactly 32 lowercase hexadecimal characters. Never put it in a URL or telemetry. Omit the key when unused. Open mode accepts optional codes, invite mode requires one and closed mode rejects all new registrations. Sign-in and account recovery remain available. A failed insert does not spend a use.
+For `POST /api/auth/register`, add `inviteCode` to the existing JSON when supplied. It must contain exactly 32 lowercase hexadecimal characters. Never put it in a URL or telemetry. Omit the key when unused. Open mode ignores empty or unusable codes and redeems valid ones, invite mode requires one and closed mode rejects all new registrations. Sign-in and account recovery remain available. A failed insert does not spend a use.
 
 | HTTP | error.code | Client behavior |
 | --- | --- | --- |
 | 403 | INVITE_REQUIRED | Request a code. |
-| 403 | INVITE_INVALID | Ask for a new code. Expired, revoked and exhausted codes have the same response. |
+| 403 | INVITE_INVALID | In invite mode, ask for a new code. Expired, revoked and exhausted codes have the same response. |
 | 403 | REGISTRATION_CLOSED | Hide signup. Keep sign-in available. |
 | 409 | REGISTRATION_LIMIT | Registration capacity resets at midnight UTC. |
 | 409 | STATUS_CHANGED | Reload status before resubmitting. |

@@ -14,7 +14,7 @@ export type MatchSeat = {
   key?: string | undefined;
   movable?: { hold: string; chips: number } | undefined;
 };
-export type MatchRequest = MatchTerms & { key: string; source?: string };
+export type MatchRequest = MatchTerms & { key: string; source?: string; requireOpponent?: boolean };
 export function fitsTable(
   c: Pick<
     MatchTerms,

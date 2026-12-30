@@ -10,7 +10,7 @@ Primo Poker is moving from controlled beta access toward public launch. Use this
 | 7C | Matchmaking and table liquidity | Complete | [Guide](apps/poker-server/release/phase-7c.md) · [#234](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/234) |
 | 7D | Engagement and player retention | Complete | [Guide](apps/poker-server/release/phase-7d.md) · [#235](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/235) |
 | 7E | Competitive rankings and seasons | Complete | [Guide](apps/poker-server/release/phase-7e.md) · [#236](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/236) |
-| 7F | Public launch preparation | Next | Follows 7E |
+| 7F | Public launch preparation | In verification | [Guide](apps/poker-server/release/phase-7f.md) |
 
 ## Release history
 

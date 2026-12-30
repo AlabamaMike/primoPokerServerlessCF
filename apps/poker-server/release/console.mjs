@@ -91,7 +91,7 @@ async function show(account){
  $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
  for(const name of ['Tables','Players','Hands',
  ...(['admin','moderator'].includes(role)?['Cases']:[]),
- ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Analytics','Operations','Costs','Launch Controls']:[])])
+ ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Analytics','Operations','Costs','Launch Review','Launch Controls']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
 }
@@ -354,6 +354,54 @@ function analyticsView(r,ops){
  }else out.append(node('p','Cost and alert data unavailable. Check Operations.'));
 }
 
+function launchReview(r){
+ const out=$('rows'),s=r.signals;
+ out.replaceChildren();$('stamp').textContent=when(r.checkedAt);
+ out.append(node('h2','Public launch assessment'),node('p','Recording a decision leaves player access and launch controls unchanged. A ready decision lasts up to 24 hours. Refresh before rollout.'));
+ cards(out,{'Assessment':r.status.toUpperCase(),'Environment':r.environment,'Worker':r.version,'Policy revision':r.policyRevision,'Registration':r.registration,'Daily signups':s.registered+' / '+(r.limits.daily??'∞'),'Seated players':s.concurrent+' / '+(r.limits.concurrent??'∞'),'Admin MFA':s.enrolled+' / '+s.administrators,'Unresolved cases':s.cases});
+ const proof=r.release;
+ grid(out,['Live check','Result'],[
+   ['Staging verification',s.releaseVerified?'Passed · '+when(proof.verified)+' · run '+proof.run:'Pending for this build'],
+   ['Wallet reconciliation',s.wallet?'Passed':'Investigate'],
+   ['Tables and tournaments',s.games?'Passed':'Investigate'],
+   ['Recovery checks',s.backups?'Passed':'Investigate'],
+   ['Last Operations snapshot',when(s.snapshot)]
+ ]);
+ for(const [title,list] of [['Blockers',r.blockers],['Warnings',r.warnings]]){
+   out.append(node('h3',title+' ('+list.length+')'));
+   for(const text of list)out.append(node('p',text))
+ }
+ out.append(button('Download evidence',()=>{
+   const {history,previous,...safe}=r;
+   const url=URL.createObjectURL(new Blob([JSON.stringify(safe,null,2)],{type:'application/json'}));
+   const a=node('a','');a.href=url;a.download='launch-'+r.environment+'-'+r.version+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000)
+ }),node('h2','Operator checklist'));
+ const controls={};
+ for(const [key,title] of Object.entries({
+   frontend:'Player sign-in, cash games, tournaments and mobile reconnect verified',
+   compliance:'Public terms, privacy and responsible play reviewed',
+   support:'Support, moderation and incident contacts staffed',
+   rollback:'Rollback versions, recovery evidence and stop criteria confirmed',
+   alerts:'Costs, remaining capacity and all warnings reviewed'
+ })){
+   const label=node('label',''),box=node('input','');box.type='checkbox';
+   controls[key]=box;label.append(box,document.createTextNode(' '+title));out.append(label,node('br',''))
+ }
+ const reason=node('input','');reason.maxLength=300;reason.placeholder='Reason for decision';reason.setAttribute('aria-label','Reason for decision');
+ const save=async decision=>{
+   if(reason.value.trim().length<3)throw Error('Enter a reason for the launch review.');
+   const checklist=Object.fromEntries(Object.entries(controls).map(([key,box])=>[key,box.checked]));
+   if(decision==='ready'&&!Object.values(checklist).every(Boolean))throw Error('Complete every checklist item.');
+   if(!confirm('Record '+decision+' for '+r.environment+' build '+r.version+'?'))return;
+   const {version,previous,proof,policyRevision,warnings}=r;
+   await api('admin/launch-review',{decision,reason:reason.value,checklist,version,previous,proof,policyRevision,warnings});
+   if(tab==='Launch Review'&&role==='admin')await refresh()
+ };
+ const approve=button('Record ready',()=>save('ready'));approve.disabled=!!r.blockers.length;
+ out.append(reason,button('Record hold',()=>save('hold')),approve,node('h2','Recent decisions'));
+ grid(out,['Time','Build','Policy','Decision','Reason'],r.history.map(h=>[when(h.created),h.version,h.policyRevision,h.decision,h.reason]))
+}
+
 function launchView(r){
  const out=$('rows'),p=r.policy,version=r.status.revision;
  out.replaceChildren();
@@ -444,7 +492,7 @@ function launchView(r){
 }
 
 function openTab(name){
- $('search').disabled=$('pager').hidden=['Analytics','Operations','Costs','Security','Launch Controls'].includes(name);
+ $('search').disabled=$('pager').hidden=['Analytics','Operations','Costs','Security','Launch Review','Launch Controls'].includes(name);
  tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables'||$('search').disabled;
  $('search').placeholder=name==='Clubs'?'Club ID':name==='Players'?'Username or player ID':name==='Cases'?'Case or player ID':['Integrity','Ledger','Audit'].includes(name)?'Player ID':'Hand, player or table ID';
  $('title').textContent=name==='Tables'?'Tables and tournaments':name==='Hands'?'Hand history':name==='Audit'?'Audit log':name;
@@ -465,6 +513,7 @@ async function refresh(){
    if(ticket===seq&&role==='admin')analyticsView(r,ops);
    return
  }
+ if(tab==='Launch Review'){const r=await api('admin/launch-review');if(ticket===seq&&role==='admin')launchReview(r);return}
  if(tab==='Launch Controls'){const r=await api('admin/launch');if(ticket===seq&&role==='admin')launchView(r);return}
  if(tab==='Security'){
    const status=await api('admin/mfa');

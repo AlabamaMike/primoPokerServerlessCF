@@ -38,6 +38,7 @@ export class LobbyDirectory extends Directory {
     super(state);
     this.matches=new Matchmaker(this.sql,env,{
       wake:at=>this.wakeLaunch(at),defer:p=>this.defer(p),
+      refresh:player=>this.push(player,false,undefined,{type:'matchmaking_changed',kind:'refresh'}),
       notice:async(player,kind,room,details)=>{
         const event=crypto.randomUUID();
         const saved=await this.env.DB.prepare(`INSERT OR IGNORE INTO player_inbox(player,kind,event,ref,detail,created)

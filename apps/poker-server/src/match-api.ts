@@ -37,9 +37,14 @@ export async function matchRoute(req: Request, env: InboxEnv, player: string, pa
     return failure(404, 'Unknown matchmaking action', 'MATCH_NOT_FOUND');
   if (req.method !== (action === 'status' ? 'GET' : 'POST'))
     return failure(405, 'Unsupported method');
-  if (new URL(req.url).search)
-    return failure(400, 'Invalid matchmaking query', 'INVALID_MATCH_INPUT');
   let body: unknown = {};
+  const url = new URL(req.url);
+  if (url.search) {
+    const tableId = url.searchParams.get('tableId');
+    if (action !== 'status' || [...url.searchParams].length !== 1 || !uuid.safeParse(tableId).success)
+      return failure(400, 'Invalid matchmaking query', 'INVALID_MATCH_INPUT', 'tableId');
+    body = { tableId };
+  }
   if (action !== 'status') {
     const parsed = inputs[action as keyof typeof inputs].safeParse(
       await req.json().catch(() => null)

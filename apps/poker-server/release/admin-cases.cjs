@@ -184,6 +184,26 @@ module.exports = async function adminCases(
       await staff('operations/rehearsal',member,{},403);
       await staff('operations/policy', member, {}, 403);
     }
+    for(const account of [moderator,finance,auditor]){
+      await staff('launch-review',account,null,403);
+      await staff('launch-review',account,{},403);
+    }
+    await staff('launch-review',admin,{},400);
+    const beforeReview=await staff('launch-review',admin);
+    const {previous,proof,version,policyRevision,warnings}=beforeReview;
+    assert.equal(beforeReview.status,'blocked');
+    const decision={previous,proof,version,policyRevision,warnings,decision:'hold',reason,
+      checklist:{frontend:false,compliance:false,support:false,rollback:false,alerts:false}};
+    await staff('launch-review',admin,{...decision,decision:'ready'},409);
+    await staff('launch-review',admin,{...decision,policyRevision:policyRevision+1},409);
+    const recorded=await staff('launch-review',admin,decision);
+    await staff('launch-review',admin,decision,409);
+    const afterReview=await staff('launch-review',admin);
+    assert.equal(afterReview.previous,recorded.id);
+    assert.equal(afterReview.history[0].decision,'hold');
+    assert.equal(afterReview.policyRevision,policyRevision);
+    assert((await staff('audit',admin)).some(a=>a.action==='launch/decision'&&a.target===recorded.id));
+    console.log('PASS admin launch review, role separation, blockers, audited hold and stale decision rejection');
     await staff('operations?month=not-a-month', admin, null, 400);
     await staff('operations/policy', admin, { budget: -1 }, 400);
     if(ops.hostname!=='127.0.0.1')assert((await staff('operations/checkpoint',admin,{})).checked);

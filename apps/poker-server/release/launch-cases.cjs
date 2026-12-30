@@ -62,6 +62,13 @@ module.exports = async function launchCases({
       400
     );
     await change({ action: 'invite', cohort: 'test', maxUses: 1, expires: Date.now() - 1000 }, 400);
+    await signup('', 200);
+    await signup('f'.repeat(32), 200);
+    const optional = await issue(1);
+    await signup(optional.code, 200);
+    await signup(optional.code, 200);
+    assert.equal((await staff('launch?invite=' + optional.id, admin)).length, 1);
+    console.log('PASS open registration ignores empty, unknown and spent invites and redeems a valid code once');
     await publish({ registration: 'closed' });
     assert.equal((await signup(null, 403)).code, 'REGISTRATION_CLOSED');
     const audit = await staff('audit', admin);

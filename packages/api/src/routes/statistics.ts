@@ -69,10 +69,14 @@ async function read(req: IRequest, env: Env = req.env) {
     else params[k] = v;
   });
   const parsed = StatsQuerySchema.safeParse(params);
-  if (!parsed.success) return error('Invalid statistics query', 400, 'INVALID_QUERY');
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const field = issue?.code === 'unrecognized_keys' ? issue.keys[0] : issue?.path[0];
+    return error('Invalid statistics query', 400, 'INVALID_QUERY', String(field ?? 'query'));
+  }
   const query = parsed.data;
   const { start, end } = range(query);
-  if (start > end) return error('Invalid period');
+  if (start > end) return error('Invalid period', 400, 'INVALID_QUERY', 'endDate');
   const period = query.period ?? 'all_time',
     gameType = query.gameType ?? 'all';
   try {

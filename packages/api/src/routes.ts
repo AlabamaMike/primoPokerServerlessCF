@@ -226,9 +226,10 @@ export class PokerAPIRoutes {
         if(blocked)return this.errorResponse(blocked.message,blocked.status,blocked.code);
         if(policy.registration==='closed')return this.errorResponse('Registration is closed',403,'REGISTRATION_CLOSED');
         if(policy.registration==='invite'&&!body.inviteCode)return this.errorResponse('Invitation required',403,'INVITE_REQUIRED');
-        if(body.inviteCode!==undefined && (typeof body.inviteCode!=='string'||!/^[a-f0-9]{32}$/.test(body.inviteCode)))
+        const validFormat = typeof body.inviteCode==='string' && /^[a-f0-9]{32}$/.test(body.inviteCode);
+        if((body.inviteCode!=null && typeof body.inviteCode!=='string') || (policy.registration==='invite' && !validFormat))
           return this.errorResponse('Invalid or unavailable invitation',403,'INVITE_INVALID');
-        const digest=body.inviteCode?await launchDigest(body.inviteCode):null;
+        const digest=validFormat?await launchDigest(body.inviteCode!):null;
         // Hash the password
         const { hash: passwordHash, salt: passwordSalt } = await PasswordManager.hashPassword(body.password);
 
@@ -245,9 +246,9 @@ export class PokerAPIRoutes {
           WHEN ? IS NOT NULL AND NOT EXISTS(SELECT 1 FROM launch_invites i WHERE digest=?
             AND revoked IS NULL AND expires>? AND (SELECT COUNT(*) FROM launch_redemptions WHERE invite=i.id)<max_uses)
             THEN 'INVITE_INVALID' ELSE 'OK' END decision`;
-        const m=policy.maintenance;
+        const m=policy.maintenance, checkedAt=Date.now();
         const params=[status.revision,m?.start??null,m?.start??null,m?.end??null,
-          policy.registrationsPerDay,policy.registrationsPerDay,digest,digest,Date.now()];
+          policy.registrationsPerDay,policy.registrationsPerDay,policy.registration==='invite'?digest:null,digest,checkedAt];
         const stmt = db.prepare(`
           INSERT INTO players (id, username, email, password_hash, password_salt, chip_count, status, is_dealer, time_bank, created_at, updated_at)
           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -274,8 +275,9 @@ export class PokerAPIRoutes {
         );
         const [decision,inserted]=await db.batch([db.prepare(gate).bind(...params),insert,
           ...(digest?[db.prepare(`INSERT INTO launch_redemptions(player,invite,redeemed)
-          SELECT ?,id,? FROM launch_invites WHERE digest=? AND EXISTS(SELECT 1 FROM players WHERE id=?)`)
-            .bind(playerId,Date.now(),digest,playerId)]:[])]);
+          SELECT ?,i.id,? FROM launch_invites i WHERE i.digest=? AND EXISTS(SELECT 1 FROM players WHERE id=?)
+            AND i.revoked IS NULL AND i.expires>? AND (SELECT COUNT(*) FROM launch_redemptions WHERE invite=i.id)<i.max_uses`)
+            .bind(playerId,checkedAt,digest,playerId,checkedAt)]:[])]);
         const code=String((decision!.results[0] as {decision:string}).decision);
         if(code==='STATUS_CHANGED')return this.errorResponse('Refresh service status and retry',409,code);
         if(code==='MAINTENANCE')return this.errorResponse('Maintenance in progress',503,code);

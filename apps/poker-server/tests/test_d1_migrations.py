@@ -32,6 +32,18 @@ class MigrationTest(unittest.TestCase):
         """)
         self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
 
+    def test_launch_review_retry_preserves_evidence_and_players(self):
+        self.upgrade()
+        db = self.db
+        db.execute("INSERT INTO launch_proofs VALUES(1,'p','build',1,'run','{}')")
+        db.execute("INSERT INTO launch_reviews VALUES(1,'r',2,'staff','hold','reason','build',0,'p','{}','{}')")
+        db.executescript((MIGRATIONS / "0026_launch_review.sql").read_text())
+        self.assertEqual(db.execute("SELECT decision FROM launch_reviews JOIN launch_proofs ON proof=launch_proofs.id").fetchone(), ('hold',))
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM players").fetchone(), (2,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("UPDATE launch_reviews SET decision='publish'")
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_league_calendar_is_retryable_and_scoped(self):
         self.upgrade()
         db = self.db

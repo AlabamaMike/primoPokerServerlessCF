@@ -220,3 +220,89 @@ test('enhanced table recovery checkpoints state and reattaches a user', async ()
   expect(updated.messages.at(-1).type).toBe('reconnected');
   expect((await (await call('/recovery-status')).json()).gracePeriods).toEqual([]);
 });
+
+describe('public cash matching', () => {
+  const claim = {
+    ...config,
+    buyIn: 100,
+    key: crypto.randomUUID(),
+    username: 'Player',
+    autoConsolidate: true,
+  };
+  test('a reserved offer excludes direct joins and seat reservations before any hold', async () => {
+    const { game, directory, create, open, send, call } = room();
+    await create();
+    game.env.ENVIRONMENT = 'test';
+    const one = await open(a);
+    directory.mockImplementation(
+      async url =>
+        new Response(null, { status: String(url).endsWith('/matches/admit') ? 409 : 204 })
+    );
+    expect((await call(a, '/join', { buyIn: 100 })).status).toBe(409);
+    expect((await send(one, 'reserve_seat', { seatIndex: 1 })).type).toBe('seat_unavailable');
+    expect(game.state.players.size).toBe(0);
+    expect(game.state.seatReservations.size).toBe(0);
+    expect((await call(a, '/match/in', claim)).status).toBe(409);
+    directory.mockImplementation(async () => new Response(null, { status: 204 }));
+    expect((await send(one, 'reserve_seat', { seatIndex: 1 })).type).toBe('seat_reserved');
+    expect((await call(a, '/match/in', claim)).ok).toBe(true);
+    expect(game.state.players.get(a)).toMatchObject({ matchKey: claim.key, autoConsolidate: true });
+    expect(
+      directory.mock.calls.some(
+        ([url, init]) =>
+          String(url).endsWith('/matches/admit') && JSON.parse(init.body).key === claim.key
+      )
+    ).toBe(true);
+  });
+  test('only public compatible tables can receive a transfer, with rechecks at admission', async () => {
+    const { call, create, game } = room();
+    const hidden = room();
+    await hidden.create({ isPrivate: true });
+    expect((await hidden.call(a, '/match/in', claim)).status).toBe(404);
+    await create();
+    expect((await call(null, '/match/in', claim)).status).toBe(404);
+    expect((await call(a, '/match/unknown', claim)).status).toBe(404);
+    expect((await call(a, '/match/check', claim)).status).toBe(409);
+    const move = { ...claim, source: 'previous' };
+    expect((await call(a, '/match/in', move)).status).toBe(409);
+    await call(b, '/join', { buyIn: 100 });
+    for (const change of [
+      { smallBlind: 1 },
+      { bigBlind: 20 },
+      { maxPlayers: 3 },
+      { gameType: 'omaha' },
+      { bettingStructure: 'pot_limit' },
+      { buyIn: 9 },
+      { buyIn: 1001 },
+    ]) {
+      expect((await call(a, '/match/in', { ...claim, ...change })).status).toBe(409);
+    }
+    expect((await call(b, '/match/check', claim)).status).toBe(409);
+    expect((await call(a, '/match/check', claim)).status).toBe(204);
+    expect((await call(a, '/match/in', move)).ok).toBe(true);
+    expect(game.state.players.get(a).disconnectAt).toBeGreaterThan(Date.now());
+    expect(game.state.game).toBeFalsy();
+  });
+  test('source rechecks stack, hold, consent, session and sole occupancy before release', async () => {
+    const { game, create, call, open } = room();
+    await create();
+    const peer = await open(a),
+      watcher = await open(c);
+    await call(a, '/join', { buyIn: 100 });
+    const player = game.state.players.get(a);
+    const out = { ...claim, hold: player.holdId };
+    expect((await call(c, '/match/consent', { enabled: true })).status).toBe(409);
+    expect((await call(a, '/match/out', out)).status).toBe(409);
+    expect((await call(a, '/match/consent', { enabled: true })).ok).toBe(true);
+    for (const change of [{ hold: 'stale' }, { buyIn: 101 }, {}])
+      expect((await call(a, '/match/out', { ...out, ...change })).status).toBe(409);
+    await call(b, '/join', { buyIn: 100 });
+    expect((await call(a, '/match/out', out)).status).toBe(409);
+    expect(game.state.players.get(a).holdId).toBe(out.hold);
+    await call(a, '/match/consent', { enabled: false });
+    expect(game.state.players.get(a).autoConsolidate).toBe(false);
+    await call(a, '/match/notice', { tableId: 'other', seatIndex: 1 });
+    expect(peer.messages.at(-1).type).toBe('table_moved');
+    expect(watcher.messages.some(m => m.type === 'table_moved')).toBe(false);
+  });
+});

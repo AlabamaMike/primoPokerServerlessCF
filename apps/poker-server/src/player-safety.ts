@@ -1,3 +1,4 @@
+import {matchRoute} from './match-api';
 import { disconnectSessions } from '@primo-poker/persistence';
 import { clubRoute } from './clubs';
 import { signal, inboxRoute, type InboxEnv } from './inbox';
@@ -205,6 +206,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
   );
   if (!valid || !payload) return denied();
   const id = payload.userId;
+  if(path==='matchmaking'||path.startsWith('matchmaking/'))return matchRoute(req,env,id,path);
   if(path==='feedback')return post?cases(db,req,id,undefined,false,undefined,env.VERSION??'local'):failure(405,'Method not allowed');
   if(path==='clubs'||path.startsWith('clubs/'))return clubRoute(req,env,id,ctx);
   if (/^notifications(\/|$)/.test(path)) return inboxRoute(req, env, id, ctx);

@@ -148,6 +148,7 @@ module.exports = async function launchCases({
     socket.send(JSON.stringify({ type: 'chat_message', payload: { message: 'test' } }));
     await wait('error', v => v.code === 'FEATURE_DISABLED');
     await publish({ financialFreeze: true });
+    assert.equal((await request('matchmaking/quick-seat',invited,{idempotencyKey:crypto.randomUUID()},503)).code,'FINANCIAL_FREEZE');
     for (const path of [
       'wallet/deposit',
       'wallet/withdraw',
@@ -194,6 +195,7 @@ module.exports = async function launchCases({
     await wait('service_status', v => v.revision === revision && !v.maintenance.active);
     await wait('service_status', v => v.revision === revision && v.maintenance.active);
     assert.equal((await request('status')).maintenance.active, true);
+    assert.equal((await request('matchmaking/queue',invited,{},503)).code,'MAINTENANCE');
     assert.equal((await request('tables', ordinary, config, 503)).code, 'MAINTENANCE');
     assert.equal((await request('tournaments', ordinary, event, 503)).code, 'MAINTENANCE');
     assert.equal((await signup(undefined, 503)).code, 'MAINTENANCE');

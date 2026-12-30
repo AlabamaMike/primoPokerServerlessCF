@@ -139,3 +139,4 @@ export type { ProgressNotice } from './progression';
 export { challengeBoard, challengeCatalog, cosmetics } from './challenges';
 export * from './launch';
 export { disconnectSessions } from './session-notices';
+export {fitsTable,type MatchTerms,type MatchSeat} from './match-admission';

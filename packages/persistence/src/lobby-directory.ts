@@ -1,3 +1,4 @@
+import type {MatchSeat} from './match-admission'
 import type { SeatHour } from './seat-telemetry'
 import { credit, initializeProgression, readProgress, type ProgressNotice } from './progression'
 import {pairSignals} from './safety'
@@ -10,6 +11,10 @@ export interface TableSummary {
   id: string
   name: string
   gameType: string
+  members?:MatchSeat[]
+  reserved?:number
+  timeBank?:number
+  gameFormat?:string
   bettingStructure?: string
   smallBlind: number
   bigBlind: number
@@ -108,6 +113,8 @@ export class LobbyDirectory {
   protected progressionChanged?(notices:ProgressNotice[]):void
   protected presenceChange?(player: string, online: boolean): void
   protected seatMetrics?(room:string,counts:SeatHour):void
+  protected matchListing?(row:TableSummary):void
+  protected matchCounts?():Map<string,{held:number;waiting:number}>
   protected seatsOpen?(table: string, revision: number): void
   protected tournamentFinished?(event: ReturnType<typeof tournamentView>): void
 
@@ -255,6 +262,7 @@ export class LobbyDirectory {
           row.revision,
           JSON.stringify(row)
         )
+        if(updated.rowsWritten)this.matchListing?.(row)
         if (updated.rowsWritten && row.playerCount < row.maxPlayers)
           this.seatsOpen?.(row.id, row.revision)
       }
@@ -276,11 +284,13 @@ export class LobbyDirectory {
     }
     const [min, max] = (seats || '0-10').split('-').map(Number)
     this.sql.exec('DELETE FROM listings WHERE activity < ?', cutoff)
+    const occupancy=this.matchCounts?.()
+    const openings=(r:TableSummary)=>Math.max(0,r.maxPlayers-r.playerCount-(r.reserved??0)-(occupancy?.get(r.id)?.held??0))
     const rows: TableSummary[] = []
     for (const { summary } of this.sql.exec<{ summary: string }>('SELECT summary FROM listings')) {
       const row: TableSummary = JSON.parse(summary)
       const level = row.bigBlind <= 2 ? 'low' : row.bigBlind <= 10 ? 'medium' : 'high'
-      const available = row.maxPlayers - row.playerCount
+      const available = openings(row)
       if (row.bigBlind < (filters.minStakes ?? 0) || row.bigBlind > (filters.maxStakes ?? Infinity))
         continue
       if (filters.search && !row.name.toLowerCase().includes(filters.search)) continue
@@ -321,10 +331,10 @@ export class LobbyDirectory {
       seats: {
         total: row.maxPlayers,
         occupied: row.playerCount,
-        available: row.maxPlayers - row.playerCount,
+        available: openings(row),
       },
       statistics: metrics(row, now),
-      waitingList: 0,
+      waitingList: occupancy?.get(row.id)?.waiting??0,
     }))
     const hasMore = offset + limit < rows.length
     return Response.json({

@@ -1,3 +1,7 @@
+import {RankingStore,type Finish as RankedFinish} from './ranking-store';
+import {Rankings} from './rankings';
+import {failure} from './cases';
+import type {Result} from '@primo-poker/persistence';
 import {initializeEngagement,permit,daysFor,DAY,monday} from './engagement-store';
 import {Matchmaker} from './matchmaking';
 import {initAnalytics,saveSeats,seatHealth,activitySlice} from './analytics-store';
@@ -23,10 +27,13 @@ type Finish = { id: string; finishes: { playerId: string; prize: number; place: 
 const protocol = 'primo.notifications.v1';
 const minute = 60000;
 export class LobbyDirectory extends Directory {
+  private readonly rankings:Rankings;
+  protected competitiveHand(r:Result){this.rankings.store.cash(r.time,r.blind,r.players)}
+  protected competitiveEvent(e:RankedFinish){this.rankings.store.tournament(e)}
   private readonly matches:Matchmaker;
   constructor(
     state: DurableObjectState,
-    private readonly env: InboxEnv & { ENVIRONMENT?: string; GAME_TABLES: DurableObjectNamespace }
+    private readonly env: InboxEnv & { ENVIRONMENT?: string; PROFILE_DO:DurableObjectNamespace; GAME_TABLES: DurableObjectNamespace }
   ) {
     super(state);
     this.matches=new Matchmaker(this.sql,env,{
@@ -40,6 +47,7 @@ export class LobbyDirectory extends Directory {
         await this.push(player,false,undefined,{type:'matchmaking_changed',kind:saved.meta.changes?kind:'refresh'})
       }
     });
+    this.rankings=new Rankings(new RankingStore(this.sql),env,state.storage);
     initializeEngagement(this.sql);
     initializeReview(this.sql);
     try{ initAnalytics(this.sql) }catch{ console.warn('Seat history unavailable') }
@@ -360,6 +368,17 @@ export class LobbyDirectory extends Directory {
     if (req.url === rehearsalURL)
       return scratchRequest(req, this.state, this.env.ENVIRONMENT, this.env.LOBBY_COORDINATOR, 'directory');
     const path = new URL(req.url).pathname;
+    if(path==='/rankings/close' && req.method==='POST'){
+      await this.rankings.hourly(Date.now());
+      return new Response(null,{status:204});
+    }
+    if(path==='/rankings' && req.method==='POST'){
+      const input=await req.json<Parameters<Rankings['read']>[0]>();
+      const now=Date.now();
+      if(!permit(this.sql,'ranking:'+input.player,now))
+        return failure(429,'Slow down','RATE_LIMIT_EXCEEDED',undefined,Math.ceil((60000-now%60000)/1000));
+      return this.rankings.read(input,now);
+    }
     if(path==='/engagement'&&req.method==='POST'){
       const {players,now,scheduled}=await req.json<{players:string[];now:number;scheduled:boolean}>();
       const day=Math.floor(now/DAY), week=monday(day);

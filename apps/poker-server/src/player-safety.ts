@@ -1,3 +1,4 @@
+import {rankingRoute} from './rankings';
 import {engagementRoute} from './engagement';
 import {matchRoute} from './match-api';
 import { disconnectSessions } from '@primo-poker/persistence';
@@ -207,6 +208,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
   );
   if (!valid || !payload) return denied();
   const id = payload.userId;
+  if(path==='rankings'||path.startsWith('rankings/'))return rankingRoute(req,env,id,path);
   if(path==='engagement'||path.startsWith('engagement/'))return engagementRoute(req,env,id,path,ctx);
   if(path==='matchmaking'||path.startsWith('matchmaking/'))return matchRoute(req,env,id,path);
   if(path==='feedback')return post?cases(db,req,id,undefined,false,undefined,env.VERSION??'local'):failure(405,'Method not allowed');

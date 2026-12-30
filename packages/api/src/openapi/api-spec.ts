@@ -568,6 +568,41 @@ export function generateOpenAPISpec(): string {
   const ok = (description: string, data: z.ZodSchema) => ({
     200: {description, schema: createApiResponseSchema(data)}
   });
+  const seasonKey=z.string().regex(/^\d{4}-Q[1-4]$/);
+  const rankedSeason=z.object({id:seasonKey,startsAt:z.number(),scoringStartsAt:z.number(),endsAt:z.number(),locksAt:z.number(),state:z.enum(['active','settling','final'])});
+  const ladder=z.enum(['cash','tournament']);
+  const tier=z.enum(['bronze','silver','gold','platinum','diamond']);
+  const rankErrors={400:{description:'INVALID_RANKING_INPUT'},401:{description:'Player login required'},
+    404:{description:'SEASON_NOT_FOUND'},429:{description:'RATE_LIMIT_EXCEEDED with Retry-After'},503:{description:'Service unavailable'}};
+  const rankParams=[query('season',seasonKey),query('ladder',ladder)];
+  const qualified=z.object({playerId:z.string(),displayName:z.string(),rank:z.number(),rating:z.number(),games:z.number(),tier});
+  const model=z.object({required:z.number(),prior:z.number()});
+  generator.addEndpoint('/api/rankings/seasons','get',{
+    operationId:'rankingSeasons',tags:['Rankings'],summary:'UTC quarters and scoring rules, newest first',
+    responses:{...ok('Season catalog',z.object({serverTime:z.number(),seasons:z.array(rankedSeason),rules:z.object({
+      version:z.number(),baseline:z.number(),requiredOpponents:z.number(),cash:model.extend({capBB:z.number()}),
+      tournament:model,tiers:z.array(z.object({name:tier,minimum:z.number()}))
+    })})),...rankErrors}
+  });
+  generator.addEndpoint('/api/rankings','get',{
+    operationId:'seasonRankings',tags:['Rankings'],summary:'Qualified, opted-in public standings. Defaults to the current cash ladder.',
+    parameters:[...rankParams,query('limit',z.number().int().min(1).max(50)),query('offset',z.number().int().nonnegative())],
+    responses:{...ok('Standings',z.object({season:rankedSeason,ladder,entries:z.array(qualified),
+      pagination:z.object({total:z.number(),limit:z.number(),offset:z.number(),nextOffset:z.number().nullable()})})),...rankErrors}
+  });
+  generator.addEndpoint('/api/rankings/me','get',{
+    operationId:'mySeasonRanking',tags:['Rankings'],summary:'Private rating, progress, history and championship result',parameters:rankParams,
+    responses:{...ok('Personal ranking',z.object({season:rankedSeason,ladder,rank:z.number().nullable(),
+      rating:z.number(),tier:tier.nullable(),games:z.number(),qualified:z.boolean(),remainingGames:z.number(),
+      remainingOpponents:z.number(),recentRatings:z.array(z.number()),optedIn:z.boolean(),publicProfile:z.boolean(),
+      finalRank:z.number().nullable(),champion:z.boolean()})),...rankErrors}
+  });
+  const rankingVisibility=z.object({season:seasonKey,visible:z.boolean()});
+  generator.addEndpoint('/api/rankings/visibility','post',{
+    operationId:'setSeasonVisibility',tags:['Rankings'],summary:'Opt into both ladders for the current season or hide a retained season',
+    requestBody:{schema:rankingVisibility},responses:{...ok('Publication preference',rankingVisibility),...rankErrors,
+      409:{description:'PUBLIC_PROFILE_REQUIRED or SEASON_CLOSED'}}
+  });
   const engagementPrefs=z.object({weeklyGoalDays:z.number().int().min(1).max(7).nullable(),weeklyRecap:z.boolean()});
   const activityPeriod=z.object({startsAt:z.number(),endsAt:z.number(),activeDays:z.number(),hands:z.number()});
   const engagementBoard=z.object({

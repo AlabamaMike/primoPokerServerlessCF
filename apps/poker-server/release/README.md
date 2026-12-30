@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 8A launch operations](phase-8a.md) covers Live Health, daily summaries and regression alerts.
+
 [Phase 7F public launch preparation](phase-7f.md) covers the launch review and nine frontend observations, including seat arrival, consent and lobby filtering.
 
 [Phase 7E competitive rankings and seasons](phase-7e.md) covers cash and tournament ratings, privacy, qualification and final standings.

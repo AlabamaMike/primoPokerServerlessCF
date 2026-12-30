@@ -95,6 +95,9 @@ async function run() {
     const player = await mf.getWorker('player');
     await player.scheduled({ cron: '7 * * * *', scheduledTime: Date.now() });
     const row = await db.prepare('SELECT * FROM ops_snapshot LIMIT 1').first();
+    if(!row || JSON.parse(row.alerts).includes('Launch telemetry unavailable') ||
+       JSON.parse(row.summary).comparison?.state!=='unverified' || typeof JSON.parse(row.summary).walletReady!=='boolean')
+      throw Error('Missing live health evidence');
     if(row && JSON.parse(row.alerts).includes('Beta telemetry unavailable'))throw Error('Beta alert checks failed');
     if (!row || !JSON.parse(row.alerts).includes('Telemetry missing or idle'))
       throw Error('Missing scheduled snapshot or outage alert');

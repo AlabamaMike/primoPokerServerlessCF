@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { readLaunch } from '@primo-poker/persistence';
 import type { StaffEnv } from './admin';
+import { admissionStatus } from './ops-health';
 import { report } from './operations';
 import { success, failure } from './cases';
 import { checks, verdict, type Evidence } from './launch-checks';
@@ -84,7 +85,7 @@ export async function launchReview(
   const signals = {
     ...facts,
     ...ops.readiness,
-    alerts: ops.alerts,
+    alerts: [...ops.alerts, ...admissionStatus(policy, facts.registered, facts.concurrent).warnings],
     releaseVerified: proof?.version === version && proof.verified <= now,
   };
   const evidence = {

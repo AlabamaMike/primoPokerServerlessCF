@@ -1,6 +1,12 @@
 // Validate automatic point-in-time backups. Never export a database, print
 // bookmarks or invoke restore against a live binding from this workflow.
 const categories = new Map([
+  ['Release error rate increased', 'service'],
+  ['Release slow request rate increased', 'service'],
+  ['Daily registration capacity at or above 90%', 'service'],
+  ['Concurrent player capacity at or above 90%', 'service'],
+  ['Hosting forecast at or above 90% of budget', 'budget'],
+  ['Launch telemetry unavailable', 'telemetry'],
   ['High sign-in failure rate','service'],
   ['High registration failure rate','service'],
   ['High seated disconnect volume','service'],

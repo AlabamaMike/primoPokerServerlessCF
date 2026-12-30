@@ -67,6 +67,7 @@ td small{display:block;color:#59716b}p,small{color:#516d65}#notice{background:#f
 <script nonce="${nonce}">
 'use strict';
 const $=id=>document.getElementById(id);
+let dailySummary;
 let role='',tab='',offset=0,filter='',seq=0,selection='',pending;
 const when=t=>t?new Date(t).toLocaleString():'—';
 function node(type,text){const e=document.createElement(type);e.textContent=text;return e}
@@ -79,7 +80,7 @@ async function api(path,data){
  const failure=Error(body.error?.message||'Request failed');failure.status=r.status;throw failure}
  return body.data
 }
-function reset(){analyticsQuery='';role=selection='';pending=undefined;seq++;$('workspace').hidden=$('logout').hidden=true;$('login').hidden=false;
+function reset(){dailySummary=undefined;analyticsQuery='';role=selection='';pending=undefined;seq++;$('workspace').hidden=$('logout').hidden=true;$('login').hidden=false;
  $('role').textContent='Staff operations';for(const key of ['detail','nav','rows'])$(key).replaceChildren();$('search').value=''}
 $('logout').onclick=()=>run(async()=>{await api('admin/logout',{});reset()});
 $('signin').onsubmit=e=>{e.preventDefault();run(async()=>{
@@ -91,7 +92,7 @@ async function show(account){
  $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
  for(const name of ['Tables','Players','Hands',
  ...(['admin','moderator'].includes(role)?['Cases']:[]),
- ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Analytics','Operations','Costs','Launch Review','Launch Controls']:[])])
+ ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Analytics','Live Health','Operations','Costs','Launch Review','Launch Controls']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
 }
@@ -211,6 +212,52 @@ function mailPanel(out,c){
  reportTable(out,'Email activity',['UTC day','Template','Result','Messages'],m.local.map(x=>[x.day,x.kind,x.outcome,x.volume]));
  reportTable(out,'Cloudflare delivery',['UTC day','Delivered','Failed','Rejected','Spam rejected','Other','Account volume estimate'],m.daily.map(x=>[x.day,x.delivered,x.deliveryFailed,x.rejected,x.spamRejected,x.other,x.accountSent]));
 }
+function healthView(r,day){
+ const out=$('rows'),ad=r.admission,c=r.comparison;
+ out.replaceChildren();
+ $('stamp').textContent=r.environment+' · '+r.version+' · '+when(r.checkedAt)+' · refreshes every 30s while visible';
+ function alertLine(text){const p=node('p',text);p.className='alert';out.append(p)}
+ const limits=x=>count(x.used)+' / '+(x.cap==null?'∞':count(x.cap));
+ out.append(node('h2','Current activity'));
+ if(!r.live)alertLine('Directory unavailable. Check Operations before admitting more players.');
+ if(r.live?.staleTournaments)alertLine('Stalled tournaments · '+count(r.live.staleTournaments));
+ cards(out,{'Players online':count(r.live?.onlinePlayers),'Hands in last hour':count(r.live?.handsLastHour),
+   'Running tournaments':count(r.live?.runningTournaments),'Financial freeze':r.financialFreeze?'Active':'Off'});
+ out.append(node('h2','Admission limits'),node('p','Registration is '+r.registration+'. Review limits in Launch Controls.'));
+ grid(out,['Measure','Used / limit','Remaining','Status'],[
+   ['Signups today · UTC',limits(ad.registrations),count(ad.registrations.remaining),ad.registrations.state],
+   ['Concurrent players',limits(ad.players),count(ad.players.remaining),ad.players.state]
+ ]);
+ for(const warning of ad.warnings)alertLine(warning);
+ out.append(node('h2','Hourly checks'),node('p','Last snapshot · '+when(r.snapshotAt)+' · '+(r.snapshotBuild||'no build')));
+ if(!r.fresh)alertLine('Snapshot missing or stale. Verify the hourly monitoring job.');
+ else if(!r.current)alertLine('Waiting for a snapshot from this build.');
+ cards(out,{'Wallet reconciliation':r.wallet==null?'Unknown':r.wallet?'Passed':'Investigate',
+   'Monthly forecast':money(r.spend.forecast),'Monthly budget':money(r.spend.budget),'Budget status':r.spend.state});
+ if(r.alerts.length)alertLine('Last snapshot alerts · '+r.alerts.join(' · '));
+ out.append(node('h2','Build comparison'));
+ if(c?.state==='compared'){
+   const pct=n=>(100*n).toFixed(2)+'%';
+   out.append(node('p',c.version+' compared with '+c.baseline+' · prior → current. Slow requests took over 500 ms.'));
+   grid(out,['Workload','Samples','Error rate','Slow rate','Review'],c.workloads.map(w=>[
+    w.workload,count(w.previous.samples)+' → '+count(w.current.samples),pct(w.previous.errorRate)+' → '+pct(w.current.errorRate),
+    pct(w.previous.slowRate)+' → '+pct(w.current.slowRate),[w.errors?'Errors':'',w.latency?'Latency':''].filter(Boolean).join(', ')||'—'
+   ]))
+ }else out.append(node('p',c?.state==='closed'?'The first 24 full hours after deployment have ended.':c?.state==='insufficient'?'Waiting for comparable traffic on both builds.':'No current comparison. Check the release proof and snapshot.'));
+ if(!day)return;
+ out.append(node('h2','Daily summary · '+day.date+' UTC'),
+   node('p',day.snapshots+' of 24 hourly snapshots · '+count(day.traffic?.hours)+' hours with invocation data · sampled estimates'));
+ if(day.missingHours)alertLine('Missing '+day.missingHours+' hourly snapshots. Peaks and incidents may be incomplete.');
+ cards(out,{'Peak online':count(day.peakPlayers),'Peak funded seats':count(day.peakSeats),'Peak sockets':count(day.peakSockets),
+   'Estimated calls':count(day.traffic?.calls),'Errors':count(day.traffic?.errors),'Estimated slow calls':count(day.traffic?.slow)});
+ if(day.incidents.length)grid(out,['Incident','Hours observed'],day.incidents.map(i=>[i.alert,i.hours]));
+ else out.append(node('p',day.snapshots?'No alerts in available snapshots.':'No incident evidence for this day.'));
+ out.append(button('Download daily summary',()=>{
+   const url=URL.createObjectURL(new Blob([JSON.stringify(day,null,2)],{type:'application/json'}));
+   const a=node('a','');a.href=url;a.download='operations-'+r.environment+'-'+day.date+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000)
+ }))
+}
+
 function operations(out,r){
  const {live:l,platform,finance:f,costs:c}=r,rooms=platform?.rooms;
  const bar=node('div','');bar.className='row';const date=node('input','');date.type='month';date.value=month;date.max=new Date().toISOString().slice(0,7);date.setAttribute('aria-label','Report month');
@@ -492,7 +539,7 @@ function launchView(r){
 }
 
 function openTab(name){
- $('search').disabled=$('pager').hidden=['Analytics','Operations','Costs','Security','Launch Review','Launch Controls'].includes(name);
+ $('search').disabled=$('pager').hidden=['Analytics','Live Health','Operations','Costs','Security','Launch Review','Launch Controls'].includes(name);
  tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables'||$('search').disabled;
  $('search').placeholder=name==='Clubs'?'Club ID':name==='Players'?'Username or player ID':name==='Cases'?'Case or player ID':['Integrity','Ledger','Audit'].includes(name)?'Player ID':'Hand, player or table ID';
  $('title').textContent=name==='Tables'?'Tables and tournaments':name==='Hands'?'Hand history':name==='Audit'?'Audit log':name;
@@ -503,9 +550,23 @@ $('filter').onsubmit=e=>{e.preventDefault();filter=$('search').value.trim();offs
 $('prev').onclick=()=>{offset=Math.max(0,offset-20);run(refresh)};
 $('next').onclick=()=>{offset+=20;run(refresh)};
 let loading=false;
-async function refresh(){
+async function refresh(auto=false){
  const ticket=++seq;loading=true;
  try{
+ if(tab==='Live Health'){
+   try{
+     const yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
+     const summary=!auto||dailySummary?.date!==yesterday;
+     const r=await api('admin/operations/live'+(summary?'?daily=1':''));
+     if(ticket!==seq||role!=='admin')return;
+     if(r.yesterday)dailySummary=r.yesterday;
+     healthView(r,dailySummary);
+   }catch(error){
+     if(ticket!==seq)return;
+     $('rows').replaceChildren();$('stamp').textContent='Refresh failed · current health unknown';throw error
+   }
+   return
+ }
  if(tab==='Analytics'){
    const r=await api('admin/analytics'+analyticsQuery);
    if(ticket!==seq||role!=='admin')return;
@@ -552,6 +613,11 @@ async function refresh(){
  if(tab==='Tables'&&selection)await room(selection,false)
  }finally{if(ticket===seq)loading=false}
 }
+function pollHealth(){
+ if(role==='admin'&&tab==='Live Health'&&!loading&&!document.hidden)run(()=>refresh(true))
+}
+setInterval(pollHealth,30000);
+document.addEventListener('visibilitychange',pollHealth);
 setInterval(()=>{if(role&&tab==='Tables'&&!loading&&!document.hidden)run(refresh)},10000);
 async function go(name,id){
  await openTab(name);if(tab!==name)return;

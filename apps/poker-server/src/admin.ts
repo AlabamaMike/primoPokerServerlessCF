@@ -1,3 +1,4 @@
+import { liveHealth } from './ops-health';
 import { launchReview } from './launch-review';
 import {analytics,range,isoDay} from './analytics';
 import {launchAdmin} from './launch-admin';
@@ -163,6 +164,14 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     });
   }
   if (get && path === 'me') return ok(session);
+  if (path === 'operations/live') {
+    if (role !== 'admin') return denied(path, '');
+    if (!get) return fail(405, 'Read only');
+    if (url.search && url.search !== '?daily=1') return fail(400, 'Unsupported health query');
+    await log(path, env.VERSION ?? 'test').run();
+    const {policy} = await readLaunch(db);
+    return ok(await liveHealth(env, policy, now, url.searchParams.has('daily')));
+  }
   if (write && path === 'operations/rehearsal') {
     if (role !== 'admin') return denied(path, '');
     if (env.ENVIRONMENT !== 'staging') return fail(404, 'Unavailable');

@@ -44,6 +44,16 @@ module.exports = async function consoleCheck(ops, account, player) {
         ]);
     await page.goto(ops.origin);
     const click = name => page.getByRole('button', { name, exact: true }).click();
+    await click('Live Health');
+    await page.getByRole('heading',{name:'Current activity'}).waitFor();
+    await page.getByRole('heading',{name:'Build comparison'}).waitFor();
+    const [summary]=await Promise.all([page.waitForEvent('download'),click('Download daily summary')]);
+    const digest=JSON.parse(require('node:fs').readFileSync(await summary.path(),'utf8'));
+    assert.equal(digest.snapshots+digest.missingHours,24);
+    assert(!JSON.stringify(digest).includes(player));
+    await Promise.all([page.waitForResponse(r=>r.url().endsWith('/admin/operations/live')),
+      page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))]);
+    console.log('PASS Chromium live health, visibility refresh and aggregate daily download');
     await click('Analytics');
     await page.getByRole('heading',{name:'Invitation groups'}).waitFor({timeout:30000});
     await page.getByRole('heading',{name:'Monthly active player scenarios'}).waitFor();

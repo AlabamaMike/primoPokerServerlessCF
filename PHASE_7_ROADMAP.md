@@ -8,13 +8,15 @@ Primo Poker is moving from controlled beta access toward public launch. Use this
 | 7A.1 | Frontend integration stabilization | Complete | [Guide](apps/poker-server/release/phase-7a1.md) · [#232](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/232) |
 | 7B | Player analytics and beta operations | Complete | [Guide](apps/poker-server/release/phase-7b.md) · [#233](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/233) |
 | 7C | Matchmaking and table liquidity | Complete | [Guide](apps/poker-server/release/phase-7c.md) · [#234](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/234) |
-| 7D | Engagement and player retention | In progress | [Guide](apps/poker-server/release/phase-7d.md) · Calendar, goals and opt-in recaps |
-| 7E | Competitive rankings and seasons | Planned | Next after 7D |
+| 7D | Engagement and player retention | Complete | [Guide](apps/poker-server/release/phase-7d.md) · [#235](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/235) |
+| 7E | Competitive rankings and seasons | Next | Planned after 7D |
 | 7F | Public launch preparation | Planned | Follows 7E |
 
 ## Release history
 
 The original plan marked 7A and 7A.1 complete, 7B next and 7C through 7F planned. The table tracks subsequent backend releases. Frontend rollout is tracked separately.
+
+[Phase 7D release verification](https://github.com/AlabamaMike/primoPokerServerlessCF/actions/runs/52777740937/attempts/2) passed on December 30, 2026. Worker `7cc7b92431fc` includes a private activity calendar, personal weekly goals, streaks and opt-in inbox recaps.
 
 Update the status and link the release guide when each phase ships. Test in staging before upgrading production and verify the live release before marking a phase complete.
 

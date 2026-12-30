@@ -1,3 +1,4 @@
+export { dealReceipt } from './deal-proof';
 export { openCards } from './replay-cards';
 export * from './repositories';
 export * from './durable-objects';

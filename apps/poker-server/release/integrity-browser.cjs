@@ -4,7 +4,7 @@ const { chromium } = require('playwright-core');
 const { existsSync } = require('node:fs');
 const assert = require('node:assert/strict');
 
-module.exports = async function consoleCheck(ops, account, player) {
+module.exports = async function consoleCheck(ops, account, player, ticket) {
   assert(
     ops.hostname === '127.0.0.1' ||
       ops.origin === 'https://primo-poker-admin-staging.alabamamike.workers.dev'
@@ -44,6 +44,16 @@ module.exports = async function consoleCheck(ops, account, player) {
         ]);
     await page.goto(ops.origin);
     const click = name => page.getByRole('button', { name, exact: true }).click();
+    await click('Cases');
+    await page.locator('#search').fill(ticket);
+    await Promise.all([page.waitForResponse(r=>r.url().includes('/cases?')&&r.url().includes(ticket)),click('Refresh')]);
+    await click('Hand dispute · reported mismatch');
+    await click('Review settlement');
+    await page.getByText('Balanced',{exact:true}).waitFor();
+    await click('Replay hand');
+    await click('Settlement');
+    await page.getByText(/^Pot · /).waitFor();
+    console.log('PASS Chromium settlement review and hand replay from dispute');
     await click('Analytics');
     await page.getByRole('heading',{name:'Invitation groups'}).waitFor({timeout:30000});
     await page.getByRole('heading',{name:'Monthly active player scenarios'}).waitFor();

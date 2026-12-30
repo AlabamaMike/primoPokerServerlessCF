@@ -424,6 +424,8 @@ async function play(players, table) {
   const full = (await api('lobby/tables?seats_available=0-0')).tables.find(t => t.id === table);
   assert(full.isActive && full.seats.occupied === 2);
   let s = await state();
+  const commitment=s.gameState.dealCommitment;
+  assert.match(commitment,/^[a-f0-9]{64}$/);
   assert.equal(s.phase, 'pre_flop');
   assert.equal(s.pot, 3);
   assert.deepEqual(s.gameState.sidePots, []);
@@ -479,6 +481,9 @@ async function play(players, table) {
     assert.equal(phases.join(','), 'pre_flop,pre_flop,flop,flop,turn,turn,river,river');
     for (const u of players) {
       const result = await wait(u, 'hand_complete');
+      assert.equal(result.dealCommitment,commitment);
+      const replay=await api('games/'+result.gameId+'/replay',u.token);
+      assert.equal((await (await import('./verify-hand.mjs')).verifyHand(replay,commitment)).status,'verified');
       assert.deepEqual(
         result.showdown,
         players.map((p, i) => ({ playerId: p.id, cards: cards[i].cards }))
@@ -675,6 +680,7 @@ async function phaseOne(config) {
       const review='games/'+complete.gameId+'/replay';
       const replay=await api(review,short.token);
       await api(review,late.token,null,404);
+      assert.equal((await (await import('./verify-hand.mjs')).verifyHand(replay,complete.dealCommitment)).status,'verified');
       assert.deepEqual(replay.settlement.refunds,complete.refunds);
       assert.equal(replay.settlement.pot,184);
       const call=replay.actions.at(-1);
@@ -1019,6 +1025,7 @@ async function multiTableEvents() {
       const first=history.find(h=>h.tableId===event.id && h.round===1 && h.tableNumber);
       assert(first);
       const replay=await api('games/'+first.gameId+'/replay',u.token);
+      assert.equal((await (await import('./verify-hand.mjs')).verifyHand(replay,first.dealCommitment)).status,'verified');
       assert.equal(replay.tableNumber,first.tableNumber);
       assert.equal(replay.hero.source,'private');
       assert.equal(replay.round,1);

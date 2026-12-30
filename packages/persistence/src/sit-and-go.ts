@@ -113,7 +113,7 @@ export function saveBoard(b: Board, state: GameTableState) {
 
 // Hand-for-hand play. Never move a seat or increase the blinds while another
 // board is live. Fill vacancies from broken tables, then balance to within one.
-function dealRound(t: GameTableState) {
+function dealRound(t: GameTableState, orders?: Map<string, GameTableState['deck']>) {
   const e = t.tournament!
   const count = Math.ceil(t.players.size / (e.seatsPerTable ?? 9))
   const boards = e.boards!
@@ -141,14 +141,14 @@ function dealRound(t: GameTableState) {
     while (b.ids.length < target) b.ids.push(unseated.shift()!)
     b.ids.forEach((id, seat) => { t.players.get(id)!.position!.seat = seat })
     const board = boardState(t, b)
-    if (!startHand(board)) throw Error('Unable to deal tournament round')
+    if (!startHand(board, orders)) throw Error('Unable to deal tournament round')
     saveBoard(b, board)
   }
   t.handNumber++
   e.roundSettled = false
 }
 
-export function prepareTournamentHand(t: GameTableState) {
+export function prepareTournamentHand(t: GameTableState, orders?: Map<string, GameTableState['deck']>) {
   const e = t.tournament!
   if (e.status === 'registering' && !e.startsAt && !e.paused && t.players.size === t.config.maxPlayers)
     startTournament(t)
@@ -158,7 +158,7 @@ export function prepareTournamentHand(t: GameTableState) {
   t.config.bigBlind = Math.min(pool, e.initialBlind * 2 ** Math.min(level, 30))
   t.config.smallBlind = Math.max(1, Math.floor(t.config.bigBlind / 2))
   e.stacks = Object.fromEntries(ordered(t).map(p => [p.id,p.chips]))
-  if (e.boards) dealRound(t)
+  if (e.boards) dealRound(t, orders)
   return true
 }
 

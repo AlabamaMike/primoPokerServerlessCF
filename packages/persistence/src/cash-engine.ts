@@ -16,6 +16,7 @@ export type CashGame = GameState & {
   legacyPot?: number
   seats?: { id: string; username: string; seat: number; openingStack?: number }[]
   blindPosts?: { playerId: string; type: 'small_blind' | 'big_blind'; amount: number }[]
+  dealCommitment?: string
   announced?: boolean
   flopPlayers?: number
 }
@@ -205,7 +206,7 @@ function advance(t: Table, seat: number) {
   }
 }
 
-export function startHand(t: Table) {
+export function startHand(t: Table, orders?: Map<string, Card[]>) {
   if (running(t)) return false
   delete t.nextHand
   const players = ordered(t).filter(p => (!!t.tournament || (!p.disconnectAt && !p.awaitingArrival)) && !p.leaving && p.chips > 0)
@@ -216,7 +217,9 @@ export function startHand(t: Table) {
   const sb = players.length === 2 ? dealer : after(players, t.buttonPosition)
   const bb = after(players, sb.position!.seat)
   t.deck = new DeckManager().cards
-  for (const p of t.players.values()) {
+  const gameId = crypto.randomUUID()
+  orders?.set(gameId, t.deck.slice().reverse())
+  for (const p of ordered(t)) {
     p.waiting = !players.includes(p)
     p.holeCards = p.waiting
       ? []
@@ -225,7 +228,7 @@ export function startHand(t: Table) {
     p.isFolded = p.hasActed = false
   }
   const game: CashGame = {
-    gameId: crypto.randomUUID(),
+    gameId,
     tableId: t.tableId,
     handNumber: ++t.handNumber,
     // Keep the dealt order even if a folded player leaves before settlement.

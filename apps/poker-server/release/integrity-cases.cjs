@@ -16,10 +16,10 @@ module.exports = async function integrity({ staff, roles, register, request, con
     controlHands: 1000,
     controlPlayers: 40,
     flaggedControls: 0,
-    signals: ['rapid-folds', 'regular-timing'],
+    signals: ['action-timing', 'alternating-raises', 'directed-showdowns', 'paired-timing', 'rapid-folds', 'regular-timing'],
   });
   console.log(
-    'PASS 1000 control hands, zero flags across 40 synthetic seats, rapid folds and regular timing detected'
+    'PASS 1000 control hands, zero flags across 40 synthetic seats, six injected integrity signals detected'
   );
   const before = await staff(page, auditor);
   const { rules, revision } = before;
@@ -84,6 +84,23 @@ module.exports = async function integrity({ staff, roles, register, request, con
     assert(history.length >= 3 && !JSON.stringify(history).includes('decisionMs'));
     const route = 'hands?id=' + games[0];
     const [hand] = await staff(route, auditor);
+    const dispute = {gameId:games[0], commitment:'0'.repeat(64), message:'Please check the recorded payout'};
+    await request('cases/hand-dispute', people[2], dispute, 404);
+    await request('cases/hand-dispute', people[0], {...dispute, commitment:'oops'}, 400);
+    const ticket = await request('cases/hand-dispute', people[0], dispute);
+    const casePath = 'cases/' + ticket.id;
+    const record = await staff(casePath, moderator);
+    assert.equal(record.game, hand.gameId);
+    assert.match(record.subject,/reported mismatch/);
+    assert.match(hand.dealCommitment,/^[a-f0-9]{64}$/);
+    assert.equal(hand.players.reduce((n,p)=>n+p.award-p.paid,0),0);
+    await staff(casePath, moderator, {action:'claim',revision:1});
+    await staff(casePath, moderator, {action:'note',revision:2,message:'Private settlement review'});
+    await staff(casePath, moderator, {action:'resolve',revision:3,message:'Reviewed the recorded awards'});
+    const closed = await request(casePath, people[0]);
+    assert.equal(closed.state,'resolved');
+    assert(!JSON.stringify(closed).includes('Private settlement review'));
+    console.log('PASS hand dispute from dealt player through staff review and resolution, private notes protected');
     assert(hand.actions.some(a => Number.isInteger(a.decisionMs)));
     assert(!/holeCards|deck/.test(JSON.stringify(hand)));
     assert(!JSON.stringify(await staff(route, finance)).includes('decisionMs'));
@@ -145,7 +162,7 @@ module.exports = async function integrity({ staff, roles, register, request, con
     assert(!JSON.stringify(board).includes('holeCards'));
     const replay = await staff(page + '?id=' + opener, moderator);
     assert.deepEqual(replay.findings, board.findings);
-    await require('./integrity-browser.cjs')(ops, admin, opener);
+    await require('./integrity-browser.cjs')(ops, admin, opener, ticket.id);
     console.log('PASS coordinated betting evidence and deterministic risk scores');
   } finally {
     for (const u of people) await request(table + '/leave', u, {}).catch(() => {});

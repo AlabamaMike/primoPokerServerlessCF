@@ -119,7 +119,7 @@ export class LobbyTablesRoute {
         return invalid('sort');
       const filters: LobbyTableFilter = {
         search: queryParams.get('search')?.trim().toLowerCase(),
-        occupiedOnly: occupied === 'true' || occupied === '1',
+        occupiedOnly: occupied === null ? undefined : occupied === 'true' || occupied === '1',
         hasSeats: hasSeats === null ? undefined : ['true', '1'].includes(hasSeats),
         minStakes: queryParams.has('minStakes') ? Number(queryParams.get('minStakes')) : undefined,
         maxStakes: queryParams.has('maxStakes') ? Number(queryParams.get('maxStakes')) : undefined,

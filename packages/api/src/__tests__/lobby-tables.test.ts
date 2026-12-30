@@ -235,7 +235,17 @@ describe('LobbyTablesRoute', () => {
       );
     });
 
-    it.each(['limit=101','limit=0','seats_available=x','seats_available=6-2','game_type=invalid','sort=nope','stakes=zzz','cursor=abc'])('rejects invalid query %s',async query=>{
+    it.each(['true','1','false','0'])('forwards occupiedOnly=%s when supplied', async value => {
+      mockDurableObject.fetch.mockResolvedValueOnce({
+        ok: true, json: async () => ({tables: [], pagination: {total: 0, hasMore: false}}),
+      });
+      const response = await route.handleGetTables(createMockRequest('?occupiedOnly=' + value));
+      expect(response.status).toBe(200);
+      expect(JSON.parse(mockDurableObject.fetch.mock.calls[0][1].body).filters)
+        .toEqual({occupiedOnly: ['true','1'].includes(value)});
+    });
+
+    it.each(['occupiedOnly=invalid','occupiedOnly=0&occupiedOnly=1','limit=101','limit=0','seats_available=x','seats_available=6-2','game_type=invalid','sort=nope','stakes=zzz','cursor=abc'])('rejects invalid query %s',async query=>{
       const response=await route.handleGetTables(createMockRequest('?'+query));
       expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({error:{field:query.split('=')[0],code:'INVALID_LOBBY_QUERY'}});

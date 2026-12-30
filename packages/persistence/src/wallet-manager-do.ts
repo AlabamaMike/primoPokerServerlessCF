@@ -204,7 +204,7 @@ export class WalletManagerDurableObject {
     this.securityManager = new WalletSecurityManager(securityConfig)
     
     this.state = emptyWalletState()
-    this.ledger = new WalletStorage(state.storage, env.WALLET_CONFIG?.incremental === true)
+    this.ledger = new WalletStorage(state.storage, env.WALLET_CONFIG?.incremental !== false)
 
     // Initialize metrics if available
     if (env.DB && env.KV) {

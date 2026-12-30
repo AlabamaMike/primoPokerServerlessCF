@@ -220,6 +220,7 @@ async function settle(room) {
       await api('tables/' + room.id + '/leave', u, {});
       collect('leave', start);
       u.joined = false;
+      u.seated = false;
     }
   const wallets = await Promise.all(pair.map(u => api('wallet/balance', u)));
   check(

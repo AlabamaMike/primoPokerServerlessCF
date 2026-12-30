@@ -148,7 +148,7 @@ jobs:
     concurrency:
       group: poker-worker-release
       cancel-in-progress: false
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/poker-server/release

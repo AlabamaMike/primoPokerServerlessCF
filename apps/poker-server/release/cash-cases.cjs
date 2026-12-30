@@ -222,6 +222,9 @@ module.exports = function register(test, engine) {
     const db = new Map();
     const storage = {
       get: async key => structuredClone(db.get(key)),
+      list: async ({ prefix, startAfter = '', limit }) => structuredClone(new Map(
+        [...db].filter(([key]) => key.startsWith(prefix) && key > startAfter).sort().slice(0, limit)
+      )),
       put: async (key, value) => {
         for (const [k, v] of Object.entries(typeof key === 'string' ? { [key]: value } : key))
           db.set(k, structuredClone(v));
@@ -322,9 +325,9 @@ module.exports = function register(test, engine) {
     await table().alarm();
     assert.equal((await (await run('state')).json()).playerCount, 0);
     assert.equal((await funds()).frozenAmount, 0);
-    const ledger = await walletState.storage.get('walletState');
+    const ledger = await walletState.storage.get('wallet:v2:account:' + playerId);
     assert.deepEqual(
-      Array.from(ledger.transactions[playerId], x => x.type),
+      Array.from(ledger.transactions, x => x.type),
       ['deposit', 'buy_in', 'cash_out']
     );
   });

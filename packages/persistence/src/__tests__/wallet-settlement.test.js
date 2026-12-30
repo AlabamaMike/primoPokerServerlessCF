@@ -69,7 +69,7 @@ test('low daily buy-in limit leaves available funds untouched', async () => {
 });
 test('only pre-migration buy-in holds release through legacy route', async () => {
   const s = state(),
-    { send } = ledger(s);
+    { send } = ledger(s, { incremental: false });
   expect((await send('legacy-release', seat)).status).toBe(409);
   await send('table-funds', seat);
   const old = s.values.get('walletState');
@@ -137,7 +137,7 @@ test('bounded ledger, admin reporting, missing approvals and authorization error
   ).toBe(true);
   expect((await send('initialize', { playerId })).status).toBe(200);
   for (let i = 1; i <= 3; i++) await send('deposit', { playerId, amount: i, description: 'test' });
-  expect(s.values.get('walletState').transactions.a).toHaveLength(2);
+  expect(s.values.get('wallet:v2:account:a').transactions).toHaveLength(2);
   for (const path of [
     'admin/analytics',
     'stats',

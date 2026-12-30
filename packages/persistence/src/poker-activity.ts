@@ -143,16 +143,19 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
     for (const action of hand.actions ?? []) delete action.decisionMs
     return Response.json({ hand, envelope: row.envelopes && JSON.parse(row.envelopes)[player] })
   }
+  // Keep the exact lookup on the (player,game) key. An optional OR here
+  // makes SQLite walk every newer deal before finding an old hand.
+  const byGame = game == null ? '' : 'AND d.game=?'
   const rows = path === '/events'
     ? sql.exec<{data: string}>(`SELECT data FROM events WHERE json_extract(data,'$.clubId') IS NULL AND (? IS NULL OR status=?)
         ORDER BY created DESC, id LIMIT ? OFFSET ?`,status ?? null,status ?? null,limit+1,offset).toArray()
     : sql.exec<{data: string}>(`SELECT h.data FROM dealt d JOIN hands h ON h.game=d.game
-        WHERE d.player=? AND d.played>=? AND (? IS NULL OR d.game=?)
+        WHERE d.player=? AND d.played>=? ${byGame}
         AND (? IS NULL OR json_extract(h.data,'$.format')=?)
         AND (? IS NULL OR json_extract(h.data,'$.gameType')=?)
         AND (? IS NULL OR json_extract(h.data,'$.tableId')=?)
         ORDER BY d.played DESC,d.game DESC LIMIT ? OFFSET ?`,
-        player,now-retention,game ?? null,game ?? null,format??null,format??null,gameType??null,gameType??null,tableId??null,tableId??null,limit+1,offset).toArray()
+        player,now-retention,...(game == null ? [] : [game]),format??null,format??null,gameType??null,gameType??null,tableId??null,tableId??null,limit+1,offset).toArray()
   const values = rows.slice(0,limit).map(r => JSON.parse(r.data))
   if (path === '/history') {
     for (const hand of values) {

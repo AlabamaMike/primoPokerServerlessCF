@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 7B analytics and beta operations](phase-7b.md) covers authenticated feedback, admin reporting, cost scenarios and operational alerts.
+
 [Phase 7A.1 frontend fixes](phase-7a1.md) maps the 16 acceptance findings to API and socket changes.
 
 [Phase 7A launch controls](phase-7a.md) covers invitations, feature flags, service status, maintenance and settlement.

@@ -179,6 +179,7 @@ module.exports = async function adminCases(
     await staff('audit', finance, null, 403);
     for (const member of [finance, moderator, auditor]) {
       await staff('operations', member, null, 403);
+      await staff('analytics',member,null,403);
       await staff('operations/checkpoint',member,{},403);
       await staff('operations/rehearsal',member,{},403);
       await staff('operations/policy', member, {}, 403);
@@ -203,6 +204,8 @@ module.exports = async function adminCases(
     assert.equal((await request('notifications',b)).items[0].detail.message,notice.message)
     assert.equal((await request('notifications',a)).unread,0)
     const opsReport = await staff('operations', admin);
+    assert(!opsReport.alerts.includes("Beta telemetry unavailable"));
+    assert.deepEqual(opsReport.costs.activeScenarios.map(x=>x.players),[100,500,1000,10000]);
     assert(opsReport.costs.inbox.volumes.service>=1)
     assert.equal(opsReport.readiness.wallet,true);
     assert.equal(opsReport.readiness.games,true);
@@ -294,6 +297,7 @@ module.exports = async function adminCases(
       password: 'test1234',
     };
     await require("./launch-cases.cjs")({staff,request,origin,admin,moderator,register,config});
+    await require('./analytics-cases.cjs')({staff,request,origin,admin,register});
     const { tableId } = await request('tables', a, config),
       table = 'tables/' + tableId;
     for (const u of [a, b])

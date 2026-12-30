@@ -50,6 +50,7 @@ td small{display:block;color:#59716b}p,small{color:#516d65}#notice{background:#f
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;margin:20px 0}
 .cards>div{padding:16px;background:#eff6f4;border-radius:9px}.cards strong{display:block;font-size:23px;letter-spacing:-.6px;overflow-wrap:anywhere}
 .alert{color:#864600;background:#fff3da;padding:14px;border-radius:8px}#rows .row{margin:24px 0 8px}#rows h2{margin:0 auto 0 0}textarea{display:block;width:100%}summary{cursor:pointer;font-weight:600}nav{flex-wrap:wrap;display:flex;gap:5px}
+#rows svg{width:100%;height:auto;display:block;margin:8px 0 0}.dau{color:#08785a}.mau{color:#95520c}.wau{color:#3263b5}
 @media(max-width:650px){section,aside{padding:14px}main{padding:14px 3%}button{padding:9px}nav{gap:6px}td{font-size:13px}}
 </style></head><body><header><div><b><em>♠</em> Primo Poker</b><span id="role">Staff operations</span>
 <button id="logout" hidden>Sign out</button></div></header>
@@ -78,7 +79,7 @@ async function api(path,data){
  const failure=Error(body.error?.message||'Request failed');failure.status=r.status;throw failure}
  return body.data
 }
-function reset(){role=selection='';pending=undefined;seq++;$('workspace').hidden=$('logout').hidden=true;$('login').hidden=false;
+function reset(){analyticsQuery='';role=selection='';pending=undefined;seq++;$('workspace').hidden=$('logout').hidden=true;$('login').hidden=false;
  $('role').textContent='Staff operations';for(const key of ['detail','nav','rows'])$(key).replaceChildren();$('search').value=''}
 $('logout').onclick=()=>run(async()=>{await api('admin/logout',{});reset()});
 $('signin').onsubmit=e=>{e.preventDefault();run(async()=>{
@@ -90,7 +91,7 @@ async function show(account){
  $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
  for(const name of ['Tables','Players','Hands',
  ...(['admin','moderator'].includes(role)?['Cases']:[]),
- ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Operations','Costs','Launch Controls']:[])])
+ ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Analytics','Operations','Costs','Launch Controls']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
 }
@@ -116,7 +117,7 @@ function cards(out,values){
 function download(name,rows){
  const csv=rows.map(row=>row.map(v=>'"'+String(v??'').replaceAll('"','""')+'"').join(',')).join(String.fromCharCode(13,10));
  const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
- const a=node('a','');a.href=url;a.download=name+'-'+month+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000)
+ const a=node('a','');a.href=url;a.download=name+'-'+(tab==='Analytics'?analyticsQuery.slice(6).replace('&to=','_')||'latest':month)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000)
 }
 function reportTable(out,name,fields,rows){
  const title=node('div','');title.className='row';
@@ -249,6 +250,7 @@ function operations(out,r){
    reportTable(out,'Resource costs',['Meter','Poker units','Other usage','Included','Rate','Marginal USD','Allocated USD'],c.base.lines.map(x=>[x.metric,x.units,x.other,x.included,x.rate,x.cost,x.allocation]));
    out.append(node('p','Blended ratios use all measured hosting costs. Active time counts dealt seats and tables during completed hands. Projections assume linear traffic, constant storage and unchanged other workloads. Low confidence until representative traffic is measured.'));
    reportTable(out,'Unit economics',['Unit','Quantity','Marginal USD','Allocated USD'],c.units.map(x=>[x.unit,x.quantity,x.marginal,x.allocated]));
+   reportTable(out,'Monthly active player scenarios',['Players','Monthly USD'],c.activeScenarios.map(x=>[x.players,x.usd]));
    reportTable(out,'Concurrency scenarios',['Players','Monthly USD','First allowance'],c.scenarios.map(x=>[x.players,x.usd,x.firstLimit]));
    reportTable(out,'Tournament fields',['UTC day','Field size','Completed','Entrants'],c.events.map(x=>[new Date(x.day*86400000).toISOString().slice(0,10),x.field,x.tournaments,x.entries]));
  }
@@ -259,6 +261,97 @@ function operations(out,r){
  reportTable(out,'D1 operations',['UTC day','Operation','Queries','Rows read','Rows written','Time ms'],c.queries.map(q=>[q.day,q.name,q.count,q.rowsRead,q.rowsWritten,q.queryDurationMs]));
  reportTable(out,'Weekly totals',['From Monday','Requests','Hands','Events','Errors'],c.weeks.map(w=>[w.week,w.calls,w.hands,w.tournaments,w.errors]));
  reportTable(out,'Daily usage',['UTC day','Source','Requests','Sample estimate','CPU ms','Errors','Hands','Events'],c.daily.map(d=>[d.day,d.source,d.requests,d.estimatedCalls,d.cpuMs,d.errors,d.hands,d.tournaments]))
+}
+
+let analyticsQuery='';
+function activityChart(out,days){
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+ svg.setAttribute('viewBox','0 0 840 205');
+ svg.setAttribute('role','img');svg.setAttribute('aria-label','Daily, weekly and monthly active players. Values in Player activity below.');
+ const add=(name,attrs,text)=>{
+   const el=document.createElementNS(svg.namespaceURI,name);
+   for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));
+   if(text!=null)el.textContent=text;svg.append(el);return el
+ };
+ const colors={mau:'#ba6d16',wau:'#3263b5',dau:'#08785a'};
+ const peak=Math.max(2,Math.ceil(Math.max(...days.map(d=>d.mau))/2)*2);
+ const x=i=>days.length===1?435:60+750*i/(days.length-1);
+ const y=n=>164-142*n/peak;
+ for(const n of [0,peak/2,peak]){
+   add('line',{x1:58,x2:815,y1:y(n),y2:y(n),stroke:'#d5e6e0'});
+   add('text',{x:48,y:y(n)+5,'text-anchor':'end',fill:'#48665e','font-size':14},count(n))
+ }
+ const legend=node('div','');legend.className='row';
+ for(const [k,color] of Object.entries(colors)){
+   const label=node('strong','● '+({dau:'Daily',wau:'7 days',mau:'30 days'})[k]);
+   label.className=k;legend.append(label);
+   add('polyline',{points:days.map((d,i)=>x(i)+','+y(d[k])).join(' '),stroke:color,'stroke-width':3,'stroke-linejoin':'round',fill:'none'});
+   days.forEach((d,i)=>{
+     const point=add('circle',{cx:x(i),cy:y(d[k]),r:3.5,fill:color});
+     const title=document.createElementNS(svg.namespaceURI,'title');title.textContent=d.day+' · '+k.toUpperCase()+' '+d[k];point.append(title);
+   })
+ }
+ days.forEach((d,i)=>{if(i===0||i===days.length-1||i%Math.ceil(days.length/6)===0&&days.length-i>2)
+   add('text',{x:x(i),y:190,'text-anchor':'middle',fill:'#48665e','font-size':14},d.day.slice(5))});
+ out.append(legend,svg)
+}
+function analyticsView(r,ops){
+ const out=$('rows');out.replaceChildren();$('stamp').textContent=when(r.checkedAt);
+ const pct=v=>v==null?'—':(100*v).toFixed(1)+'%';
+ const seconds=v=>v==null?'—':(v/1000).toFixed(1)+' s';
+ const bar=node('div','');bar.className='row';
+ const date=(title,value)=>{
+   const label=node('label',title+' '),input=node('input','');input.type='date';input.value=value;
+   input.max=new Date(r.checkedAt).toISOString().slice(0,10);
+   input.min=new Date(r.checkedAt-59*86400000).toISOString().slice(0,10);
+   label.append(input);bar.append(label);return input
+ };
+ const a=date('From UTC',r.from),b=date('Through UTC',r.to);
+ const apply=button('Apply dates',async()=>{
+   const diff=b.valueAsNumber-a.valueAsNumber;
+   if(!a.value||!b.value||!a.checkValidity()||!b.checkValidity()||diff<0||diff>=31*86400000)throw Error('Choose 1 to 31 dates within the last 60 days.');
+   analyticsQuery='?from='+a.value+'&to='+b.value;await refresh()
+ });apply.className='primary';
+ bar.append(apply,button('Latest 14 days',()=>{analyticsQuery='';return refresh()}),button('Latest 31 days',()=>{
+   const iso=delta=>new Date(r.checkedAt-delta*86400000).toISOString().slice(0,10);
+   analyticsQuery='?from='+iso(30)+'&to='+iso(0);return refresh()
+ }));
+ out.append(bar,node('p','UTC · '+r.version+(r.partial?' · Today is in progress.':'')+' Active means dealt into a completed hand. Rolling totals end on the selected date.'));
+ if(ops?.alerts.length){const banner=node('p',ops.alerts.join(' · '));banner.className='alert';out.append(banner)}
+ const d=r.daily.at(-1);
+ cards(out,{'Last day':count(d.dau),'Last 7 days':count(d.wau),'Last 30 days':count(d.mau),'Active in selection':count(r.active)});
+ activityChart(out,r.daily);
+ reportTable(out,'Player activity',['UTC date','Registered','Daily','7 days','30 days','New active','Returning','Player hands'],r.daily.map(x=>[x.day,x.registered,x.dau,x.wau,x.mau,x.newPlayers,x.returning,x.seatHands]));
+ out.append(node('h2','Play sessions'));
+ cards(out,{'Sessions':count(r.sessions),'Average duration':seconds(r.averageSessionMs),'Hands per session':count(r.handsPerSession),'Inactive this week':pct(r.inactivityRate)});
+ out.append(node('p','Sessions split at midnight UTC or after 30 minutes without a completed hand. Of '+r.priorWeek+' players active in the previous seven days, '+r.inactive+' did not play in the latest seven.'));
+ const f=r.funnel;
+ out.append(node('h2','Registration and retention'));
+ cards(out,{'Registered':count(f.registered),'Email verified':count(f.verified),'Played a hand':count(f.converted),'Conversion':pct(f.conversion)});
+ reportTable(out,'Return after signup',['Day','Eligible','Returned','Retention'],f.retention.map(v=>[v.day,v.eligible,v.retained,pct(v.rate)]));
+ out.append(node('p','Only signups in this range count. Verification reflects current status and is optional. Choose 31 days to see day 30. Each return rate includes players whose target date has arrived. Feature columns count distinct players. A player can use multiple features.'));
+ reportTable(out,'Invitation groups',['Group','Signups','Verified','Played','Conversion','D1','D7','D30','Cash','Tournaments','Clubs','Omaha'],r.cohorts.map(c=>[c.cohort??'No invite',c.registered,c.verified,c.converted,pct(c.conversion),...c.retention.map(v=>pct(v.rate)),c.cash,c.tournament,c.club,c.omaha]));
+ out.append(node('h2','Seat experience'));
+ const s=r.seats;
+ if(s){
+   cards(out,{'First deal wait':seconds(s.avgWaitMs),'Cash occupancy':pct(s.occupancy),'Left before deal':pct(s.abandonment),'Automatic folds':count(s.autoFolds),
+   'Cash joins':count(s.joins),'First deals':count(s.dealt),'Last socket lost':count(s.disconnects),'Reconnections':count(s.reconnects)});
+   out.append(node('p','Cash waits end at the first deal. Occupancy samples seats at each deal. Disconnects, reconnects and automatic folds include tournaments. Seat counters began with Phase 7B.'))
+ }else out.append(node('p','No seat counters for this period.'));
+ reportTable(out,'Popular games',['Game','Format','Big blind','Hands'],r.games.map(g=>[g.variant,g.format,g.blind,g.hands]));
+ reportTable(out,'Tournaments created',['Format','Events','Entries','Seat fill','Completed','Cancelled','Completion'],r.tournaments.map(t=>[t.format,t.events,t.entries,pct(t.fill),t.completed,t.cancelled,pct(t.completion)]));
+ out.append(node('p','Tournament values reflect current fields for events created in the selected period. Completion covers closed events.'));
+ reportTable(out,'Player feedback',['Release','Category','Area','Reports','Ratings','Mean rating'],r.feedback.map(x=>[x.release,x.category,x.area,x.reports,x.rated,count(x.rating)]));
+ out.append(button('Open support cases',()=>openTab('Cases')));
+ reportTable(out,'Release performance',['Release','Samples','Est. calls','Errors','Slow >500 ms','Mean wall ms','Mean CPU ms'],r.releases.map(x=>[x.release,x.samples,x.calls,x.errors,x.slow,count(x.wallMs),count(x.cpuMs)]));
+ reportTable(out,'Authentication attempts',['Release','Registrations','Failed signups','Sign-ins','Failed sign-ins'],r.releases.filter(x=>x.registrations+x.registrationFailures+x.logins+x.loginFailures).map(x=>[x.release,x.registrations,x.registrationFailures,x.logins,x.loginFailures]));
+ out.append(node('p','Traffic estimates use sampled traces. Sign-in and registration outcomes are unsampled from Phase 7B. They include retries.'));
+ out.append(node('h2','Cloudflare costs · '+r.to.slice(0,7)));
+ if(ops){
+   out.append(node('p','Calendar month containing the end date. Costs are blended estimates in USD. Forecasts scale measured traffic per distinct player with fixed storage and shared allowances. Partial months have lower confidence.'));
+   reportTable(out,'Unit costs',['Unit','Quantity','Allocated USD','Marginal USD'],ops.costs.units.map(x=>[x.unit,x.quantity,x.allocated,x.marginal]));
+   reportTable(out,'Monthly active player scenarios',['Players','Projected USD'],ops.costs.activeScenarios.map(x=>[x.players,x.usd]))
+ }else out.append(node('p','Cost and alert data unavailable. Check Operations.'));
 }
 
 function launchView(r){
@@ -351,7 +444,7 @@ function launchView(r){
 }
 
 function openTab(name){
- $('search').disabled=$('pager').hidden=['Operations','Costs','Security','Launch Controls'].includes(name);
+ $('search').disabled=$('pager').hidden=['Analytics','Operations','Costs','Security','Launch Controls'].includes(name);
  tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables'||$('search').disabled;
  $('search').placeholder=name==='Clubs'?'Club ID':name==='Players'?'Username or player ID':name==='Cases'?'Case or player ID':['Integrity','Ledger','Audit'].includes(name)?'Player ID':'Hand, player or table ID';
  $('title').textContent=name==='Tables'?'Tables and tournaments':name==='Hands'?'Hand history':name==='Audit'?'Audit log':name;
@@ -365,6 +458,13 @@ let loading=false;
 async function refresh(){
  const ticket=++seq;loading=true;
  try{
+ if(tab==='Analytics'){
+   const r=await api('admin/analytics'+analyticsQuery);
+   if(ticket!==seq||role!=='admin')return;
+   const ops=await api('admin/operations?month='+r.to.slice(0,7)).catch(()=>null);
+   if(ticket===seq&&role==='admin')analyticsView(r,ops);
+   return
+ }
  if(tab==='Launch Controls'){const r=await api('admin/launch');if(ticket===seq&&role==='admin')launchView(r);return}
  if(tab==='Security'){
    const status=await api('admin/mfa');

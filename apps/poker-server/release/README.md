@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 7B analytics and beta operations](phase-7b.md) covers authenticated feedback, admin reporting, cost scenarios and operational alerts.
+
 [Phase 7A.1 frontend fixes](phase-7a1.md) maps the 16 acceptance findings to API and socket changes.
 
 [Phase 7A launch controls](phase-7a.md) covers invitations, feature flags, service status, maintenance and settlement.
@@ -47,7 +49,7 @@ The console module `console.mjs` ships directly from the tested commit. The rele
 
 ## Deployment compatibility
 
-Both player Workers use Durable Object migration v7. The release applies additive D1 migrations through `0018_inbox.sql` to staging, runs admin acceptance using short-lived staff identities, verifies their removal, and runs the general acceptance suite. Production receives the same migration and Worker only after staging passes. No production roles are seeded. See [staff operations](staff.md). The deployment helper uses the Cloudflare Workers API to preserve each target's bindings and secret values. Review this helper when adding a binding or migration.
+Both player Workers use Durable Object migration v7. The release applies additive D1 migrations through `0024_beta_feedback.sql` to staging, runs admin acceptance using short-lived staff identities, verifies their removal, and runs the general acceptance suite. Production receives the same migration and Worker only after staging passes. No production roles are seeded. See [staff operations](staff.md). The deployment helper uses the Cloudflare Workers API to preserve each target's bindings and secret values. Review this helper when adding a binding or migration.
 
 Cloudflare received the same ES module for both environments with separate bindings. Production retains its original D1 database, sessions KV, existing Durable Objects, queue, analytics, encryption key, and two R2 bindings. Migration v7 adds the SQLite-backed `LobbyDirectory` under `LOBBY_COORDINATOR`. It uses no new D1 tables. See the [frontend guide](frontend.md) for endpoints, privacy defaults and limitations. JWT and wallet signing keys are Cloudflare secrets. Never restore the old public signing key.
 

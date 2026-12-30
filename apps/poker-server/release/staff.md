@@ -1,5 +1,7 @@
 # Staff console
 
+[Phase 7B analytics and beta operations](phase-7b.md) covers authenticated feedback, admin reporting, cost scenarios and operational alerts.
+
 [Phase 6A game integrity](phase-6a.md) covers the staff review queue, replay, alert thresholds and scan costs.
 
 Open the [production console](https://primo-poker-admin.alabamamike.workers.dev/) or [staging console](https://primo-poker-admin-staging.alabamamike.workers.dev/). Each environment has separate identities and data. Sign in with a staff username and access key. The console refreshes live tables every ten seconds while visible. It covers tables publishing activity in the last day and upcoming scheduled tournaments. Check the update timestamp before acting.

@@ -568,6 +568,16 @@ export function generateOpenAPISpec(): string {
   const ok = (description: string, data: z.ZodSchema) => ({
     200: {description, schema: createApiResponseSchema(data)}
   });
+  generator.addEndpoint('/api/feedback','post',{
+    operationId:'submitFeedback',summary:'Submit feedback or a bug to support',tags:['Account'],
+    description:'Authenticated. Shares the daily case limit. Do not send secrets or private cards. Follow up through /api/cases/{id}.',
+    requestBody:{schema:z.object({
+      category:z.enum(['bug','idea','experience']),area:z.enum(['lobby','table','tournament','club','wallet','account','other']),
+      rating:z.number().int().min(1).max(5).optional(),subject:z.string().min(3).max(100),message:z.string().min(1).max(2000)
+    }).strict()},
+    responses:{...ok('Support case opened',z.object({id:z.string().uuid(),revision:z.number(),state:z.literal('open')})),
+      400:{description:'INVALID_FEEDBACK with field'},401:{description:'Authentication required'},429:{description:'DAILY_CASE_LIMIT with Retry-After'}}
+  });
   const launch=z.object({
     registration:z.enum(['open','closed','invite']),revision:z.number(),serverTime:z.number(),
     financialFreeze:z.boolean(),features:z.object({tournaments:z.boolean(),chat:z.boolean(),deposits:z.boolean(),transfers:z.boolean(),newTables:z.boolean()}),

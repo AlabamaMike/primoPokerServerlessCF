@@ -1,3 +1,4 @@
+import type { SeatHour } from './seat-telemetry'
 import { credit, initializeProgression, readProgress, type ProgressNotice } from './progression'
 import {pairSignals} from './safety'
 import { platformReport } from './operations'
@@ -106,6 +107,7 @@ export class LobbyDirectory {
   // Optional observers run after the directory transaction commits.
   protected progressionChanged?(notices:ProgressNotice[]):void
   protected presenceChange?(player: string, online: boolean): void
+  protected seatMetrics?(room:string,counts:SeatHour):void
   protected seatsOpen?(table: string, revision: number): void
   protected tournamentFinished?(event: ReturnType<typeof tournamentView>): void
 
@@ -155,7 +157,8 @@ export class LobbyDirectory {
     }
     if (['/events','/history','/monitor','/replay'].includes(path)) return activityQuery(this.sql, path, request)
     if (path === '/activity' && request.method === 'PUT') {
-      const { room, online, results, event, summary } = await request.json<{
+      const { room, online, results, event, summary, telemetry } = await request.json<{
+        telemetry?:SeatHour
         room: string
         summary?: object
         online: string[]
@@ -213,6 +216,10 @@ export class LobbyDirectory {
           }
         }
       })
+      if(telemetry){
+        try { this.seatMetrics?.(room,telemetry) }
+        catch { console.warn('Seat metrics unavailable') }
+      }
       if(notices.length)this.progressionChanged?.(notices)
       for (const [id, active] of transitions)
         if (!this.sql.exec('SELECT 1 FROM online WHERE player=? AND room<>? LIMIT 1',id,room).toArray().length)

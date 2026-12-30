@@ -39,6 +39,11 @@ function workload(trace) {
   if (!event.request?.url) return 'other';
   const path = new URL(event.request.url).pathname.split('/');
   if (path[1] === 'api' && path[2] === 'admin') return 'staff.service';
+  if (event.request.method === 'POST' && path[1] === 'api' && path[2] === 'auth' &&
+      ['login','register'].includes(path[3]) && !path.slice(4).join('')) {
+    const status = event.response?.status;
+    return 'api.auth.' + path[3] + (status >= 200 && status < 300 ? '.success' : '.failure');
+  }
   if (path[1] === 'api' && groups.has(path[2])) return 'api.' + path[2];
   return 'api.other';
 }
@@ -56,10 +61,11 @@ export function aggregate(events, version, weight, random = Math.random) {
         (!disconnect && trace.outcome !== 'ok') || trace.event?.response?.status >= 500
       );
       // Include every error with unit weight to avoid amplifying rare failures.
-      const w = error ? 1 : weight;
+      const route = workload(trace);
+      const w = error || route.startsWith('api.auth.') ? 1 : weight;
       if (w > 1 && random() >= 1 / w) continue;
       const hour = Math.floor((trace.eventTimestamp || Date.now()) / 3600000);
-      const group = workload(trace) + (disconnect ? '.disconnect' : '');
+      const group = route + (disconnect ? '.disconnect' : '');
       const key = hour + ':' + group;
       const row = rows.get(key) ?? {
         hour,

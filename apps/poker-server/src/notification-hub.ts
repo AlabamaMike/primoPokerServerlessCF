@@ -1,3 +1,4 @@
+import {initAnalytics,saveSeats,seatHealth,activitySlice} from './analytics-store';
 import {readLaunch} from '@primo-poker/persistence';
 import { rehearsalURL, scratchRequest } from './restore-rehearsal';
 import { initializeStatistics, statisticsBatch, expireStatistics } from './player-statistics-store';
@@ -26,6 +27,7 @@ export class LobbyDirectory extends Directory {
   ) {
     super(state);
     initializeReview(this.sql);
+    try{ initAnalytics(this.sql) }catch{ console.warn('Seat history unavailable') }
     this.sql.exec('CREATE TABLE IF NOT EXISTS launch_queue(room TEXT PRIMARY KEY,revision INTEGER)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS launch_clock(id INTEGER PRIMARY KEY,edge INTEGER)')
     initializeStatistics(this.sql);
@@ -335,10 +337,17 @@ export class LobbyDirectory extends Directory {
   webSocketError(ws: WebSocket) {
     this.webSocketClose(ws);
   }
+  protected seatMetrics(room:string,counters:{hour:number}){saveSeats(this.sql,room,counters)}
   async fetch(req: Request): Promise<Response> {
     if (req.url === rehearsalURL)
       return scratchRequest(req, this.state, this.env.ENVIRONMENT, this.env.LOBBY_COORDINATOR, 'directory');
     const path = new URL(req.url).pathname;
+    if(path==='/staff/analytics' && req.method==='POST'){
+      const {start,end,detail}=await req.json<{start:number;end:number;detail:boolean}>();
+      try{return Response.json(activitySlice(this.sql,start,end,detail))}catch(e){if(e instanceof RangeError)return new Response(null,{status:413});throw e}
+    }
+    if(path==='/staff/seat-health' && req.method==='POST')
+      return Response.json(seatHealth(this.sql,Math.floor(Date.now()/3600000)));
     if (path === '/sessions/revoked' && req.method === 'POST') {
       const { player, sessions } = await req.json<{player:string; sessions:string[]}>();
       const revoked = new Set(sessions);

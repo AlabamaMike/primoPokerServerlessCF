@@ -309,6 +309,7 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
     )
       return failure(409, 'Close open games first', 'CLUB_GAMES_OPEN');
     column = ",status='archived'";
+    writes.push(q("DELETE FROM player_inbox WHERE ref=? AND kind GLOB 'club_*'",club));
   } else if (op === 'announce' || op === 'report') {
     const parsed = message.safeParse(data.message);
     if (!parsed.success) return invalid();
@@ -490,7 +491,7 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
     return stale();
   }
   if (notice) ctx.waitUntil(pushClub(env, stamp));
-  if (refresh || op === 'archive' || op === 'reject' || op === 'decline')
+  if (refresh || ['archive','update','unban','reject','decline'].includes(op))
     ctx.waitUntil(refreshMembers(env, club, op, target));
   const synchronized = refresh ? await refreshRooms(env, club) : true;
   return success({ id: club, action: op, playerId: target, joinCode: newCode, synchronized });

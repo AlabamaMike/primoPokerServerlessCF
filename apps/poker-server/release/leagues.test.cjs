@@ -61,3 +61,11 @@ test('tied places beat only lower finishers and rank deterministically across se
   assert.deepEqual(rankings([rows, rows]), rankings([[...rows].reverse(), rows]));
   assert.equal(rankings([rows, rows])[0].points, 24);
 });
+
+test('firstLocal window takes precedence over span, invalid end has its own field',()=>{
+  const s={firstLocal:'2020-01-01T10:00',timeZone:'UTC',frequency:'weekly',endsOn:'2029-01-01'};
+  const now=Date.parse('2027-01-01T00:00Z');
+  assert.throws(()=>dates(s,now),{field:'schedule.firstLocal'});
+  assert.throws(()=>dates({...s,firstLocal:'2027-01-02T10:00'},now),{field:'schedule.endsOn'});
+  assert.throws(()=>dates({...s,timeZone:'Invalid/Zone'},now),{field:'schedule.timeZone'});
+});

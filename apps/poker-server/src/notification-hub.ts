@@ -339,6 +339,23 @@ export class LobbyDirectory extends Directory {
     if (req.url === rehearsalURL)
       return scratchRequest(req, this.state, this.env.ENVIRONMENT, this.env.LOBBY_COORDINATOR, 'directory');
     const path = new URL(req.url).pathname;
+    if (path === '/sessions/revoked' && req.method === 'POST') {
+      const { player, sessions } = await req.json<{player:string; sessions:string[]}>();
+      const revoked = new Set(sessions);
+      for (const ws of this.sockets(player)) {
+        if (revoked.has(this.owner(ws).session)) this.endSession(ws, false);
+      }
+      const rooms = this.sql.exec<{room:string}>('SELECT room FROM online WHERE player=?',player).toArray();
+      const ns = this.env.GAME_TABLES;
+      // Avoid waiting for any table that is publishing to this directory.
+      this.defer(Promise.all(rooms.map(async ({room}) => {
+        const result = await ns.get(ns.idFromName(room)).fetch('https://internal/staff/sessions', {
+          method:'POST',body:JSON.stringify({player,sessions}),
+        });
+        if(!result.ok)throw Error('Table session delivery failed');
+      })));
+      return new Response(null,{status:204});
+    }
     if(path==='/launch' && req.method==='POST'){
       await this.announceLaunch()
       return Response.json({ok:true})

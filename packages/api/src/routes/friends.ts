@@ -1,3 +1,4 @@
+import { socialPage } from './social-page';
 import { z } from 'zod';
 import { syncSocial } from './social-sync';
 import { Router, IRequest } from 'itty-router';
@@ -84,11 +85,13 @@ for (const action of ['accept', 'reject', 'decline']) {
 }
 
 function list(kind: 'friends' | 'sent' | 'incoming') {
-  return authenticated(async (repo, userId, _request, env) => {
+  return authenticated(async (repo, userId, request, env) => {
+    const page = socialPage(new URL(request.url).searchParams);
+    if (!page) return createErrorResponse('Invalid pagination', 400, 'INVALID_PAGINATION');
     const rows =
       kind === 'friends'
-        ? await repo.getFriends(userId)
-        : await repo.getPendingRequests(userId, kind === 'sent');
+        ? await repo.getFriends(userId, page.limit, page.offset)
+        : await repo.getPendingRequests(userId, kind === 'sent', page.limit, page.offset);
     if (kind !== 'friends') for (const row of rows) row.isOnline = false;
     if (kind === 'friends' && rows.length) {
       const ns = env.LOBBY_COORDINATOR!;

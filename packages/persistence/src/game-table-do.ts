@@ -954,6 +954,16 @@ export class GameTableDurableObject {
         return Response.json({ id: t.tableId, name: t.config.name, updated: t.lastActivity,
           handNumber: t.handNumber, tables, tournament: t.tournament && tournamentView(t) })
       }
+      if (path === '/staff/sessions' && request.method === 'POST') {
+        const {player,sessions}=await request.json<{player:string;sessions:string[]}>()
+        const revoked=new Set(sessions)
+        for(const ws of this.durableObjectState.getWebSockets()){
+          const info=ws.deserializeAttachment() as Identity
+          if(ws.readyState===1 && info?.playerId===player && info.sessionId && revoked.has(info.sessionId))
+            this.endSession(ws,false)
+        }
+        return new Response(null,{status:204})
+      }
       if (path === '/staff/disconnect' && request.method === 'POST') {
         const {playerId,expiresAt} = await request.json<{playerId:string;expiresAt:number|null}>()
         for (const ws of this.durableObjectState.getWebSockets()) {
@@ -1074,7 +1084,9 @@ export class GameTableDurableObject {
       if(room.clubId){
         if(path==='/club/refresh')return Response.json({ok:true})
         if(room.clubClosed||!this.roster.has(id))return failure('Table not found',404)
-        if(room.tournament?.finishedAt && request.headers.get('Upgrade')==='websocket')return failure('Tournament closed',409)
+        if(room.tournament?.finishedAt && request.headers.get('Upgrade')==='websocket')return Response.json(
+          {success:false,error:'Tournament closed',code:'TOURNAMENT_CLOSED'},
+          {status:409,headers:{'X-Poker-Error':'TOURNAMENT_CLOSED'}})
         if(path==='/close'){
           if(!this.manager(id))return failure('Club manager required',403)
           if(room.players.size||room.tournament||room.pending)return failure('Close an empty cash table only',409)
@@ -1093,7 +1105,7 @@ export class GameTableDurableObject {
         if (!event) return failure('Tournament not found', 404)
         const canManage=t.clubId?this.manager(id):event.creatorId===id
         const denied=()=>t.clubId?failure('Club owner or manager required',403,'CLUB_FORBIDDEN'):
-          failure('Only the creator can manage registration',403)
+          failure('Only the creator can manage registration',403,'TOURNAMENT_FORBIDDEN')
         if (path === '/tournament') return Response.json({...tournamentView(t),canManage})
         if (!id || !username) return failure('Missing identity', 401)
         const queue = event.waitlist ??= []
@@ -1262,6 +1274,11 @@ export class GameTableDurableObject {
       /* the close handler starts durable recovery */
     }
   }
+  private endSession(ws:WebSocket, expired:boolean) {
+    this.send(ws,'error',{code:expired?'TOKEN_EXPIRED':'SESSION_REVOKED',
+      error:expired?'Session expired':'Sign in again'})
+    ws.close(4003,expired?'Session expired':'Session revoked')
+  }
   private restrict(ws:WebSocket,expiresAt:number|null) {
     this.send(ws,'account_restricted',{code:'ACCOUNT_RESTRICTED',appealPath:'/api/account/appeal',
       restriction:{type:expiresAt==null?'ban':'suspension',expiresAt}})
@@ -1409,14 +1426,16 @@ export class GameTableDurableObject {
       // a tab. Reject restricted inputs before any player action or chat.
       if (this.env.DB) {
         const restriction = await this.env.DB.prepare(`SELECT
-          CASE WHEN ? IS NOT NULL AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=? AND player_id=?
-            AND expires_at>datetime('now')) THEN 'EXPIRED'
+          CASE WHEN ? IS NOT NULL AND s.id IS NULL THEN 'REVOKED'
+          WHEN s.expires_at<=datetime('now') THEN 'EXPIRED'
           ELSE m.type END AS type,m.expires_at expiresAt FROM (SELECT 1)
+          LEFT JOIN sessions s ON s.id=? AND s.player_id=?
           LEFT JOIN account_restrictions m ON m.player_id=? AND m.status='ACTIVE'
           AND (m.expires_at IS NULL OR m.expires_at>?) AND (m.type='BAN' OR (m.type='MUTE' AND ?=1))
           ORDER BY m.type,m.expires_at IS NULL DESC,m.expires_at DESC LIMIT 1`)
           .bind(info.sessionId??null,info.sessionId??null,id,id,Date.now(), Number(event?.type === 'chat_message')).first<{type:string;expiresAt:number|null}>()
-        if (restriction?.type === 'EXPIRED') return ws.close(4003,'Session expired')
+        if (restriction?.type === 'EXPIRED' || restriction?.type === 'REVOKED')
+          return this.endSession(ws,restriction.type==='EXPIRED')
         if (restriction?.type === 'BAN') return this.restrict(ws,restriction.expiresAt)
         if (restriction?.type === 'MUTE') return this.send(ws,'error',{error:'Chat muted',code:'CHAT_MUTED',expiresAt:restriction.expiresAt})
       }

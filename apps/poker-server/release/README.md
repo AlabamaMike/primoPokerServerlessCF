@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 7A.1 frontend fixes](phase-7a1.md) maps the 16 acceptance findings to API and socket changes.
+
 [Phase 7A launch controls](phase-7a.md) covers invitations, feature flags, service status, maintenance and settlement.
 [Phase 6F production readiness](phase-6f.md) covers launch checks, recovery rehearsals and security review.
 

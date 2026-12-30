@@ -118,9 +118,9 @@ export function readScores(sql: SqlStorage, start: number, end: number, player: 
     format,format,start,end,player,player,start,end,format,format,start,end,format).toArray()
 }
 
-// Both routes use the same lobby object. Keep the read, check and write
+// Statistics use a separate key prefix in the same lobby as replay. Keep the read, check and write
 // synchronous so concurrent requests on different Workers share one budget.
-function checkReplayLimit(sql: SqlStorage, player: string, now: number) {
+export function checkReadLimit(sql: SqlStorage, player: string, now: number) {
   const windowMs = 60000
   const limit = 30
   const row = sql.exec<{hits:string}>('SELECT hits FROM replay_limits WHERE player=?',player).toArray()[0]
@@ -164,7 +164,7 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
   }>()
   const now = Date.now()
   if (path === '/replay' && game && player) {
-    const limited = checkReplayLimit(sql,player,now)
+    const limited = checkReadLimit(sql,player,now)
     if (limited) return limited
     const row = sql.exec<{data:string; envelopes:string|null}>(`SELECT h.data, p.envelopes FROM dealt d
       JOIN hands h ON h.game=d.game LEFT JOIN private_replay p ON p.game=d.game

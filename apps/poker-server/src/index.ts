@@ -139,7 +139,7 @@ export default {
         if (request.body || request.headers.has('Content-Length')) {
           const limited = await boundedBody(request);
           if (!limited) return Response.json({
-            success: false, error: {code:'413', message:'Request payload too large'},
+            success: false, error: {code:'PAYLOAD_TOO_LARGE', message:'Request payload too large'},
             timestamp: new Date().toISOString()
           }, {status:413, headers:{'Cache-Control':'private, no-store','Access-Control-Allow-Origin':'*'}});
           request = limited;
@@ -309,7 +309,7 @@ async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Respo
   try {
     const auth = new (await import('@primo-poker/security')).AuthenticationManager(env.JWT_SECRET, env.DB)
     const {valid,payload}=await auth.verifyAccessToken(token)
-    if(!valid || !payload) return new Response('Authentication failed',{status:401})
+    if(!valid || !payload) return refused(401,'AUTH_REQUIRED','Authentication failed',browser)
     const headers = new Headers(request.headers)
     headers.delete('Cookie')
     headers.delete('Authorization')
@@ -324,6 +324,9 @@ async function handleWebSocketUpgrade(request: Request, env: Env): Promise<Respo
     headers.set('X-Roles','player')
     const table=env.GAME_TABLES.get(env.GAME_TABLES.idFromName(tableId))
     const response=await table.fetch('https://internal/socket',{headers})
+    if(browser && response.status===404)return refused(404,'TABLE_UNAVAILABLE','Table unavailable',true)
+    if(browser && response.status===409 && response.headers.get('X-Poker-Error')==='TOURNAMENT_CLOSED')
+      return refused(409,'TOURNAMENT_CLOSED','Tournament closed',true)
     if(response.status===400 && response.headers.get('X-Poker-Error')==='INVALID_TABLE_NUMBER')
       return refused(400,'INVALID_TABLE_NUMBER','Invalid table number',browser)
     return response

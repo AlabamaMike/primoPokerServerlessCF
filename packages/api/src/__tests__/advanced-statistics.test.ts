@@ -73,3 +73,14 @@ test('unavailable history returns 503 without internal details', async () => {
   expect(r.status).toBe(503);
   expect(await r.text()).not.toContain('internal SQL');
 });
+
+test.each([
+  ['foo=1','foo'],['days=1&days=2','days'],['gameType=unknown','gameType'],
+  ['startDate=2028-02-29&days=2','days'],['endDate=2028-03-02','endDate'],
+  ['startDate=2028-02-28&endDate=2028-02-01','startDate']
+])('names the invalid statistics filter for %s',async(s,field)=>{
+  jest.spyOn(Date, 'now').mockReturnValueOnce(now);
+  const response=await request(jest.fn(),s);
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({error:{code:'INVALID_STATISTICS_QUERY',field}});
+});

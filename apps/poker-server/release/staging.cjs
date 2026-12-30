@@ -1151,6 +1151,7 @@ async function main() {
     assert(spec.paths['/api/' + name], 'Missing OpenAPI path ' + name);
   await require('./challenge-cases.cjs')({api,extraUser,spec});
   await require('./statistics-cases.cjs')({api,extraUser,spec});
+  await require('./stabilization-cases.cjs')({host,agent,api,extraUser});
   await browserWallet();
   await api('players/me', null, null, 401);
   const a = await user(),

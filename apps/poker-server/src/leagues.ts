@@ -2,7 +2,7 @@ import { fanout, type InboxEnv } from './inbox';
 import { SeasonSchema, TournamentTemplateSchema } from '@primo-poker/shared';
 import { z } from 'zod';
 import { success, failure } from './cases';
-import { dates, rankings, score } from './season-calendar';
+import { dates, rankings, score, ScheduleError } from './season-calendar';
 import { runCalendar, leadTime, type LeagueEnv } from './league-scheduler';
 import { rates } from './costs';
 
@@ -32,12 +32,18 @@ type Occurrence = {
 const invalid = (field: string) =>
   failure(400, 'Invalid league settings', 'INVALID_LEAGUE_INPUT', field);
 const missing = () => failure(404, 'Season unavailable', 'SEASON_NOT_FOUND');
-const conflict = () =>
-  failure(
-    409,
-    'Refresh the season and check for open games or overlapping dates',
-    'SEASON_CONFLICT'
-  );
+const reasons = {
+  TEMPLATE_MISSING: 'Select an existing template in this club.',
+  NAME_TAKEN: 'Choose a different season name for this league.',
+  OVERLAP: 'Dates overlap an active or paused season in this league.',
+  SEASON_LIMIT: 'This club has 12 active or paused seasons. Finalize one first.',
+  INVALID_TRANSITION: 'This action is unavailable in the current season state.',
+  OPEN_GAMES: 'Close all open games before finalizing this season.',
+  STATE_CHANGED: 'The season changed. Refresh before retrying.',
+};
+const conflict = (reason:keyof typeof reasons) =>
+  Response.json({success:false,error:{code:'SEASON_CONFLICT',reason,message:reasons[reason]}},
+    {status:409,headers:{'Cache-Control':'private, no-store'}});
 const authorized = `EXISTS(SELECT 1 FROM poker_clubs c JOIN club_members m ON c.id=m.club
  WHERE c.id=? AND m.player=? AND c.status='active' AND m.state='active' AND m.role IN ('manager','owner'))`;
 
@@ -255,44 +261,29 @@ export async function leagueRoute(
     const { league, name, templateId, scoring, schedule } = parsed.data;
     let plan;
     try {
-      plan = dates(schedule);
-    } catch {
-      return invalid('schedule');
+      plan = dates(schedule,now);
+    } catch (err) {
+      return invalid(err instanceof ScheduleError ? err.field : 'schedule');
     }
     const first = plan.starts[0]!;
-    if (first <= now || first > now + 366 * 86400000) return invalid('schedule.firstLocal');
     const id = crypto.randomUUID();
     const games = plan.starts.map(starts => ({ room: crypto.randomUUID(), starts }));
-    const [insert] = await db.batch([
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO club_seasons(id,club,league,name,template,rules,schedule,starts,ends,created,status)
-      SELECT ?,?,?,?,?,?,?,?,?,?,'active' WHERE ${authorized}
-      AND EXISTS(SELECT 1 FROM club_templates WHERE club=? AND id=?)
-      AND NOT EXISTS(SELECT 1 FROM club_seasons WHERE club=? AND league=? AND starts<=? AND ends>=?)
-      AND (SELECT count(*) FROM club_seasons WHERE club=? AND status IN ('active','paused'))<12`
-        )
-        .bind(
-          id,
-          club,
-          league,
-          name,
-          templateId,
-          JSON.stringify(scoring),
-          JSON.stringify(schedule),
-          first,
-          plan.ends,
-          now,
-          club,
-          player,
-          club,
-          templateId,
-          club,
-          league,
-          plan.ends,
-          first,
-          club
-        ),
+    // Read the reason and guard the write in the same D1 transaction. Only
+    // active and paused seasons reserve dates. Historical names stay unique.
+    const gate = `SELECT CASE
+      WHEN NOT ${authorized} THEN 'FORBIDDEN'
+      WHEN NOT EXISTS(SELECT 1 FROM club_templates WHERE club=? AND id=?) THEN 'TEMPLATE_MISSING'
+      WHEN EXISTS(SELECT 1 FROM club_seasons WHERE club=? AND league=? AND name=?) THEN 'NAME_TAKEN'
+      WHEN EXISTS(SELECT 1 FROM club_seasons WHERE club=? AND league=?
+        AND status IN ('active','paused') AND starts<=? AND ends>=?) THEN 'OVERLAP'
+      WHEN (SELECT count(*) FROM club_seasons WHERE club=? AND status IN ('active','paused'))>=12 THEN 'SEASON_LIMIT'
+      ELSE 'OK' END reason`;
+    const args = [club,player,club,templateId,club,league,name,club,league,plan.ends,first,club];
+    const [decision,insert] = await db.batch<{reason:keyof typeof reasons|'FORBIDDEN'|'OK'}>([
+      db.prepare(gate).bind(...args),
+      db.prepare(`INSERT INTO club_seasons(id,club,league,name,template,rules,schedule,starts,ends,created,status)
+        SELECT ?,?,?,?,?,?,?,?,?,?,'active' WHERE (${gate})='OK'`)
+        .bind(id,club,league,name,templateId,JSON.stringify(scoring),JSON.stringify(schedule),first,plan.ends,now,...args),
       audit('season_create', id),
       db
         .prepare(
@@ -302,7 +293,10 @@ export async function leagueRoute(
         )
         .bind(id, leadTime, JSON.stringify(games), id),
     ]);
-    if (!insert?.meta.changes) return conflict();
+    const reason = decision!.results[0]!.reason;
+    if(reason==='FORBIDDEN')return failure(403,'Club owner or manager required','CLUB_FORBIDDEN');
+    if(reason!=='OK')return conflict(reason);
+    if(!insert?.meta.changes)return conflict('STATE_CHANGED');
     await runCalendar(env, id);
     return success({ canManage, ...(await detail(db, (await read(id))!)) });
   }
@@ -326,7 +320,7 @@ export async function leagueRoute(
   }
   if (!action || !z.object({}).strict().safeParse(input).success) return invalid('action');
   if (action === 'sync') {
-    if (season.status !== 'active') return conflict();
+    if (season.status !== 'active') return conflict('INVALID_TRANSITION');
     // Retry transient failures immediately after a host frees a room.
     await db
       .prepare('UPDATE league_events SET due=? WHERE season=? AND error IS NOT NULL AND due>?')
@@ -345,7 +339,7 @@ export async function leagueRoute(
           : action === 'archive' && season.status === 'finalized'
             ? 'archived'
             : null;
-  if (!next) return conflict();
+  if (!next) return conflict('INVALID_TRANSITION');
   const final = next === 'finalized';
   const snapshot = final ? await calendar(db, season) : [];
   const completed = snapshot.filter(e => e.status === 'completed').length;
@@ -397,7 +391,14 @@ export async function leagueRoute(
         ]
       : []),
   ]);
-  if (!updated?.meta.changes) return conflict();
+  if (!updated?.meta.changes) {
+    const check=await db.prepare(`SELECT ${authorized} allowed, EXISTS(
+      SELECT 1 FROM league_events e JOIN club_rooms r ON r.room=e.room
+      WHERE e.season=? AND r.closed IS NULL) openGames`)
+      .bind(club,player,key).first<{allowed:number;openGames:number}>();
+    if(!check?.allowed)return failure(403,'Club owner or manager required','CLUB_FORBIDDEN');
+    return conflict(final && check.openGames ? 'OPEN_GAMES' : 'STATE_CHANGED');
+  }
   if (title?.results[0]) await fanout(env, [title.results[0].player]);
   if (next === 'active') await runCalendar(env, key);
   return success({ canManage, ...(await detail(db, (await read(key))!)) });

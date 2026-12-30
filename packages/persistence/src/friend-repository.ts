@@ -98,7 +98,7 @@ export class FriendRepository implements IFriendRepository {
     if (!result.meta.changes) throw new FriendRequestNotFoundError();
   }
 
-  async getFriends(userId: string): Promise<FriendWithUserInfo[]> {
+  async getFriends(userId: string, limit = -1, offset = 0): Promise<FriendWithUserInfo[]> {
     const results = await this.db.prepare(`
       SELECT 
         fr.id as friendship_id,
@@ -118,13 +118,13 @@ export class FriendRepository implements IFriendRepository {
       END
       LEFT JOIN player_online_status pos ON pos.player_id = u.id
       WHERE (fr.sender_id = ? OR fr.receiver_id = ?) AND fr.status = 'accepted'
-      ORDER BY u.username
-    `).bind(userId, userId, userId, userId).all();
+      ORDER BY u.username, fr.id LIMIT ? OFFSET ?
+    `).bind(userId, userId, userId, userId, limit, offset).all();
 
     return results.results.map(row => this.mapToFriendWithUserInfo(row as unknown as FriendWithUserInfoRow));
   }
 
-  async getPendingRequests(userId: string, sent = false): Promise<FriendWithUserInfo[]> {
+  async getPendingRequests(userId: string, sent = false, limit = -1, offset = 0): Promise<FriendWithUserInfo[]> {
     const other = sent ? 'receiver_id' : 'sender_id';
     const owner = sent ? 'sender_id' : 'receiver_id';
     const results = await this.db.prepare(`
@@ -140,8 +140,8 @@ export class FriendRepository implements IFriendRepository {
       JOIN players u ON u.id = fr.${other}
       LEFT JOIN player_online_status pos ON pos.player_id = u.id
       WHERE fr.${owner} = ? AND fr.status = 'pending'
-      ORDER BY fr.created_at DESC
-    `).bind(userId).all();
+      ORDER BY fr.created_at DESC, fr.id DESC LIMIT ? OFFSET ?
+    `).bind(userId, limit, offset).all();
 
     return results.results.map(row => this.mapToFriendWithUserInfo(row as unknown as FriendWithUserInfoRow));
   }

@@ -135,11 +135,12 @@ profileRoutes.get('/api/profiles', async (request: AuthenticatedRequest) => {
 
 async function publicOnly(request: AuthenticatedRequest): Promise<Response | void> {
   const id = request.params?.playerId;
-  if (!id || !/^[a-f0-9-]{36}$/i.test(id)) return errorResponse('Profile not found', 404);
+  if (!id || !/^[a-f0-9-]{36}$/i.test(id)) return errorResponse('Profile not found', 404, 'PROFILE_NOT_FOUND');
   const response = await profileStore(request).fetch('http://internal/profile/' + id + '?public=true');
+  if (response.status === 404) return errorResponse('Profile not found', 404, 'PROFILE_NOT_FOUND');
   if (!response.ok) return errorResponse('Profile unavailable', response.status);
   const profile = await response.json<PlayerProfile>();
-  if (profile.isPublic !== true || profile.deletedAt) return errorResponse('Profile not found', 404);
+  if (profile.isPublic !== true || profile.deletedAt) return errorResponse('Profile not found', 404, 'PROFILE_NOT_FOUND');
   request.publicProfile = fields(profile);
 }
 

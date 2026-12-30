@@ -1,7 +1,7 @@
 import { credit, initializeProgression, readProgress, type ProgressNotice } from './progression'
 import {pairSignals} from './safety'
 import { platformReport } from './operations'
-import { initializeActivity, activityQuery, publishEvent, readScores, recordDetail } from './poker-activity'
+import { checkReadLimit, initializeActivity, activityQuery, publishEvent, readScores, recordDetail } from './poker-activity'
 import type { tournamentView } from './sit-and-go'
 import type { GameTableState } from './game-table-do'
 // Only the game objects publish summaries. The Worker exposes read-only projections.
@@ -111,6 +111,11 @@ export class LobbyDirectory {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname
+    if(path==='/statistics-limit' && request.method==='POST'){
+      const key = await request.text()
+      return this.state.storage.transactionSync(()=>
+        checkReadLimit(this.sql,'statistics:'+key,Date.now()) ?? new Response(null,{status:204}))
+    }
     if (path === '/progression' && request.method==='POST') {
       const {player}=await request.json<{player:string}>()
       return Response.json(readProgress(this.sql,player))

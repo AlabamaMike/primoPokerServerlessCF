@@ -14,7 +14,7 @@ Use the public catalog for the challenge menu and the private board for the sign
 | Seasonal | Century | Finish 100 cash hands | Centurion title |
 | Seasonal | Two weeks of play | Play on 14 distinct UTC dates | Aurora frame |
 | Seasonal | Tour veteran | Finish five tournaments | Globetrotter title |
-| Seasonal | In the prizes | Earn a positive tournament prize | Crown frame |
+| Seasonal | In the prizes | Place in the money in a tournament | Crown frame |
 
 Permanent star milestones unlock the Stargazer title at 10, Eclipse frame at 30 and Constellation title at 100. Equipping is optional. Render titles as text and frames as a ring around the avatar with a linear gradient between the two ordered hex colors. Use the catalog's names for accessible labels.
 
@@ -32,9 +32,9 @@ All windows start at 00:00 UTC. Weeks begin on Monday. Global seasons follow cal
 
 Read successful responses under `data`. Send the player's bearer access token on private requests. These endpoints do not accept query parameters. Treat responses as uncacheable across sessions.
 
-1. `GET /api/challenges` is public. It returns `version`, `objectives`, `cosmetics` and `milestones`. Join each objective's `rewardId` to a cosmetic's `id`. A cosmetic contains a slot, a display name and, for frames, two colors. No download or external image host is required.
-2. `GET /api/players/me/challenges` returns the private `objectives`, `stars`, `nextMilestone`, `version` and `inventory`. The next milestone is null after the last reward. Each inventory entry has `id` and `unlockedAt`. Read `current`, `target`, `remaining` and `completedAt` from the objective. Clamp the progress bar to 100%. A null completion time indicates work remains. Refresh on settlement, tournament completion, notification or rollover. Discard the board on logout or account change.
-3. Read `equippedCosmetics` from `GET /api/profiles/me`. Resolve IDs using the catalog. A null slot shows the default appearance. The existing public profile and public directory include the equipped IDs only. Other players cannot read a private profile or collection.
+1. `GET /api/challenges` is public and serves `Cache-Control: private, no-store`. It returns `version`, `objectives`, `cosmetics` and `milestones`. Join each objective's `rewardId` to a cosmetic's `id`. A cosmetic contains a slot, a display name and, for frames, two colors. No download or external image host is required.
+2. `GET /api/players/me/challenges` returns the private `objectives`, `stars`, `nextMilestone`, `version` and `inventory`. `current` continues past `target`. For 105 of 100, show 105 as the raw count and clamp the bar at 100%. The next milestone is null after the last reward. Each inventory entry has `id` and `unlockedAt`. Read `current`, `target`, `remaining` and `completedAt` from the objective. Clamp the progress bar to 100%. A null completion time indicates work remains. Refresh on settlement, tournament completion, notification or rollover. Discard the board on logout or account change.
+3. Read `equippedCosmetics` from `GET /api/profiles/me`. Resolve IDs using the catalog. A null slot shows the default appearance. `GET /api/profiles` and `GET /api/profiles/{id}` expose equipped IDs for public profiles. Table snapshots, replays, friends, player search and leaderboard rows omit them. Reuse directory results or read the public profile for each missing player. Treat 404 as the default appearance. The existing public profile and public directory include the equipped IDs only. Other players cannot read a private profile or collection.
 4. `PUT /api/profiles/me/cosmetics` replaces both slots together. Keep a slot's current value when editing the other. Send both as null to clear the display. A successful response returns `data.equippedCosmetics`. The normal profile editor cannot grant or equip rewards.
 
 Example request body for a player who earned both daily rewards
@@ -45,9 +45,9 @@ Example request body for a player who earned both daily rewards
 
 | Status | Handling |
 | --- | --- |
-| 400 | Remove extra filters or fields. Supply both slots using null or a known ID of the correct type. |
+| 400 | `INVALID_CHALLENGE_QUERY` rejects extra filters. `INVALID_COSMETICS` identifies the invalid `field`. Supply both slots using null or a known ID of the correct type. |
 | 401 | Refresh or sign in. Never send another player's ID. |
-| 404 | Create a profile before equipping. A missing or private public profile also returns 404. |
+| 404 | `PROFILE_NOT_FOUND`. Create a profile before equipping. A missing or private public profile also returns 404. |
 | 409 | `COSMETIC_LOCKED` leaves both slots unchanged. Reload inventory. |
 | 503 | Retry after backoff. |
 

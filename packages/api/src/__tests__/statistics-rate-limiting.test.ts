@@ -226,3 +226,12 @@ describe('Statistics Rate Limiting', () => {
     });
   });
 });
+it('propagates the shared refusal and fails closed if the shared budget is unavailable',async()=>{
+  const blocked=new Response(null,{status:429,headers:{'Retry-After':'31'}});
+  const fetch=jest.fn<()=>Promise<Response>>()
+    .mockResolvedValueOnce(blocked).mockRejectedValueOnce(Error('offline'));
+  const request={user:{userId:'player'},env:{LOBBY_COORDINATOR:{idFromName:String,get:()=>({fetch})}}} as unknown as import('itty-router').IRequest;
+  const limit=statisticsRateLimiter.middleware();
+  expect(await limit(request)).toBe(blocked);
+  expect((await limit(request))?.status).toBe(503);
+});

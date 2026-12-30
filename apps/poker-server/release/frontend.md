@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 7A.1 frontend fixes](phase-7a1.md) maps the 16 acceptance findings to API and socket changes.
+
 [Phase 7A launch controls](phase-7a.md) covers invitations, feature flags, service status, maintenance and settlement.
 [Phase 6D challenges and rewards](phase-6d.md) covers daily, weekly and seasonal goals, titles and avatar frames.
 
@@ -45,7 +47,7 @@ Empty public tables remain discoverable for 24 hours after the last activity. Ol
 - `GET /api/players/me` provides the account identity. Use authenticated `GET /api/profiles/me` for the editable profile. Before setup, the profile uses the username, an empty bio and `isPublic: false`.
 - `PUT /api/profiles/me` creates or updates the signed-in player's profile. Omitted fields retain their values. For example, send `{"displayName":"RiverAce","bio":"Heads-up player","countryCode":"US","isPublic":true}`. Display names accept 3–20 letters, digits, spaces, underscores or hyphens. Read validation details under `error.fields`. Bios accept up to 500 characters. Use an assigned uppercase ISO 3166-1 alpha-2 `countryCode` and an HTTP or HTTPS URL for `avatarUrl`. Send `null` or `""` for either field to remove it. Cleared fields are omitted from reads. Reserved codes such as `ZZ` return 400. File upload is unavailable.
 - `GET /api/profiles?search=river&limit=20&offset=0` returns public profiles as an array. Search matches display names without regard to case. Use `playerId` for invitations. Names need not be unique.
-- `GET /api/profiles/<playerId>` returns 404 for private, deleted or missing profiles. Both single-profile GETs now return fields under `data` only.
+- `GET /api/profiles/<playerId>` returns 404 `PROFILE_NOT_FOUND` for private, deleted or missing profiles. Both single-profile GETs now return fields under `data` only.
 - Authenticated `DELETE /api/profiles/me` returns 204 without a response body and removes the profile from discovery. The player account and wallet remain.
 
 ## Friends
@@ -201,7 +203,7 @@ A split means one pot has multiple entries in `awards`. Separate main and side p
 
 Connect with the normal player access token and table ID. A table accepts at most four open sockets per player. Keep the refresh token out of URLs. An inactive tab may send the literal text frame `ping` and receive `pong` without waking the table. Handle this frame before JSON parsing. The existing JSON heartbeat still works.
 
-Browser clients should append `&browser=1`. The fifth connection receives `error` with `payload.code` equal to `CONNECTION_LIMIT` and a `retryAfter` in seconds, then closes with 4008. Close an unused tab first. Other clients get HTTP 429 and `Retry-After`. A final frame may be lost.
+Browser clients should append `&browser=1`. See [browser refusals and session handling](phase-5b1.md) for authentication, table visibility and tournament errors. The fifth connection receives `error` with `payload.code` equal to `CONNECTION_LIMIT` and a `retryAfter` in seconds, then closes with 4008. Close an unused tab first. Other clients get HTTP 429 and `Retry-After`. A final frame may be lost.
 
 Use literal `ping` for automatic `pong`. JSON `heartbeat` counts against the application budget. Table frames carry `payload.stateVersion`. Five chat attempts per socket share the ten-second window. `CHAT_FILTERED` indicates rejected content, `CHAT_RATE_LIMITED` includes `retryAfter` seconds and `CHAT_MUTED` includes `expiresAt` in Unix milliseconds or null. Never echo rejected content.
 
@@ -217,7 +219,7 @@ Include `expectedGameId` and `expectedVersion` in a player_action payload using 
 
 Reconnect with jittered backoff starting near 500 ms and capped at 8 s within the 30 s cash grace period. Recheck credentials on close 4003. Stop on revocation or a restriction. Close 1008 can indicate an expired seat or message limit. Each socket permits 60 application messages including at most 10 syncs per 10 seconds. Binary and oversized messages close with 1009. Avoid polling. Refresh REST access tokens normally. Password sign-in is limited to 60 attempts per five-minute network window. Honor HTTP 429 and Retry-After.
 
-Table close 1008 carries “Seat expired”, “Message rate exceeded” or “Sync rate exceeded”. Close 1009 carries “Message too large” for binary or over 8,192 UTF-8 bytes. Close 4003 carries “Session expired” or “Account restricted”. Notification sockets have their own limits.
+Table close 1008 carries “Seat expired”, “Message rate exceeded” or “Sync rate exceeded”. Close 1009 carries “Message too large” for binary or over 8,192 UTF-8 bytes. Close 4003 can indicate session expiry, revocation, an account restriction or lost club access. Notification sockets have their own limits.
 
 Read `error.appealPath` alongside `error.restriction`. It is an API path for a POST request. On `account_restricted` stop reconnecting. After password proof, `POST /api/auth/login` can return 403 with `error.code` equal to `ACCOUNT_RESTRICTED`. The notice payload and login error both contain `restriction.type` (`ban` or `suspension`), `restriction.expiresAt` (Unix milliseconds or null) and `appealPath`. No tokens are issued. A generic 401 alone does not establish a restriction. Offer sign-in or appeal when the last frame was missed.
 

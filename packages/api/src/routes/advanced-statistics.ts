@@ -28,33 +28,38 @@ const filters = z
   })
   .strict();
 
-export function reportQuery(params: URLSearchParams, now: number) {
+export function reportQuery(params: URLSearchParams, now: number, onInvalid?: (field:string)=>void) {
+  const invalid=(field:string)=>{ onInvalid?.(field); return undefined; };
   const fields: Record<string, string> = Object.create(null);
-  let duplicate = false;
+  let badKey: string | undefined;
   params.forEach((v, k) => {
-    if (Object.hasOwn(fields, k)) duplicate = true;
+    if (Object.hasOwn(fields, k) || !Object.hasOwn(filters.shape,k)) badKey ??= k;
     fields[k] = v;
   });
+  if (badKey !== undefined) return invalid(badKey.slice(0,64)||'query');
   const result = filters.safeParse(fields);
-  if (duplicate || !result.success) return;
+  if (!result.success) return invalid(String(result.error.issues[0]?.path[0] ?? 'query'));
   const { days, startDate, endDate, ...rest } = result.data;
-  if (days && startDate) return;
+  if (days && startDate) return invalid('days');
   const today = Math.floor(now / ms);
   const end = endDate ? Date.parse(endDate) / ms : today;
   const start = startDate ? Date.parse(startDate) / ms : end - Number(days ?? 30) + 1;
-  if (end > today || start < today - 89 || start > end) return;
+  if (end > today || end < today - 89) return invalid('endDate');
+  if (start < today - 89) return invalid(startDate ? 'startDate' : days ? 'days' : 'endDate');
+  if (start > end) return invalid('startDate');
   return { ...rest, start, end };
 }
 
 export async function advancedStatistics(req: IRequest) {
   const player = req.user?.userId;
   if (!player) return error('Authentication required', 401, 'UNAUTHORIZED');
-  const query = reportQuery(new URL(req.url).searchParams, Date.now());
+  let field = 'query';
+  const query = reportQuery(new URL(req.url).searchParams, Date.now(), key=>{field=key;});
   if (!query)
     return error(
       'Use one supported filter per key and UTC dates within the last 90 days',
       400,
-      'INVALID_STATISTICS_QUERY'
+      'INVALID_STATISTICS_QUERY', field
     );
   try {
     const ns: DurableObjectNamespace = req.env.LOBBY_COORDINATOR;

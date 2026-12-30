@@ -1,3 +1,4 @@
+import {initializeEngagement,permit,daysFor,DAY,monday} from './engagement-store';
 import {Matchmaker} from './matchmaking';
 import {initAnalytics,saveSeats,seatHealth,activitySlice} from './analytics-store';
 import {readLaunch} from '@primo-poker/persistence';
@@ -39,6 +40,7 @@ export class LobbyDirectory extends Directory {
         await this.push(player,false,undefined,{type:'matchmaking_changed',kind:saved.meta.changes?kind:'refresh'})
       }
     });
+    initializeEngagement(this.sql);
     initializeReview(this.sql);
     try{ initAnalytics(this.sql) }catch{ console.warn('Seat history unavailable') }
     this.sql.exec('CREATE TABLE IF NOT EXISTS launch_queue(room TEXT PRIMARY KEY,revision INTEGER)')
@@ -358,6 +360,14 @@ export class LobbyDirectory extends Directory {
     if (req.url === rehearsalURL)
       return scratchRequest(req, this.state, this.env.ENVIRONMENT, this.env.LOBBY_COORDINATOR, 'directory');
     const path = new URL(req.url).pathname;
+    if(path==='/engagement'&&req.method==='POST'){
+      const {players,now,scheduled}=await req.json<{players:string[];now:number;scheduled:boolean}>();
+      const day=Math.floor(now/DAY), week=monday(day);
+      if(!players.length||players.length>(scheduled?25:1))return new Response(null,{status:400});
+      if(!scheduled&&!permit(this.sql,players[0]!,now))return new Response(null,{status:429});
+      return Response.json(players.map(id=>daysFor(this.sql,id,
+        scheduled?week-7:day-27,scheduled?week*DAY:now+1)));
+    }
     if(path==='/matches/admit'&&req.method==='POST')
       return this.matches.admit(await req.json<Parameters<Matchmaker['admit']>[0]>());
     if(path==='/matches/player'&&req.method==='POST'){

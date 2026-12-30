@@ -27,6 +27,12 @@ module.exports = async function calendarProbe({ origin, register, request, query
   assert.equal(first.status, 'registering');
   assert.equal(second.tournamentId, null);
   await call('tournaments/' + first.eventId + '/register', {});
+  // This disposable player has no dealt hands. Make their opt-in due now
+  // and verify the real scheduler advances once without sending an empty recap.
+  const prefs = 'engagement/preferences';
+  const saved = await call(prefs, {weeklyGoalDays: null, weeklyRecap: true});
+  assert(saved.preferences.nextRecapAt > saved.serverTime);
+  await query('UPDATE engagement_preferences SET next_recap=1 WHERE player=?', [u.id]);
   // Dispatch two jobs on the same tick. Simulate a lost acknowledgement
   // for the first and bring the second disposable occurrence forward.
   await query('UPDATE league_events SET due=0 WHERE season=? AND room IN (?,?)', [
@@ -50,7 +56,10 @@ module.exports = async function calendarProbe({ origin, register, request, query
         const { items } = await call('notifications');
         const reminders = items.filter(i => i.ref === first.eventId && i.kind === 'tournament');
         assert(reminders.length <= 1);
-        if (events[1].tournamentId === second.eventId && reminders.length === 1) {
+        assert(!items.some(i => i.kind === 'activity_recap'));
+        const activity = await call('engagement');
+        if (activity.preferences.nextRecapAt === activity.currentWeek.endsAt &&
+          events[1].tournamentId === second.eventId && reminders.length === 1) {
           fired = true;
           break;
         }
@@ -59,6 +68,7 @@ module.exports = async function calendarProbe({ origin, register, request, query
       } while (Date.now() < start - 60000);
       assert(fired, 'Missing scheduled league game or reminder');
     } finally {
+      await call(prefs, {weeklyGoalDays:null,weeklyRecap:false});
       await call(path + '/pause', {});
       for (const event of (await call(path + '/calendar')).events) {
         if (event.status === 'registering')
@@ -73,6 +83,7 @@ module.exports = async function calendarProbe({ origin, register, request, query
       assert.equal(wallet.pending, 0);
       assert.equal((await call('players/me/progression')).xp,0);
     }
+    console.log('PASS scheduled weekly recap advances for an inactive player without sending a notice');
     console.log('PASS scheduled league dispatch, one tournament reminder, cancellation and refund');
   };
 };

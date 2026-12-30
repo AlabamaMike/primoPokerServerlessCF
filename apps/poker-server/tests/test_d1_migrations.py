@@ -127,6 +127,20 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT count(*) FROM beta_feedback").fetchone(), (0,))
         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_engagement_is_opt_in_and_replay_safe(self):
+        self.upgrade()
+        db = self.db
+        self.assertEqual(db.execute('SELECT * FROM engagement_preferences').fetchall(), [])
+        db.execute("INSERT INTO engagement_preferences VALUES('a',3,NULL)")
+        db.executescript((MIGRATIONS / '0025_engagement.sql').read_text())
+        self.assertEqual(db.execute('SELECT * FROM engagement_preferences').fetchall(), [('a',3,None)])
+        for goal in [0, 1.5, 8]:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE engagement_preferences SET goal_days=?", (goal,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO engagement_preferences VALUES('unknown',NULL,NULL)")
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_upgrade(self):
         db = self.db
         self.upgrade()

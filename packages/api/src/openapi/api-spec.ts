@@ -568,6 +568,32 @@ export function generateOpenAPISpec(): string {
   const ok = (description: string, data: z.ZodSchema) => ({
     200: {description, schema: createApiResponseSchema(data)}
   });
+  const engagementPrefs=z.object({weeklyGoalDays:z.number().int().min(1).max(7).nullable(),weeklyRecap:z.boolean()});
+  const activityPeriod=z.object({startsAt:z.number(),endsAt:z.number(),activeDays:z.number(),hands:z.number()});
+  const engagementBoard=z.object({
+    serverTime:z.number(),lastHandAt:z.number().nullable(),
+    calendar:z.array(z.object({startsAt:z.number(),hands:z.number()})).length(28),
+    currentWeek:activityPeriod,previousWeek:activityPeriod,recent:activityPeriod,
+    streak:z.object({currentDays:z.number(),bestDays:z.number()}),
+    goal:z.object({days:z.number(),remaining:z.number(),met:z.boolean()}).nullable(),
+    preferences:engagementPrefs.extend({nextRecapAt:z.number().nullable()}),
+    suggestion:z.enum(['explore_tables','review_history','review_challenges','view_goal','set_goal'])
+  });
+  const engagementErrors={400:{description:'INVALID_ENGAGEMENT_INPUT'},401:{description:'Sign-in required'},
+    429:{description:'RATE_LIMIT_EXCEEDED with Retry-After'}};
+  generator.addEndpoint('/api/engagement','get',{
+    operationId:'getEngagement',tags:['Engagement'],summary:'Private 28-day activity, Monday UTC weeks, streak and personal goal',
+    responses:{...ok('Current engagement board',engagementBoard),...engagementErrors}
+  });
+  generator.addEndpoint('/api/engagement/preferences','post',{
+    operationId:'saveEngagementPreferences',tags:['Engagement'],summary:'Replace personal goal and weekly inbox opt-in. Null clears the goal.',
+    requestBody:{schema:engagementPrefs},responses:{...ok('Updated engagement board',engagementBoard),...engagementErrors}
+  });
+  generator.addEndpoint('/api/engagement/recap','post',{
+    operationId:'saveActivityRecap',tags:['Engagement'],summary:'Save a seven-date recap to your inbox once per UTC week',
+    requestBody:{schema:z.object({})},responses:{...ok('Saved recap',activityPeriod.extend({automatic:z.boolean()})),
+      ...engagementErrors,409:{description:'NO_RECENT_ACTIVITY or RECAP_DISABLED'}}
+  });
   const matchChip=z.number().int().min(1).max(1000000);
   const matchTerms=z.object({
     gameType:z.enum(['texas_holdem','omaha']),bettingStructure:z.enum(['no_limit','pot_limit']),

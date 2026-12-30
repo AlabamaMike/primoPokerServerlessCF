@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 6E scaling and Cloudflare usage](phase-6e.md) covers load testing, wallet storage and safe rollback.
+
 [Phase 6D challenges and rewards](phase-6d.md) covers daily, weekly and seasonal goals, titles and avatar frames.
 
 [Phase 6C hand replay](phase-6c.md) covers personal cards, decision history and equity.

@@ -1,3 +1,4 @@
+import { WalletStorage, emptyWalletState } from './wallet-storage'
 import {inspectLedger} from './safety'
 import { recordFlow, chipReport, type ChipFlows } from './operations'
 /**
@@ -152,6 +153,7 @@ export class WalletManagerDurableObject {
   private durableObjectState: DurableObjectState
   private env: any
   private initialized: boolean = false
+  private readonly ledger: WalletStorage
   private metrics?: MetricsCollector
   private transactionLocks: Map<string, Promise<void>> = new Map()
   private config: WalletManagerConfig & { largeAmountThreshold?: number }
@@ -201,18 +203,8 @@ export class WalletManagerDurableObject {
     
     this.securityManager = new WalletSecurityManager(securityConfig)
     
-    // Initialize state
-    this.state = {
-      wallets: new Map(),
-      transactions: new Map(),
-      dailyLimits: new Map(),
-      frozenAmounts: new Map(),
-      idempotencyKeys: new Map(),
-      rakeStatistics: new Map(),
-      createdAt: Date.now(),
-      lastUpdated: Date.now(),
-      totalTransactions: 0
-    }
+    this.state = emptyWalletState()
+    this.ledger = new WalletStorage(state.storage, env.WALLET_CONFIG?.incremental === true)
 
     // Initialize metrics if available
     if (env.DB && env.KV) {
@@ -418,24 +410,7 @@ export class WalletManagerDurableObject {
   private async initializeState(): Promise<void> {
     if (this.initialized) return
 
-    try {
-      const savedState = await this.durableObjectState.storage.get('walletState') as WalletManagerState | undefined
-      if (savedState) {
-        this.state = {
-          ...savedState,
-          wallets: new Map(Object.entries(savedState.wallets || {})),
-          transactions: new Map(Object.entries(savedState.transactions || {})),
-          dailyLimits: new Map(Object.entries(savedState.dailyLimits || {})),
-          frozenAmounts: new Map(Object.entries(savedState.frozenAmounts || {})),
-          idempotencyKeys: new Map(Object.entries(savedState.idempotencyKeys || {})),
-          rakeStatistics: new Map(Object.entries(savedState.rakeStatistics || {}))
-        }
-        logger.info('Loaded saved wallet state', { walletCount: this.state.wallets.size })
-      }
-    } catch (error) {
-      throw error
-    }
-
+    this.state = await this.ledger.load()
     this.initialized = true
   }
 
@@ -463,53 +438,9 @@ export class WalletManagerDurableObject {
     }
   }
 
-  /**
-   * Create a state snapshot for rollback
-   */
-  private createStateSnapshot(): string {
-    return JSON.stringify({
-      wallets: Array.from(this.state.wallets.entries()),
-      transactions: Array.from(this.state.transactions.entries()),
-      dailyLimits: Array.from(this.state.dailyLimits.entries()),
-      frozenAmounts: Array.from(this.state.frozenAmounts.entries()),
-      idempotencyKeys: Array.from(this.state.idempotencyKeys.entries()),
-      rakeStatistics: Array.from(this.state.rakeStatistics.entries()),
-      chipFlows: this.state.chipFlows,
-      totalTransactions: this.state.totalTransactions
-    })
-  }
-
-  /**
-   * Restore state from snapshot
-   */
-  private restoreStateFromSnapshot(snapshot: string): void {
-    const data = JSON.parse(snapshot)
-    this.state.wallets = new Map(data.wallets)
-    this.state.transactions = new Map(data.transactions)
-    this.state.dailyLimits = new Map(data.dailyLimits)
-    this.state.frozenAmounts = new Map(data.frozenAmounts)
-    this.state.idempotencyKeys = new Map(data.idempotencyKeys)
-    this.state.rakeStatistics = new Map(data.rakeStatistics)
-    this.state.totalTransactions = data.totalTransactions
-    this.state.chipFlows = data.chipFlows
-  }
-
-  /**
-   * Save state to storage with transaction
-   */
   private async saveState(extra: Record<string, unknown> = {}): Promise<void> {
-    const snapshot = {
-      ...this.state,
-      wallets: Object.fromEntries(this.state.wallets),
-      transactions: Object.fromEntries(this.state.transactions),
-      dailyLimits: Object.fromEntries(this.state.dailyLimits),
-      frozenAmounts: Object.fromEntries(this.state.frozenAmounts),
-      idempotencyKeys: Object.fromEntries(this.state.idempotencyKeys),
-      rakeStatistics: Object.fromEntries(this.state.rakeStatistics),
-      lastUpdated: Date.now()
-    }
     try {
-      await this.durableObjectState.storage.put({ walletState: snapshot, ...extra })
+      await this.ledger.commit(this.state, extra)
     } catch (error) {
       this.initialized = false
       throw error
@@ -1287,8 +1218,6 @@ export class WalletManagerDurableObject {
           metadata: { transferId: transactionId, direction: 'incoming' }
         })
 
-        await this.saveState()
-
         const response = new Response(JSON.stringify({
           success: true,
           data: {
@@ -1300,8 +1229,9 @@ export class WalletManagerDurableObject {
           headers: { 'Content-Type': 'application/json' }
         })
 
-        // Store for idempotency
+        // Include the replay response in the same commit as both transfer legs.
         await this.storeIdempotentResponse(request, response)
+        await this.saveState()
 
         return response
       })
@@ -1469,6 +1399,7 @@ export class WalletManagerDurableObject {
    * Record a transaction
    */
   private async recordTransaction(transaction: WalletTransaction): Promise<void> {
+    this.ledger.changed(transaction.playerId)
     const playerTransactions = this.state.transactions.get(transaction.playerId) || []
     // The signed ledger amount moves spendable chips. Keep the gross and
     // reserved amounts separately so concurrent holds are visible.

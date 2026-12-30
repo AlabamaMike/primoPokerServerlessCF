@@ -384,6 +384,34 @@ module.exports = function register(test, engine) {
     assert.equal(view.playerCount, 0);
   });
 
+  test('each live turn persists exactly one recoverable snapshot and alarm', async () => {
+    const state = memoryObject();
+    const t = table(100, 100);
+    Object.assign(t.config, { id: t.tableId, gameType: 'texas_holdem', maxPlayers: 2, timeBank: 30 });
+    startHand(t);
+    Object.assign(t, { spectators: [], seatReservations: [], createdAt: Date.now(), lobbyRevision: 1 });
+    await state.storage.put('tableState', t);
+    let writes = 0, alarms = 0;
+    const { put, setAlarm } = state.storage;
+    state.storage.put = (...args) => { writes++; return put(...args); };
+    state.storage.setAlarm = (...args) => { alarms++; return setAlarm(...args); };
+    for (let turn = 1; turn <= 7; turn++) {
+      const game = (await state.storage.get('tableState')).game;
+      const room = new engine.exports.GameTableDurableObject(state, {});
+      const response = await room.fetch(new Request('http://internal/action', {
+        method: 'POST',
+        headers: { 'X-Player-ID': game.activePlayerId },
+        body: JSON.stringify({ action: turn === 1 ? 'call' : 'check' }),
+      }));
+      assert.equal(response.status, 200);
+      assert.equal(writes, turn);
+      assert.equal(alarms, turn);
+      const next = (await state.storage.get('tableState')).game;
+      assert(next.activePlayerId && next.deadline);
+      assert.equal(await state.storage.get('alarm'), next.deadline);
+      assert.equal(next.communityCards.length, [0, 3, 3, 4, 4, 5, 5][turn - 1]);
+    }
+  });
   test('a busted socket receives the final state and can sync after reloading the object', async () => {
     const state = memoryObject();
     const t = table(20, 20);

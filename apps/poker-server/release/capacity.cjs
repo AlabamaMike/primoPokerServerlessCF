@@ -181,7 +181,9 @@ async function exercise(room) {
   const path = 'tables/' + room.id;
   for (const u of pair) {
     u.seated = true;
+    const start = Date.now();
     await api(path + '/join', u, { buyIn: 100 });
+    collect('join', start);
     u.joined = true;
   }
   // A rapid re-buy can land in the standard 3.5 second inter-hand pause.
@@ -214,7 +216,9 @@ async function settle(room) {
   const pair = room.group.slice(0, 2);
   for (const u of pair)
     if (u.joined) {
+      const start = Date.now();
       await api('tables/' + room.id + '/leave', u, {});
+      collect('leave', start);
       u.joined = false;
     }
   const wallets = await Promise.all(pair.map(u => api('wallet/balance', u)));
@@ -227,6 +231,8 @@ async function settle(room) {
 async function main() {
   const max = Number(process.argv[2]);
   check(active || [100, 500, 1000].includes(max), 'Choose 100, 500 or 1000');
+  const tables = Number(process.argv[4] ?? 10);
+  if (active) check(Number.isInteger(tables) && tables >= 1 && tables <= 40, 'Select 1 to 40 tables');
   const health = await api('health?probe=' + randomUUID());
   check(health.environment === 'staging' && health.status === 'healthy', 'Staging unavailable');
   console.log('Staging build', health.version);
@@ -239,15 +245,16 @@ async function main() {
     if (active) {
       const count = Number(process.argv[3] ?? 12);
       check(Number.isInteger(count) && count >= 2 && count <= 40, 'Select 2 to 40 rounds');
-      await parallel(Array.from({ length: 10 }), 5, addRoom);
+      await parallel(Array.from({ length: tables }), 5, addRoom);
       const start = Date.now();
       for (let round = 1; round <= count; round++) {
-        await parallel(rooms, 10, exercise);
+        await parallel(rooms, tables, exercise);
         check(
           clients.every(u => u.ws.readyState === 1 && !u.leak),
           'Active socket failure'
         );
       }
+      check(totals.foldToPayout?.length === count * tables, 'Incomplete funded run');
       check(!Object.keys(losses).length, 'Unexpected close');
       console.log(
         'PASS simultaneous funded tables',

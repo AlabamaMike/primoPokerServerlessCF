@@ -45,6 +45,7 @@ module.exports = async function adminCases(
   assert.equal(shell.headers.get('X-Frame-Options'),'DENY');
   assert.equal(shell.headers.get('Cross-Origin-Opener-Policy'),'same-origin');
   assert.match(shell.headers.get('Permissions-Policy'), /microphone=\(\)/);
+  assert.match(html, /Launch Controls/);
   assert.match(html, /function clubView/);
   new (require('node:vm').Script)(html.match(/<script[^>]*>([\s\S]*)<\/script>/)[1]);
   assert(!html.includes('localStorage'));
@@ -292,6 +293,7 @@ module.exports = async function adminCases(
       isPrivate: true,
       password: 'test1234',
     };
+    await require("./launch-cases.cjs")({staff,request,origin,admin,moderator,register,config});
     const { tableId } = await request('tables', a, config),
       table = 'tables/' + tableId;
     for (const u of [a, b])

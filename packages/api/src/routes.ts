@@ -1,3 +1,4 @@
+import { launchDigest, readLaunch, launchError } from '@primo-poker/persistence';
 import { fillMissingNames, type EventNames } from './activity-names';
 import { z } from 'zod';
 import { directory } from './routes/player-directory';
@@ -64,6 +65,10 @@ export class PokerAPIRoutes {
   private setupRoutes(): void {
     this.router.options('/api/*', this.handleOptionsRequest.bind(this));
     // Authentication routes
+    this.router.get('/api/status', async (req:AuthenticatedRequest) =>
+      this.successResponse((await readLaunch(req.env!.DB)).status));
+    this.router.get('/api/players/me/status',this.authenticateRequest.bind(this),async(req:AuthenticatedRequest) =>
+      this.successResponse((await readLaunch(req.env!.DB,req.user!.userId)).status));
     this.router.post('/api/auth/register', this.handleRegister.bind(this));
     this.router.post('/api/auth/login', this.handleLogin.bind(this));
     this.router.post('/api/auth/refresh', this.handleRefreshToken.bind(this));
@@ -201,7 +206,7 @@ export class PokerAPIRoutes {
     
     logger.info('Register request received', { method: request.method, url: request.url });
     try {
-      const body = await request.json() as { username: string; email: string; password: string };
+      const body = await request.json() as { username: string; email: string; password: string; inviteCode?:string };
       const name = UsernameSchema.safeParse(body?.username);
       const email = EmailSchema.safeParse(body?.email);
       if (!name.success) return this.errorResponse(name.error.issues[0]!.message, 400);
@@ -215,6 +220,15 @@ export class PokerAPIRoutes {
 
       // Check if user already exists
       if (request.env?.DB) {
+        const db=request.env.DB;
+        const {policy,status}=await readLaunch(db);
+        const blocked=launchError(status);
+        if(blocked)return this.errorResponse(blocked.message,blocked.status,blocked.code);
+        if(policy.registration==='closed')return this.errorResponse('Registration is closed',403,'REGISTRATION_CLOSED');
+        if(policy.registration==='invite'&&!body.inviteCode)return this.errorResponse('Invitation required',403,'INVITE_REQUIRED');
+        if(body.inviteCode!==undefined && (typeof body.inviteCode!=='string'||!/^[a-f0-9]{32}$/.test(body.inviteCode)))
+          return this.errorResponse('Invalid or unavailable invitation',403,'INVITE_INVALID');
+        const digest=body.inviteCode?await launchDigest(body.inviteCode):null;
         // Hash the password
         const { hash: passwordHash, salt: passwordSalt } = await PasswordManager.hashPassword(body.password);
 
@@ -222,16 +236,28 @@ export class PokerAPIRoutes {
         const playerId = RandomUtils.generateUUID();
         const now = new Date().toISOString();
         
-        const stmt = request.env.DB.prepare(`
+        // D1 serializes the conditional insert and redemption as one transaction.
+        // Check the policy version again after the password hash.
+        const gate=`SELECT CASE
+          WHEN COALESCE((SELECT MAX(revision) FROM launch_revisions),0)<>? THEN 'STATUS_CHANGED'
+          WHEN ? IS NOT NULL AND unixepoch()*1000>=? AND unixepoch()*1000<? THEN 'MAINTENANCE'
+          WHEN ? IS NOT NULL AND (SELECT COUNT(*) FROM players WHERE created_at>=date('now'))>=? THEN 'REGISTRATION_LIMIT'
+          WHEN ? IS NOT NULL AND NOT EXISTS(SELECT 1 FROM launch_invites i WHERE digest=?
+            AND revoked IS NULL AND expires>? AND (SELECT COUNT(*) FROM launch_redemptions WHERE invite=i.id)<max_uses)
+            THEN 'INVITE_INVALID' ELSE 'OK' END decision`;
+        const m=policy.maintenance;
+        const params=[status.revision,m?.start??null,m?.start??null,m?.end??null,
+          policy.registrationsPerDay,policy.registrationsPerDay,digest,digest,Date.now()];
+        const stmt = db.prepare(`
           INSERT INTO players (id, username, email, password_hash, password_salt, chip_count, status, is_dealer, time_bank, created_at, updated_at)
           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE NOT EXISTS (
             SELECT 1 FROM players WHERE username = ? COLLATE NOCASE
             UNION ALL SELECT 1 FROM players WHERE email = ? COLLATE NOCASE
-          )
+          ) AND (${gate})='OK'
         `);
-        
-        const inserted = await stmt.bind(
+
+        const insert = stmt.bind(
           playerId,
           body.username,
           body.email,
@@ -244,9 +270,18 @@ export class PokerAPIRoutes {
           now,
           now,
           body.username,
-          body.email
-        ).run();
-        if (!inserted.meta.changes) return this.errorResponse('Username or email already exists', 409);
+          body.email,...params
+        );
+        const [decision,inserted]=await db.batch([db.prepare(gate).bind(...params),insert,
+          ...(digest?[db.prepare(`INSERT INTO launch_redemptions(player,invite,redeemed)
+          SELECT ?,id,? FROM launch_invites WHERE digest=? AND EXISTS(SELECT 1 FROM players WHERE id=?)`)
+            .bind(playerId,Date.now(),digest,playerId)]:[])]);
+        const code=String((decision!.results[0] as {decision:string}).decision);
+        if(code==='STATUS_CHANGED')return this.errorResponse('Refresh service status and retry',409,code);
+        if(code==='MAINTENANCE')return this.errorResponse('Maintenance in progress',503,code);
+        if(code==='REGISTRATION_LIMIT')return this.errorResponse('Daily registration limit reached',409,code);
+        if(code!=='OK')return this.errorResponse('Invalid or unavailable invitation',403,code);
+        if (!inserted!.meta.changes) return this.errorResponse('Username or email already exists', 409);
 
         // Initialize auth manager and generate tokens for the new user
         if (request.env?.JWT_SECRET) {
@@ -652,9 +687,10 @@ export class PokerAPIRoutes {
       });
 
       if (!joinResponse.ok) {
-        const error = (await joinResponse.json<{error?: string}>().catch(() => null))?.error;
+        const rejected=await joinResponse.json<{error?:string;code?:string}>().catch(()=>null);
+        const error=rejected?.error;
         logger.warn('Join table failed', { tableId, error, status: joinResponse.status });
-        return this.errorResponse(error || 'Failed to join table', joinResponse.status);
+        return this.errorResponse(error || 'Failed to join table', joinResponse.status,rejected?.code);
       }
 
       const result = await joinResponse.json();

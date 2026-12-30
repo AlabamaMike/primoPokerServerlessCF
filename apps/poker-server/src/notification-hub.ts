@@ -1,3 +1,4 @@
+import {readLaunch} from '@primo-poker/persistence';
 import { rehearsalURL, scratchRequest } from './restore-rehearsal';
 import { initializeStatistics, statisticsBatch, expireStatistics } from './player-statistics-store';
 import { initializeReview, review } from './integrity';
@@ -21,10 +22,12 @@ const minute = 60000;
 export class LobbyDirectory extends Directory {
   constructor(
     state: DurableObjectState,
-    private readonly env: InboxEnv & { ENVIRONMENT?: string }
+    private readonly env: InboxEnv & { ENVIRONMENT?: string; GAME_TABLES: DurableObjectNamespace }
   ) {
     super(state);
     initializeReview(this.sql);
+    this.sql.exec('CREATE TABLE IF NOT EXISTS launch_queue(room TEXT PRIMARY KEY,revision INTEGER)')
+    this.sql.exec('CREATE TABLE IF NOT EXISTS launch_clock(id INTEGER PRIMARY KEY,edge INTEGER)')
     initializeStatistics(this.sql);
     this.sql.exec(
       'CREATE TABLE IF NOT EXISTS quiet_delivery(player TEXT PRIMARY KEY, due INTEGER NOT NULL)'
@@ -219,20 +222,61 @@ export class LobbyDirectory extends Directory {
     this.defer(count(this.env.DB, 'connections'));
     this.defer(this.push(player, true, ws));
     if (!(await this.state.storage.getAlarm()))
-      await this.state.storage.setAlarm(Date.now() + minute);
+      await this.wakeLaunch(Date.now() + minute);
     return new Response(null, {
       status: 101,
       webSocket: pair[0],
       headers: { 'Sec-WebSocket-Protocol': protocol },
     });
   }
+  // Persist work before fanout. A hibernation or failed table call must not
+  // lose the close or reopen edge, even with no notification sockets online.
+  private async wakeLaunch(at:number){
+    const current=await this.state.storage.getAlarm()
+    if(!current||current>at)await this.state.storage.setAlarm(at)
+  }
+  private async announceLaunch(){
+    const {status}=await readLaunch(this.env.DB)
+    const m=status.maintenance
+    const edge=m?(m.active?m.end:m.start):null
+    const rooms=this.sql.exec<{id:string}>(`SELECT id FROM staff_rooms
+      WHERE json_extract(summary,'$.players')>0 OR json_extract(summary,'$.sockets')>0
+      OR json_extract(summary,'$.status')='registering'
+      ORDER BY json_extract(summary,'$.sockets') DESC, updated DESC`).toArray()
+    this.state.storage.transactionSync(()=>{
+      this.sql.exec('DELETE FROM launch_queue')
+      for(const {id} of rooms)this.sql.exec('INSERT INTO launch_queue VALUES(?,?)',id,status.revision)
+      this.sql.exec('INSERT OR REPLACE INTO launch_clock VALUES(1,?)',edge)
+    })
+    const frame=JSON.stringify({type:'service_status',payload:status})
+    for(const ws of this.sockets()){
+      try{ws.send(frame)}catch{/* Already disconnected. */}
+    }
+    if(rooms.length)await this.wakeLaunch(Date.now()+1)
+    if(edge)await this.wakeLaunch(edge)
+  }
+  private async serviceLaunch(){
+    const edge=this.sql.exec<{edge:number}>('SELECT edge FROM launch_clock').toArray()[0]?.edge
+    if(edge && edge<=Date.now())await this.announceLaunch()
+    else if(edge)await this.wakeLaunch(edge)
+    const batch=this.sql.exec<{room:string;revision:number}>('SELECT room,revision FROM launch_queue LIMIT 25').toArray()
+    if(!batch.length)return
+    await this.wakeLaunch(Date.now()+5000)
+    const ns=this.env.GAME_TABLES
+    await Promise.allSettled(batch.map(async({room,revision})=>{
+      const res=await ns.get(ns.idFromName(room)).fetch('https://internal/staff/launch',{method:'POST'})
+      if(res.ok||res.status===404)this.sql.exec('DELETE FROM launch_queue WHERE room=? AND revision=?',room,revision)
+    }))
+    if(batch.length===25)await this.wakeLaunch(Date.now()+200)
+  }
   async alarm() {
+    await this.serviceLaunch();
     const all = this.sockets();
     if (!all.length) {
       this.sql.exec('DELETE FROM quiet_delivery');
       return;
     }
-    await this.state.storage.setAlarm(Date.now() + minute);
+    await this.wakeLaunch(Date.now() + minute);
     const due = this.sql
       .exec<{
         player: string;
@@ -295,6 +339,10 @@ export class LobbyDirectory extends Directory {
     if (req.url === rehearsalURL)
       return scratchRequest(req, this.state, this.env.ENVIRONMENT, this.env.LOBBY_COORDINATOR, 'directory');
     const path = new URL(req.url).pathname;
+    if(path==='/launch' && req.method==='POST'){
+      await this.announceLaunch()
+      return Response.json({ok:true})
+    }
     if (path === '/player-statistics' && req.method === 'POST') {
       const q = await req.json<Parameters<typeof statisticsBatch>[1]>();
       const report = this.state.storage.transactionSync(() => statisticsBatch(this.sql,q));

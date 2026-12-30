@@ -1,5 +1,6 @@
 # Primo Poker frontend integration
 
+[Phase 7A launch controls](phase-7a.md) covers invitations, feature flags, service status, maintenance and settlement.
 [Phase 6D challenges and rewards](phase-6d.md) covers daily, weekly and seasonal goals, titles and avatar frames.
 
 [Phase 6C hand replay](phase-6c.md) covers personal cards, decision history and equity.

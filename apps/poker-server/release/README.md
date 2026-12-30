@@ -1,5 +1,6 @@
 # Primo Poker Worker release
 
+[Phase 7A launch controls](phase-7a.md) covers invitations, feature flags, service status, maintenance and settlement.
 [Phase 6F production readiness](phase-6f.md) covers launch checks, recovery rehearsals and security review.
 
 [Phase 6E scaling and Cloudflare usage](phase-6e.md) covers load testing, wallet storage and safe rollback.

@@ -44,6 +44,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     '0020_clubs.sql',
     '0021_leagues.sql',
     '0022_season_champions.sql',
+    '0023_launch_controls.sql',
   ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
@@ -59,6 +60,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     await query('INSERT INTO d1_migrations(name) VALUES(?)', [migration]);
   }
   for (const table of [
+    "launch_revisions","launch_invites","launch_redemptions","launch_seats",
     'poker_clubs','club_members','club_audit','club_reports','club_rooms','club_limits',
     'club_templates','club_seasons','league_events',
     'ops_hour',

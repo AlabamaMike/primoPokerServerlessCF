@@ -1,3 +1,5 @@
+import {launchAdmin} from './launch-admin';
+import {readLaunch} from '@primo-poker/persistence';
 import { rehearse } from './restore-rehearsal';
 import { calibration } from './integrity-calibration';
 import { policy as integrityPolicy } from './integrity-signals';
@@ -113,6 +115,7 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     await log(action, target, 'denied').run();
     return fail(403, 'Insufficient permission or protected target');
   };
+  if(path==='launch')return role==='admin'?launchAdmin(request,env,actor,log):denied(path,'');
   const directory = async (kind: string, id = filter) => {
     const ns = env.LOBBY_COORDINATOR;
     const res = await ns.get(ns.idFromName('main-lobby')).fetch('https://internal/staff', {
@@ -337,6 +340,7 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
       ? role === 'finance' || (role === 'auditor' && get)
       : role === 'moderator' && !['ban', 'unban'].includes(action));
   if (!allowed || target === actor) return denied(action, target);
+  if(write&&finance&&(await readLaunch(db)).status.financialFreeze){await log(action,target,'denied').run();return fail(503,'Financial operations are suspended')}
   const wallet = async (op: object) => {
     const ns = env.WALLET_DO;
     return sendWallet(

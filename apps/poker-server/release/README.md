@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 7 backend roadmap](../../../PHASE_7_ROADMAP.md)
+
 [Phase 7C cash matchmaking](phase-7c.md) covers Quick Seat, waitlists, scheduled games and opt-in consolidation.
 
 [Phase 7B analytics and beta operations](phase-7b.md) covers authenticated feedback, admin reporting, cost scenarios and operational alerts.

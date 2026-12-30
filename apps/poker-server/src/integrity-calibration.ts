@@ -50,8 +50,59 @@ export function calibration() {
     defaults,
     () => undefined
   );
+  function scenario(n: number, mode: 'pair' | 'delays' | 'showdown' | 'squeeze'): Hand {
+    const h = example(n, 'control');
+    h.gameId = mode + n;
+    h.tableId = 'table' + (n % 2);
+    const a = mode,
+      b = a + '2',
+      c = 'third';
+    const act = (playerId: string, action: string, decisionMs?: number) => ({
+      playerId,
+      action,
+      ...(decisionMs === undefined ? {} : { decisionMs }),
+      raised: action === 'raise',
+      automatic: false,
+      phase: 'flop',
+    });
+    h.players = [
+      { id: a, paid: 40, award: 0 },
+      { id: b, paid: 40, award: 80 },
+    ];
+    if (mode === 'squeeze') {
+      if (n % 2) h.players.reverse();
+      const [x, y] = h.players.map(p => p.id);
+      h.players = [
+        { id: x!, paid: 6, award: 0 },
+        { id: y!, paid: 6, award: 18 },
+        { id: c, paid: 6, award: 0 },
+      ];
+      h.actions = [
+        act(x!, 'raise'),
+        act(c, 'call'),
+        act(y!, 'raise'),
+        act(x!, 'fold'),
+        act(c, 'fold'),
+      ];
+    } else if (mode === 'showdown') {
+      h.showdown = [{ playerId: a }, { playerId: b }];
+      h.actions = [act(b, 'raise'), act(a, 'call')];
+    } else {
+      const action = n % 3 ? 'check' : 'call';
+      const ms = mode === 'pair' ? 500 + n * 100 : n % 3 ? 600 : 1100;
+      h.actions = [act(a, action, ms), act(b, action, mode === 'pair' ? ms + 10 : undefined)];
+    }
+    return h;
+  }
   const injected = analyze(
-    Array.from({ length: 25 }, (_, n) => [example(n, 'clock'), example(n, 'farm')]).flat(),
+    Array.from({ length: 25 }, (_, n) => [
+      example(n, 'clock'),
+      example(n, 'farm'),
+      scenario(n, 'pair'),
+      scenario(n, 'delays'),
+      scenario(n, 'showdown'),
+      ...(n < 4 ? [scenario(n, 'squeeze')] : []),
+    ]).flat(),
     defaults,
     () => undefined
   );

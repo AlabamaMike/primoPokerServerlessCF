@@ -5,7 +5,7 @@
 | Phase | Milestone | Priority | Status |
 | --- | --- | --- | --- |
 | [8A](#8a) | Launch operations and automated safeguards | Next | In progress |
-| [8B](#8b) | Game fairness and anti-cheating | High | Planned |
+| [8B](#8b) | Game fairness and anti-cheating | High | In verification |
 | [8C](#8c) | Player acquisition and referrals | High | Planned |
 | [8D](#8d) | Social gaming and community | Medium | Planned |
 | [8E](#8e) | Virtual economy and monetization | Medium | Planned |
@@ -38,6 +38,8 @@ Build on [Operations and recovery](apps/poker-server/release/phase-4c.md), [Laun
 ## 8B
 
 ### Game fairness and anti-cheating
+
+[Verification and staff procedure](apps/poker-server/release/phase-8b.md)
 
 Modernize shuffling and provide independent hand fairness verification that protects undealt and private cards. Expand collusion, chip-dumping, bot and multi-account detection. Give administrators risk scores, evidence and dispute investigation tools.
 

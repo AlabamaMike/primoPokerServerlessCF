@@ -17,7 +17,7 @@
 | Regular timing | 40 | First timed manual decision per hand, across at least two types of decision. At least 20 decisions and at least 90% of up to 50 recent samples fall within one 40 ms interval. This is a server-observed duration including network delay. |
 | Rapid folds | 35 | At least 20 heads-up cash hands and at least 90% of the pair's cash hands in that scope end within four seconds with just one manual preflop fold. This checks for possible XP farming. |
 
-Each signal family contributes once per player, capped at 100. The priority alert threshold is 60. Timing considers different opponents and game formats. Pair rules separate cash, club cash, tournaments and individual league seasons. Club and league identifiers are visible only to authorized reviewers in this report. Legacy hands without timings remain eligible for betting analysis. Truncated records are excluded. No automatic sanctions or player notifications occur.
+Each signal family contributes once per player, capped at 100. The priority alert threshold is 60. Timing considers different opponents within each game scope. See [Phase 8B](phase-8b.md) for additional signals and dispute review. Pair rules separate cash, club cash, tournaments and individual league seasons. Club and league identifiers are visible only to authorized reviewers in this report. Legacy hands without timings remain eligible for betting analysis. Truncated records are excluded. No automatic sanctions or player notifications occur.
 
 ## Access and configuration
 

@@ -46,7 +46,14 @@ test('isolated timing and XP-farming scenarios trigger and control players stay 
     controlHands: 1000,
     controlPlayers: 40,
     flaggedControls: 0,
-    signals: ['rapid-folds', 'regular-timing'],
+    signals: [
+      'action-timing',
+      'alternating-raises',
+      'directed-showdowns',
+      'paired-timing',
+      'rapid-folds',
+      'regular-timing',
+    ],
   });
 });
 test('automatic, split, truncated, sub-threshold and multiway hands are never directed losses', () => {
@@ -145,4 +152,63 @@ test('bounded scheduled report survives reopen, independent league grouping, ide
   assert.equal(changed.meter.estimatedUsdPer1000, null);
   review(sql, { mode: 'scheduled' }, now + day * 8);
   assert.equal((await read({}, now + day * 8)).sampled, 0);
+});
+test('directed showdown evidence excludes forced play, ties, mixed scopes and reciprocal transfers', () => {
+  const hand = n => ({
+    ...loss(n),
+    showdown: [{ playerId: 'x' }, { playerId: 'y' }],
+    actions: [
+      { playerId: 'y', action: 'raise', raised: true },
+      { playerId: 'x', action: 'call' },
+    ],
+  });
+  const found = scan(set(6, hand));
+  assert.equal(found.length, 2);
+  assert(found.every(f => f.score === 45 && !f.alert && f.signals[0].examples.length === 4));
+  for (const edit of [
+    h => (h.truncated = true),
+    h => (h.clubId = 'other'),
+    h => (h.format = 'tournament'),
+    h => (h.actions[0].automatic = true),
+    h => h.showdown.pop(),
+    h => h.players.forEach(p => (p.award = 24)),
+  ]) {
+    const rows = set(6, hand);
+    edit(rows[0]);
+    assert.deepEqual(scan(rows), []);
+  }
+  const rows = set(10, hand);
+  for (const h of rows.slice(0, 4)) {
+    h.players.reverse();
+    h.players[0].award = 0;
+    h.players[1].award = 48;
+    h.actions[1].playerId = 'y';
+    h.actions[0].playerId = 'x';
+  }
+  assert.deepEqual(scan(rows), []);
+});
+test('paired timing requires independent tables, variable decisions, enough manual samples and one scope', () => {
+  const hand = n => ({
+    ...loss(n),
+    tableId: 't' + (n % 2),
+    actions: ['x', 'y'].map(playerId => ({
+      playerId,
+      action: n % 3 ? 'check' : 'call',
+      decisionMs: 500 + n * 100,
+    })),
+  });
+  assert.deepEqual(
+    scan(set(20, hand)).map(f => f.score),
+    [35, 35]
+  );
+  for (const patch of [
+    h => (h.actions[0].automatic = true),
+    h => (h.clubId = 'club'),
+    h => (h.actions[1].decisionMs += 70),
+  ]) {
+    const rows = set(20, hand);
+    patch(rows[0]);
+    assert.deepEqual(scan(rows), []);
+  }
+  assert.deepEqual(scan(set(20, n => ({ ...hand(n), tableId: 'single' }))), []);
 });

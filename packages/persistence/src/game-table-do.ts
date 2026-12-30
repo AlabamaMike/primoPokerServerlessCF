@@ -1,6 +1,7 @@
 import {fitsTable,type MatchRequest,type MatchSeat} from './match-admission'
 import { seatHour, type SeatHour } from './seat-telemetry'
 import {admitSeat, launchError, readLaunch, type LaunchFeature} from './launch'
+import { commitDeal } from './deal-proof'
 import { sealCards } from './replay-cards'
 import {chatAllowed} from './safety'
 import { openClubRoom, clubRoster, publishClub, reserveLeagueRoom } from './club-room'
@@ -720,13 +721,24 @@ export class GameTableDurableObject {
     return Response.json({ success: true, action, amount })
   }
 
-  private async captureCards(board: GameTableState) {
+  private async captureCards(board: GameTableState, orders: Map<string, Card[]>) {
     const secret = this.env.DATABASE_ENCRYPTION_KEY
     if (!secret || !board.game) return
     const game = board.game.gameId
     try {
       const seats = ordered(board).filter(p => !p.waiting && p.holeCards.length)
       const envelopes = await sealCards(secret, game, seats)
+      const order = orders.get(game)
+      if (order && board.game.seats && board.game.blindPosts) {
+        const proof = await commitDeal(secret, {
+          tableId:board.tableId, gameId:game, gameType:board.config.gameType,
+          dealerId:board.game.dealerId, seats:board.game.seats, blindPosts:board.game.blindPosts,
+        }, order)
+        // Only the commitment enters socket state. Hashes share the private
+        // replay retention window. Never persist a second deck or any salts.
+        envelopes._proof = JSON.stringify(proof.digests)
+        board.game.dealCommitment = proof.commitment
+      }
       ;(this.state.replayCards ??= {})[game] = envelopes
     } catch {
       console.warn('Private replay unavailable')
@@ -751,6 +763,7 @@ export class GameTableDurableObject {
         hand: tableNumber ? (t.tournament!.recorded = (t.tournament!.recorded ?? 0) + 1) : t.handNumber,
         detail: {
           ...(tableNumber ? { tableNumber, round: t.handNumber } : {}),
+          ...(g.dealCommitment && {dealCommitment:g.dealCommitment}),
           tableName: t.config.name,
           durationMs: Math.max(0,time - new Date(g.timestamp).getTime()) || 0,
           ...(g.blindPosts && {blindPosts:g.blindPosts}),
@@ -778,6 +791,7 @@ export class GameTableDurableObject {
         }))
       }
       this.broadcast('hand_complete', {
+        dealCommitment: g.dealCommitment,
         gameId: g.gameId,
         winners: g.winners,
         refunds: g.refunds ?? [],
@@ -788,9 +802,9 @@ export class GameTableDurableObject {
     }
   }
 
-  private async tournamentRound(started: boolean, previous:Map<string,number>) {
+  private async tournamentRound(started: boolean, previous:Map<string,number>, orders:Map<string,Card[]>) {
     const t = this.state, e = t.tournament!, boards = e.boards!
-    if (started) await Promise.all(boards.map(b => this.captureCards(boardState(t, b))))
+    if (started) await Promise.all(boards.map(b => this.captureCards(boardState(t, b), orders)))
     await this.save()
     if(started && previous.size) for(const {ws,info} of this.sockets()){
       const from=previous.get(info.playerId), to=this.assigned(info.playerId)?.number
@@ -853,9 +867,10 @@ export class GameTableDurableObject {
       else delete t.resumeAt
       if(pause && !t.tournament && t.players.size)t.drain=true
     }
-    const canDeal = !pause && !t.drain && (!t.tournament || prepareTournamentHand(t))
-    if (t.tournament?.boards) return this.tournamentRound(canDeal,previous)
-    const started = canDeal && !t.nextHand && startHand(t)
+    const orders = new Map<string, Card[]>()
+    const canDeal = !pause && !t.drain && (!t.tournament || prepareTournamentHand(t, orders))
+    if (t.tournament?.boards) return this.tournamentRound(canDeal,previous,orders)
+    const started = canDeal && !t.nextHand && startHand(t, orders)
     if (started) {
       if(!t.tournament){
         const now=Date.now(), counts=seatHour(t,now)
@@ -869,7 +884,7 @@ export class GameTableDurableObject {
           }
         }
       }
-      await this.captureCards(t)
+      await this.captureCards(t, orders)
     }
     await this.save()
     if (started) {

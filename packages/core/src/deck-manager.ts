@@ -47,15 +47,24 @@ export class DeckManager implements GameDeck {
 
   /**
    * Shuffles the deck using Fisher-Yates algorithm
-   * @deprecated Use SecureDeckManager for cryptographically secure shuffling
+   * Rejection sampling gives every index exactly the same number of
+   * possible draws. Use fresh Web Crypto randomness for every shuffle.
    */
   shuffle(): void {
-    console.warn('DeckManager.shuffle() is deprecated. Use SecureDeckManager for cryptographically secure shuffling.');
-    // Temporary implementation using crypto.getRandomValues for backwards compatibility
+    const words = new Uint32Array(64)
+    let next = words.length
     for (let i = this.cards.length - 1; i > 0; i--) {
-      // Use crypto.getRandomValues instead of Math.random()
-      const randomBytes = crypto.getRandomValues(new Uint32Array(1));
-      const j = Math.floor(((randomBytes[0] ?? 0) / 0x100000000) * (i + 1));
+      const range = i + 1
+      const limit = 0x100000000 - (0x100000000 % range)
+      let draw: number
+      do {
+        if (next === words.length) {
+          crypto.getRandomValues(words)
+          next = 0
+        }
+        draw = words[next++]!
+      } while (draw >= limit)
+      const j = draw % range
       const temp = this.cards[i]!
       this.cards[i] = this.cards[j]!
       this.cards[j] = temp

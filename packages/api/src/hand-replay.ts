@@ -12,6 +12,7 @@ type Seat = {
   award: number;
 };
 export interface CompletedHand {
+  dealCommitment?: string;
   gameId: string;
   tableId: string;
   tableName?: string;

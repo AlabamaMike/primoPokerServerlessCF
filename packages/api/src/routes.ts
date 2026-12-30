@@ -33,7 +33,7 @@ import {
 } from './validation/wallet-schemas';
 import { replay, type CompletedHand } from './hand-replay';
 import { equity } from './equity';
-import { openCards } from '@primo-poker/persistence';
+import { openCards, dealReceipt } from '@primo-poker/persistence';
 import { IdempotencyManager } from './middleware/idempotency';
 import { openAPIRoute } from './routes/openapi';
 
@@ -821,11 +821,15 @@ export class PokerAPIRoutes {
       if (res.status === 429) return res;
       if (res.status === 404) return this.errorResponse('Hand not found', 404, 'HAND_NOT_FOUND');
       if (!res.ok) throw Error('Directory unavailable');
-      const {hand, envelope} = await res.json<{hand:CompletedHand; envelope?:string}>();
+      const {hand, envelope, digests} = await res.json<{hand:CompletedHand; envelope?:string; digests?:string}>();
       await fillMissingNames(req.env?.DB,[hand]);
       const key = req.env?.DATABASE_ENCRYPTION_KEY;
       const data = replay(hand, player, envelope && key ? await openCards(key,game,player,envelope) : null);
-      if (kind === 'replay') return this.successResponse(data);
+      if (kind === 'replay') {
+        const fairness = key && hand.dealCommitment && digests && data.hero.source==='private'
+          ? await dealReceipt(key, hand.dealCommitment, JSON.parse(digests), data) : null;
+        return this.successResponse({...data, fairness});
+      }
       const frame = data.actions[Number(decision)];
       if (!frame?.own)
         return this.errorResponse('Select one of your decisions', 400, 'INVALID_DECISION', 'decision');

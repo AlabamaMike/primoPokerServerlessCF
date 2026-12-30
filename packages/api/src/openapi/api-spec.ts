@@ -662,6 +662,15 @@ export function generateOpenAPISpec(): string {
   for(const [path,operationId,summary,schema,result] of matchActions)
     generator.addEndpoint('/api/matchmaking/'+path,'post',{operationId,summary,tags:['Matchmaking'],
       requestBody:{schema},responses:{...ok('Matchmaking request processed',result),...matchErrors}});
+  generator.addEndpoint('/api/cases/hand-dispute','post',{
+    operationId:'disputeHand', summary:'Request staff review of a dealt hand',tags:['Account'],
+    description:'Use the commitment saved before acting. Never send private cards. Shares replay and case limits. Follow up through /api/cases/{id}.',
+    requestBody:{schema:z.object({gameId:z.string().uuid(),commitment:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+      message:z.string().min(3).max(1200)}).strict()},
+    responses:{...ok('Case opened',z.object({id:z.string().uuid(),revision:z.number(),state:z.literal('open')})),
+      400:{description:'INVALID_DISPUTE'},401:{description:'Authentication required'},404:{description:'HAND_NOT_FOUND'},
+      429:{description:'Replay or case limit reached'},503:{description:'History unavailable'}}
+  });
   generator.addEndpoint('/api/feedback','post',{
     operationId:'submitFeedback',summary:'Submit feedback or a bug to support',tags:['Account'],
     description:'Authenticated. Shares the daily case limit. Do not send secrets or private cards. Follow up through /api/cases/{id}.',
@@ -1011,6 +1020,9 @@ export function generateOpenAPISpec(): string {
     operationId:'handReplay',summary:'Replay a completed hand from your seat',parameters:[param('gameId')],
     description:'Private 90-day replay. Use decisions for manual action indices. Reveal settlement only after playback. Older seats may lack username, seat or openingStack. Missing blindPosts, derived pots, prices and stacks can be null. Apply refunds separately from pot awards.',
     responses:{...replayErrors,...ok('Private hand replay',z.object({
+      fairness:z.object({protocol:z.literal('primo.deal.v1'),commitment:z.string(),
+        digests:z.array(z.string()),openings:z.array(z.object({index:z.number(),salt:z.string()}))})
+        .nullable().describe('Verify against dealCommitment captured at game_started. Null on older or unavailable deals.'),
       gameId:z.string(),tableId:z.string(),tableName:z.string().optional(),format:z.string(),gameType:z.string(),
       completedAt:z.number(),handNumber:z.number(),tableNumber:z.number().optional(),round:z.number().optional(),
       dealerId:z.string(),smallBlindId:z.string(),bigBlindId:z.string(),smallBlind:z.number(),bigBlind:z.number(),

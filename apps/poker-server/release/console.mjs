@@ -679,6 +679,23 @@ async function caseView(id){
  d.append(node('p',c.kind+' · '+c.state+' · '+id),button('Player '+c.owner,()=>go('Players',c.owner)));
  if(c.target&&c.target!==c.owner)d.append(button('Reported player',()=>go('Players',c.target)));
  if(c.game)d.append(button('Hand',()=>go('Hands',c.game)));
+ if(c.game&&['admin','moderator','auditor'].includes(role)){
+   const review=node('div','');
+   d.append(button('Review settlement',async()=>{
+     const h=(await api('admin/hands?id='+encodeURIComponent(c.game))).find(x=>x.gameId===c.game);
+     if(tab!=='Cases'||selection!==id||!['admin','moderator','auditor'].includes(role))return;
+     review.replaceChildren();
+     if(!h){review.append(node('p','Hand unavailable or expired'));return}
+     const paid=h.players.reduce((n,p)=>n+p.paid,0),awards=h.players.reduce((n,p)=>n+p.award,0);
+     const pots=(h.pots||[]).reduce((n,p)=>n+p.amount,0);
+     review.append(node('p','Recorded commitment · '+(h.dealCommitment||'unavailable')),
+       node('p','Reporter dealt in · '+(h.players.some(p=>p.id===c.owner)?'yes':'no')),
+       node('p',h.truncated?'Incomplete action log':'Compare the recorded commitment with the player report. A claim alone is not evidence of misconduct.'));
+     grid(review,['Paid','Pot','Pot layers','Awarded','Refunded','Totals'],[[paid,h.pot,pots,awards,(h.refunds||[]).reduce((n,p)=>n+p.amount,0),
+       paid===h.pot&&pots===paid&&awards===paid?'Balanced':'Check settlement']]);
+     review.append(button('Replay hand',()=>hand(h,()=>caseView(id))),button('Review signals',()=>go('Integrity',c.owner)))
+   }),review)
+ }
  for(const e of c.events){
    d.append(node('small',when(e.created)+' · '+(e.staff||'Player')+' · '+e.state+(e.internal?' · Internal':'')),node('p',e.message))
  }

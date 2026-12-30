@@ -48,6 +48,7 @@ interface Query {
 export type Result = {
   sealed?: Record<string, string>
   detail?: {
+    dealCommitment?:string
     clubId?:string|undefined
     durationMs?: number
     tableName?: string

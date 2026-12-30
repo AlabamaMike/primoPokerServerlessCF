@@ -46,6 +46,7 @@ module.exports = async function playerStatistics({ api, extraUser, spec }) {
   const table = 'tables/' + tableId,
     move = (u, action, amount) => api(table + '/action', u.token, { action, amount });
   const seated = [];
+  let commitment;
   try {
     for (const player of [a, b]) {
       await api(table + '/join', player.token, { buyIn: 200 });
@@ -53,6 +54,8 @@ module.exports = async function playerStatistics({ api, extraUser, spec }) {
     }
     assert.equal((await read(b)).summary.handsPlayed, 0);
     const live = await api(table, a.token);
+    commitment = live.gameState.dealCommitment;
+    assert.match(commitment,/^[a-f0-9]{64}$/);
     assert.doesNotMatch(JSON.stringify(live), /replayCards|sealed|envelope/);
     await api('games/' + live.gameState.gameId + '/replay', a.token, null, 404);
     // Both contribute 6+18+30. The river bet is returned uncalled.
@@ -71,7 +74,7 @@ module.exports = async function playerStatistics({ api, extraUser, spec }) {
   } finally {
     await Promise.all(seated.map(u => api(table + '/leave', u.token, {})));
   }
-  await require('./replay-cases.cjs')({api,spec,a,b,tableId});
+  await require('./replay-cases.cjs')({api,spec,a,b,tableId,commitment});
   const filter = '?format=cash&gameType=omaha&days=7';
   const r = await read(a, filter);
   assert.deepEqual(await read(a, filter), r);

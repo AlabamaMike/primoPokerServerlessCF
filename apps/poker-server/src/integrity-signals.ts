@@ -42,6 +42,7 @@ export type Hand = {
   players: Player[];
   actions: Action[];
   truncated?: boolean;
+  showdown?: { playerId: string }[];
 };
 type Sample = { game: string; at: number };
 type Pool = 'cash' | 'club' | 'tournament' | 'league';
@@ -54,7 +55,15 @@ type Sequence = Context & {
   loss: number;
 };
 type Signal = Context & {
-  kind: 'large-folds' | 'coordinated-raises' | 'regular-timing' | 'rapid-folds';
+  kind:
+    | 'large-folds'
+    | 'coordinated-raises'
+    | 'regular-timing'
+    | 'rapid-folds'
+    | 'directed-showdowns'
+    | 'alternating-raises'
+    | 'paired-timing'
+    | 'action-timing';
   points: number;
   related: string | null;
   summary: string;
@@ -136,7 +145,35 @@ function scoreTiming(samples: Timing[], rules: Rules): Signal | undefined {
       best = i - start + 1;
     }
   }
-  if (best < rules.timingHands || best < samples.length * 0.9) return;
+  if (best < rules.timingHands || best < samples.length * 0.9) {
+    // A fixed delay per button can be missed by a single moving window.
+    const actions = [...new Set(samples.map(s => s.action))];
+    if (actions.length !== 2) return;
+    const bands = actions.map(action => ordered.filter(s => s.action === action));
+    if (
+      bands.some(
+        b => b.length < samples.length / 3 || b.at(-1)!.ms - b[0]!.ms > rules.timingSpreadMs
+      ) ||
+      Math.abs(bands[0]![0]!.ms - bands[1]![0]!.ms) < 200
+    )
+      return;
+    const x = samples[0]!;
+    return {
+      kind: 'action-timing',
+      points: 40,
+      related: null,
+      pool: x.pool,
+      scope: x.scope,
+      summary:
+        samples.length +
+        ' decisions with two distinct delays by action, ' +
+        bands.map(b => b[0]!.action + ' ' + b[0]!.ms + '–' + b.at(-1)!.ms + ' ms').join(', '),
+      examples: bands
+        .flatMap(b => b.slice(0, 2))
+        .sort((a, b) => b.at - a.at)
+        .map(({ game, at }) => ({ game, at })),
+    };
+  }
   const cluster = ordered.slice(first, first + best);
   if (new Set(cluster.map(x => x.action)).size < 2) return;
   const latest = cluster.slice().sort((a, b) => b.at - a.at);
@@ -193,6 +230,11 @@ export function analyze(
   rules: Rules,
   season: (table: string) => string | undefined
 ) {
+  const transfers = new Map<string, Sequence>();
+  const paired = new Map<
+    string,
+    (Sample & { table: string; action: string; ms: number; match: boolean })[]
+  >();
   const dumps = new Map<string, Sequence>(),
     raises = new Map<string, Sequence>(),
     fast = new Map<string, Sequence>();
@@ -226,7 +268,8 @@ export function analyze(
       if (a.automatic || a.decisionMs === undefined || seen.has(a.playerId)) continue;
       seen.add(a.playerId);
       totals.timedDecisions++;
-      const samples = clocks.get(a.playerId) ?? [];
+      const clockKey = [a.playerId, pool, ctx.scope].join('/');
+      const samples = clocks.get(clockKey) ?? [];
       if (samples.length < 50)
         samples.push({
           ...ctx,
@@ -235,7 +278,7 @@ export function analyze(
           ms: a.decisionMs,
           action: a.action,
         });
-      clocks.set(a.playerId, samples);
+      clocks.set(clockKey, samples);
     }
     const paid = h.players.filter(p => p.award > 0);
     if (paid.length === 1) bets(h, paid[0]!, ctx, dumps, raises, rules);
@@ -244,6 +287,39 @@ export function analyze(
     const seq = sequence(fast, first, second, ctx);
     const key = first + '/' + second + '/' + ctx.scope;
     counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!h.actions.some(a => a.automatic)) {
+      const [left, right] = [first, second].map(id => h.actions.find(a => a.playerId === id));
+      if (left?.decisionMs !== undefined && right?.decisionMs !== undefined) {
+        const rows = paired.get(key) ?? [];
+        if (rows.length < 50)
+          rows.push({
+            game: h.gameId,
+            at: h.completedAt,
+            table: h.tableId,
+            action: left.action,
+            ms: left.decisionMs,
+            match:
+              left.action === right.action &&
+              Math.abs(left.decisionMs - right.decisionMs) <= rules.timingSpreadMs,
+          });
+        paired.set(key, rows);
+      }
+      const winner = paid[0],
+        loser = h.players.find(p => p.award === 0);
+      if (
+        paid.length === 1 &&
+        winner &&
+        loser &&
+        h.showdown?.length === 2 &&
+        [first, second].every(id => h.showdown!.some(p => p.playerId === id)) &&
+        winner.award === winner.paid + loser.paid &&
+        loser.paid >= rules.minimumLossBB * h.bigBlind &&
+        h.actions.some(
+          a => a.playerId === loser.id && ['call', 'all_in', 'all-in', 'allin'].includes(a.action)
+        )
+      )
+        add(sequence(transfers, loser.id, winner.id, ctx), h, loser.paid / h.bigBlind);
+    }
     const a = h.actions[0];
     if (
       h.actions.length === 1 &&
@@ -270,7 +346,53 @@ export function analyze(
       examples: s.examples,
     });
   }
+  const reverse = (map: Map<string, Sequence>, s: Sequence) =>
+    map.get([s.second, s.first, s.pool, s.scope].join('/'));
+  for (const s of transfers.values()) {
+    const other = reverse(transfers, s)?.n ?? 0;
+    if (s.n < Math.max(6, rules.repeatedFolds) || s.n < 0.9 * (s.n + other)) continue;
+    for (const id of [s.first, s.second])
+      flag(id, {
+        kind: 'directed-showdowns',
+        points: 45,
+        related: id === s.first ? s.second : s.first,
+        pool: s.pool,
+        scope: s.scope,
+        examples: s.examples,
+        summary:
+          s.n +
+          ' of ' +
+          (s.n + other) +
+          ' large heads-up showdowns, ' +
+          s.loss.toFixed(1) +
+          ' BB ' +
+          (id === s.first ? 'lost to' : 'won from') +
+          ' the same opponent',
+      });
+  }
   for (const s of raises.values()) {
+    const r = reverse(raises, s);
+    if (
+      r &&
+      s.first < s.second &&
+      Math.min(s.n, r.n) >= 2 &&
+      s.n + r.n >= Math.max(4, rules.coordinatedHands) &&
+      Math.max(s.n, r.n) < rules.coordinatedHands
+    ) {
+      for (const id of [s.first, s.second])
+        flag(id, {
+          kind: 'alternating-raises',
+          points: 60,
+          related: id === s.first ? s.second : s.first,
+          pool: s.pool,
+          scope: s.scope,
+          examples: [...s.examples.slice(0, 2), ...r.examples.slice(0, 2)].sort(
+            (a, b) => b.at - a.at
+          ),
+          summary:
+            s.n + r.n + ' coordinated raise sequences with the opener and winner switching roles',
+        });
+    }
     if (s.n < rules.coordinatedHands) continue;
     for (const id of [s.first, s.second])
       flag(id, {
@@ -287,7 +409,33 @@ export function analyze(
       });
   }
   for (const s of fast.values()) {
-    const total = counts.get(s.first + '/' + s.second + '/' + s.scope)!;
+    const key = s.first + '/' + s.second + '/' + s.scope;
+    const total = counts.get(key)!;
+    const rows = paired.get(key) ?? [],
+      matches = rows.filter(r => r.match);
+    const times = matches.map(r => r.ms);
+    if (
+      matches.length >= rules.timingHands &&
+      matches.length >= rows.length * 0.9 &&
+      new Set(matches.map(r => r.table)).size >= 2 &&
+      new Set(matches.map(r => r.action)).size >= 2 &&
+      Math.max(...times) - Math.min(...times) >= 500
+    ) {
+      for (const id of [s.first, s.second])
+        flag(id, {
+          kind: 'paired-timing',
+          points: 35,
+          related: id === s.first ? s.second : s.first,
+          pool: s.pool,
+          scope: s.scope,
+          examples: matches.slice(0, 4).map(({ game, at }) => ({ game, at })),
+          summary:
+            matches.length +
+            ' of ' +
+            rows.length +
+            ' paired first actions and latencies across multiple tables',
+        });
+    }
     if (s.n < rules.farmingHands || s.n < total * 0.9) continue;
     for (const id of [s.first, s.second])
       flag(id, {
@@ -306,7 +454,7 @@ export function analyze(
   }
   for (const [id, samples] of clocks) {
     const signal = scoreTiming(samples, rules);
-    if (signal) flag(id, signal);
+    if (signal) flag(id.split('/')[0]!, signal);
   }
   return { totals, findings: finish() };
 }

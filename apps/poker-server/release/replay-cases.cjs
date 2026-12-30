@@ -1,11 +1,11 @@
 const assert = require('node:assert/strict');
 
-module.exports = async function checkOmaha({ api, spec, a, b, tableId }) {
+module.exports = async function checkOmaha({ api, spec, a, b, tableId, commitment }) {
   const get = async u => (await api('players/me/hands?tableId=' + tableId, u.token)).history[0];
   const hand = await get(a);
   assert.deepEqual(hand, await get(b));
   assert.deepEqual(hand.showdown, []);
-  assert.doesNotMatch(JSON.stringify(hand), /envelope|sealed|holeCards|decisionMs|replayCards/);
+  assert.doesNotMatch(JSON.stringify(hand), /digests|openings|_proof|envelope|sealed|holeCards|decisionMs|replayCards/);
   const base = 'games/' + hand.gameId + '/';
   const path = base + 'replay',
     eq = base + 'equity?decision=';
@@ -18,6 +18,19 @@ module.exports = async function checkOmaha({ api, spec, a, b, tableId }) {
   await api('games/invalid/replay', a.token, null, 400);
   await api('games/' + crypto.randomUUID() + '/replay', a.token, null, 404);
   const [one, two] = await Promise.all([api(path, a.token), api(path, b.token)]);
+  const {verifyHand} = await import('./verify-hand.mjs');
+  assert.equal(hand.dealCommitment,commitment);
+  for(const view of [one,two]){
+    assert.deepEqual(await verifyHand(view,commitment),{status:'verified',visibleCards:9,pot:108});
+    assert.deepEqual(view.fairness.openings.map(o=>o.index),[view.seats.findIndex(p=>p.id===view.hero.playerId),2,3,4]);
+  }
+  assert(!JSON.stringify(one).includes(two.fairness.openings[0].salt));
+  for(const change of [v=>v.hero.cards=two.hero.cards,v=>v.actions[0].chips++,v=>v.fairness.digests[5]='0'.repeat(64)]){
+    const v=structuredClone(one);
+    change(v);
+    assert.equal((await verifyHand(v,commitment)).status,'mismatch');
+  }
+  console.log('PASS independent Omaha verification, refunds, tampering and folded card privacy');
   for (const [user, view] of [
     [a, one],
     [b, two],

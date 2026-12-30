@@ -1,6 +1,6 @@
 # Phase 7 backend roadmap
 
-Primo Poker is moving from controlled beta access toward public launch. Use this page to check the current milestone, find the integration guides and plan the next release.
+Phase 7 is complete. Continue with the [Phase 8 backend roadmap](PHASE_8_ROADMAP.md) for public launch and growth.
 
 | Phase | Milestone | Status | Reference |
 | --- | --- | --- | --- |

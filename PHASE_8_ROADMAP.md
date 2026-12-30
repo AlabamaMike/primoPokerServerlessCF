@@ -1,0 +1,81 @@
+# Phase 8 backend roadmap — Public launch and growth
+
+[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8A is in progress.** The public rollout decision remains with the operator.
+
+| Phase | Milestone | Priority | Status |
+| --- | --- | --- | --- |
+| [8A](#8a) | Launch operations and automated safeguards | Next | In progress |
+| [8B](#8b) | Game fairness and anti-cheating | High | Planned |
+| [8C](#8c) | Player acquisition and referrals | High | Planned |
+| [8D](#8d) | Social gaming and community | Medium | Planned |
+| [8E](#8e) | Virtual economy and monetization | Medium | Planned |
+| [8F](#8f) | High-concurrency scaling and cost optimization | High | Planned |
+
+## Delivery and launch decisions
+
+- Keep administrator access separate from player identities. Confirm administrator MFA and complete [Launch Review](apps/poker-server/release/phase-7f.md) with the frontend team before public rollout.
+- Test each backend change on isolated data and staging before upgrading production. Verify live health, preservation of player identities, staff roles and clubs, and wallet reconciliation. Link the guide, pull request and release evidence here when each milestone ships.
+- Preserve play-money accounting, private hand data and competitive fairness throughout. Use [the recovery runbook](apps/poker-server/release/phase-6f.md) for incidents. Never treat a deployment as launch approval.
+
+## 8A
+
+### Launch operations and automated safeguards
+
+Build on [Operations and recovery](apps/poker-server/release/phase-4c.md), [Launch Controls](apps/poker-server/release/phase-7a.md) and the [Cloudflare cost reports](apps/poker-server/release/phase-4b.md).
+
+| Work | Acceptance criteria |
+| --- | --- |
+| Live operational health | An administrator can monitor games, player activity, wallet check freshness and incidents. Missing or stale evidence is visible. |
+| Incident detection and email | Detect actionable incidents, limit repeated notifications and report recovery. Use verified staff recipients and test delivery failures without contacting players. |
+| Registration and concurrency safeguards | Show headroom against configured limits and warn before saturation. Verify concurrent requests respect caps and existing players can settle and leave. |
+| Wallet containment | A confirmed reconciliation failure stops new exposure while preserving settlement, refunds and recovery. Simulate mismatches, stale data, repeat triggers and audited operator release on staging. |
+| Release regression detection | Compare similar workloads with the preceding verified build. Show sample coverage and detect increased errors and slow requests. Exercise low-volume and rollback cases. |
+| Cloudflare spending | Show forecast against the configured budget, distinguish estimates from invoices and flag approaching or exceeded limits. |
+| Daily administrator summary | Summarize the previous UTC day, incident history, peaks, usage and data gaps. Verify one delivery per intended recipient per day, including retries. |
+
+**First increment** — live health, capacity and budget indicators, build comparison and a daily summary in the staff console. Follow with verified email delivery and a separate containment rehearsal before enabling automatic intervention.
+
+## 8B
+
+### Game fairness and anti-cheating
+
+Modernize shuffling and provide independent hand fairness verification that protects undealt and private cards. Expand collusion, chip-dumping, bot and multi-account detection. Give administrators risk scores, evidence and dispute investigation tools.
+
+**Acceptance** — validate deck and payout invariants across supported variants, measure false positives against controlled play and demonstrate a reviewed dispute from report through resolution. Keep enforcement decisions accountable to staff.
+
+## 8C
+
+### Player acquisition and referrals
+
+Provide personal links and referral codes, abuse-resistant referral rewards, promotional campaigns, new-player onboarding rewards and acquisition and conversion analytics.
+
+**Acceptance** — verify attribution, prevent self-referral and duplicate awards, reconcile promotional credits with the ledger and report conversion by cohort without exposing player identities.
+
+## 8D
+
+### Social gaming and community
+
+Add private home games, recurring poker nights, friend groups, group invitations, club competitions, inter-club tournaments and enhanced spectator experiences.
+
+**Acceptance** — test invitation revocation, blocks, time zones, rescheduling, cross-club permissions, spectator privacy, payouts and reconnects.
+
+## 8E
+
+### Virtual economy and monetization
+
+Plan a cosmetic marketplace, premium memberships, tournament tickets, promotional currency and rewards, plus revenue and virtual economy reporting. Keep purchases independent of competitive advantages. Preserve the play-money model.
+
+**Acceptance** — reconcile grants, spends, refunds and expirations under retries. Verify paid status cannot change cards, odds, ranking rules or competitive decisions. Review commercial terms before enabling purchases.
+
+## 8F
+
+### High-concurrency scaling and cost optimization
+
+| Measure | Verified Phase 7 baseline | Phase 8 target |
+| --- | --- | --- |
+| Simultaneous authenticated sockets | 200, including spectators | 1,000 or more |
+| Simultaneous funded tables | 25 | 200 or more |
+| Sustained test duration | Short controlled runs | 24 hours |
+| Economics | Operational Cloudflare costs and forecasts | Per-active-player cost and profitability using attributable revenue where available |
+
+**Acceptance** — ramp staging load in measured steps with spending limits and stop conditions. Report funded players separately from spectators, latency percentiles, reconnects, payout correctness, wallet conservation and costs. Publish observed limits and test conditions before raising production capacity. These targets are separate from the current verified capacity.

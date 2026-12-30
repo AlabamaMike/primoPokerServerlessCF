@@ -1,3 +1,4 @@
+import {fitsTable,type MatchRequest,type MatchSeat} from './match-admission'
 import { seatHour, type SeatHour } from './seat-telemetry'
 import {admitSeat, launchError, readLaunch, type LaunchFeature} from './launch'
 import { sealCards } from './replay-cards'
@@ -56,6 +57,8 @@ export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
   holdId?: string
   waiting?: boolean
   leaving?: boolean
+  matchKey?:string
+  autoConsolidate?:boolean
   waitingSince?: number
   disconnectAt?: number
   idleUntil?: number
@@ -187,7 +190,14 @@ export class GameTableDurableObject {
     const { config, tableId, players, createdAt, lastActivity, lobbyRevision } = this.state
     if (this.state.tournament || !directory || config.id !== tableId || config.isPrivate || config.password) return
     const isActive = running(this.state)
-    const key = players.size + ':' + isActive + ':' + this.state.totals?.hands
+    const members:MatchSeat[]=ordered(this.state).map(p=>({
+      id:p.id,seat:p.position!.seat,key:p.matchKey,
+      movable:players.size===1 && !isActive && !this.state.nextHand && !this.state.pending &&
+        !this.state.seatReservations.size && p.autoConsolidate && p.holdId && p.socketId &&
+        !p.leaving && !p.disconnectAt ? {hold:p.holdId,chips:p.chips}:undefined
+    }))
+    const reserved=this.state.seatReservations.size
+    const key = JSON.stringify([members,reserved,isActive,this.state.totals?.hands])
     if (this.lastListing === key && Date.now() - this.listedAt < 60_000) return
     const { id, name, gameType, smallBlind, bigBlind, minBuyIn, maxBuyIn, maxPlayers } = config
     const summary: TableSummary = {
@@ -195,6 +205,7 @@ export class GameTableDurableObject {
       name,
       gameType,
       bettingStructure: config.bettingStructure,
+      members,reserved,timeBank:config.timeBank,gameFormat:config.gameFormat,
       smallBlind,
       bigBlind,
       minBuyIn,
@@ -474,13 +485,78 @@ export class GameTableDurableObject {
     }
   }
 
+  private publicCash(){
+    const t=this.state
+    return !t.tournament && !t.clubId && !t.config.password && !t.config.isPrivate && t.config.gameFormat==='cash'
+  }
+
+  // Called under the same table lock for regular joins, Quick Seat, and socket
+  // reservations. A queue offer holds capacity without funding a wallet seat.
+  private async matchGate(player:string,key?:string){
+    const t=this.state,ns=this.env.LOBBY_COORDINATOR
+    if(!this.publicCash()||!ns||!this.env.ENVIRONMENT)return
+    const free=this.seats().filter(s=>s.available||t.seatReservations.get(s.seatIndex)?.playerId===player).length
+    const res=await ns.get(ns.idFromName('main-lobby')).fetch('https://internal/matches/admit',{
+      method:'POST',body:JSON.stringify({room:t.tableId,player,key,free})
+    })
+    if(!res.ok)return failure('A waiting player has priority',res.status,'SEAT_HELD')
+    return undefined
+  }
+
+  private async matchRoute(path:string,req:Request,id:string){
+    const t=this.state,p=t.players.get(id)
+    if(!this.publicCash()||!id)return failure('Table unavailable',404,'NO_MATCH')
+    const data=await req.json<MatchRequest & {hold:string;enabled:boolean;username:string;tableId:string;seatIndex:number}>()
+    if(path==='/match/consent'){
+      if(!p?.holdId||p.leaving)return failure('No active cash seat',409,'SEAT_CHANGED')
+      p.autoConsolidate=data.enabled
+      await this.save()
+      await this.publishListing()
+      return Response.json({enabled:data.enabled})
+    }
+    if(path==='/match/notice'){
+      const {tableId,seatIndex}=data
+      for(const {ws,info} of this.sockets())if(info.playerId===id)
+        this.send(ws,'table_moved',{tableId,seatIndex,sourceTableId:t.tableId})
+      return new Response(null,{status:204})
+    }
+    if(!fitsTable(t.config,data)||t.drain)return failure('Table changed',409,'SEAT_CHANGED')
+    if(path==='/match/check'){
+      if(!t.players.size || p || !this.seats().some(s=>s.available) ||
+        (running(t)&&id in t.game!.contributions))return failure('Destination changed',409,'SEAT_CHANGED')
+      const blocked=await this.blocked(id,undefined,true)
+      return blocked??(await this.matchGate(id,data.key))??new Response(null,{status:204})
+    }
+    if(path==='/match/out'){
+      if(!p?.holdId || p.holdId!==data.hold || !p.autoConsolidate || p.chips!==data.buyIn ||
+        p.leaving || p.disconnectAt || !p.socketId || t.players.size!==1 || t.seatReservations.size ||
+        running(t) || t.nextHand || t.pending)return failure('Seat changed',409,'SEAT_CHANGED')
+      const live=this.sockets().find(s=>s.info.playerId===id && s.info.sessionId)
+      if(!live || !(await this.env.DB!.prepare(`SELECT 1 FROM sessions s WHERE s.id=? AND s.player_id=?
+        AND s.expires_at>datetime('now') AND NOT EXISTS(SELECT 1 FROM account_restrictions
+        WHERE player_id=? AND type='BAN' AND status='ACTIVE' AND (expires_at IS NULL OR expires_at>?))`)
+        .bind(live.info.sessionId,id,id,Date.now()).first()))return failure('Reconnect first',409,'SEAT_CHANGED')
+      const blocked=await this.blocked(id,undefined,true)
+      if(blocked)return blocked
+      await this.release(p)
+      await this.changed()
+      return Response.json({settled:true,username:p.username})
+    }
+    if(path==='/match/in'){
+      if(data.source && !t.players.size)return failure('Destination empty',409,'SEAT_CHANGED')
+      return this.join(id,data.username,data.buyIn,undefined,undefined,false,data)
+    }
+    return failure('Not found',404)
+  }
+
   private async join(
     id: string,
     username: string,
     buyIn: number,
     password?: string,
     index?: number,
-    registering = false
+    registering = false,
+    match?:MatchRequest
   ) {
     const t = this.state,
       c = t.config
@@ -518,6 +594,8 @@ export class GameTableDurableObject {
     }
     const blocked=await this.blocked(id,registering?'tournaments':undefined,true)
     if(blocked)return blocked
+    const gate=await this.matchGate(id,match?.key)
+    if(gate)return gate
     const holdId = crypto.randomUUID()
     const socketIds = this.sockets().filter(x => x.info.playerId === id).map(x => x.info.socketId)
     const socketId = socketIds[0]
@@ -536,7 +614,10 @@ export class GameTableDurableObject {
       hasActed: false,
       holeCards: [],
       waiting: running(t),
-      ...(socketId ? { socketId, socketIds } : t.tournament ? {} : { idleUntil: Date.now() + idle }),
+      ...(match?{matchKey:match.key,autoConsolidate:match.autoConsolidate}:{}),
+      // A moved player cannot post blinds or face a turn while switching sockets.
+      ...(socketId ? { socketId, socketIds } : t.tournament ? {} : match?.source ?
+        {disconnectAt:Date.now()+grace} : { idleUntil: Date.now() + idle }),
     }
     t.pending = {
       kind: 'reserve',
@@ -1104,6 +1185,7 @@ export class GameTableDurableObject {
       const id = request.headers.get('X-Player-ID')!
       const username = request.headers.get('X-Username')!
       const room=this.state
+      if(path.startsWith('/match/') && request.method==='POST')return this.matchRoute(path,request,id)
       if(room.clubId){
         if(path==='/club/refresh')return Response.json({ok:true})
         if(room.clubClosed||!this.roster.has(id))return failure('Table not found',404)
@@ -1562,6 +1644,8 @@ export class GameTableDurableObject {
             !this.seats()[seatIndex]?.available
           )
             return this.send(ws, 'seat_unavailable', { seatIndex })
+          const gate=await this.matchGate(id)
+          if(gate)return this.send(ws,'seat_unavailable',{seatIndex,code:'SEAT_HELD'})
           for (const [i, r] of t.seatReservations)
             if (r.playerId === id) t.seatReservations.delete(i)
           const reservation = {
@@ -1573,6 +1657,7 @@ export class GameTableDurableObject {
           }
           t.seatReservations.set(seatIndex, reservation)
           await this.save()
+          await this.publishListing()
           this.broadcast('seat_reservation_update', { ...reservation, reserved: true })
           return this.send(ws, 'seat_reserved', { reservation, seatIndex, expiresIn: 60 })
         }

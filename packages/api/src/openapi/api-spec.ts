@@ -568,6 +568,39 @@ export function generateOpenAPISpec(): string {
   const ok = (description: string, data: z.ZodSchema) => ({
     200: {description, schema: createApiResponseSchema(data)}
   });
+  const matchChip=z.number().int().min(1).max(1000000);
+  const matchTerms=z.object({
+    gameType:z.enum(['texas_holdem','omaha']),bettingStructure:z.enum(['no_limit','pot_limit']),
+    smallBlind:matchChip,bigBlind:matchChip,maxPlayers:z.number().int().min(2).max(10),
+    buyIn:matchChip,autoConsolidate:z.boolean()
+  });
+  const matchSeat=z.object({id:z.string().uuid(),tableId:z.string().uuid(),sourceTableId:z.string().uuid().nullable(),
+    createdAt:z.number(),state:z.enum(['seated','pending','failed','unknown','cancelled']),
+    buyIn:z.number().optional(),seatIndex:z.number().optional(),code:z.string().optional(),message:z.string().optional(),status:z.number().optional()});
+  const matchState=z.object({preferences:matchTerms,serverTime:z.number(),lastMatch:matchSeat.nullable(),
+    ticket:z.object({ticketId:z.string().uuid(),tableId:z.string().uuid().nullable(),state:z.enum(['scheduled','waiting','offered']),
+      startsAt:z.number(),expiresAt:z.number(),position:z.number().nullable(),preferences:matchTerms}).nullable()});
+  const matchErrors={400:{description:'INVALID_MATCH_INPUT or rejected buy-in'},401:{description:'Sign-in required'},
+    404:{description:'NO_MATCH'},409:{description:'MATCH_CONFLICT, MATCH_PENDING, SEAT_HELD, PLAYER_CAPACITY or QUEUE_FULL'},
+    429:{description:'RATE_LIMIT_EXCEEDED with Retry-After'},503:{description:'MAINTENANCE, FINANCIAL_FREEZE or service unavailable'}};
+  generator.addEndpoint('/api/matchmaking','get',{
+    operationId:'getMatchmaking',tags:['Matchmaking'],summary:'Read saved cash preferences, current ticket and last seat receipt',
+    responses:{...ok('Private player matchmaking state',matchState),...matchErrors}
+  });
+  const matchActions:[string,string,string,z.ZodSchema,z.ZodSchema][]=[
+    ['preferences','saveMatchPreferences','Patch saved cash preferences',matchTerms.partial(),matchState],
+    ['quick-seat','quickSeat','Join the busiest compatible public cash table. Replay the same UUID and body on retry.',
+      z.object({idempotencyKey:z.string().uuid(),preferences:matchTerms.partial().optional()}),matchSeat],
+    ['queue','queueCashGame','Join a FIFO table waitlist or request an immediate or scheduled game. Times are Unix milliseconds.',
+      z.object({tableId:z.string().uuid().optional(),startsAt:z.number().int().optional(),preferences:matchTerms.partial().optional()}),matchState],
+    ['accept','acceptSeat','Fund an offered seat once using its ticket UUID',z.object({ticketId:z.string().uuid()}),matchSeat],
+    ['cancel','cancelSeat','Cancel a scheduled, waiting or offered ticket',z.object({ticketId:z.string().uuid()}),matchState],
+    ['consolidation','setConsolidation','Allow or stop automatic consolidation for an existing public cash seat',
+      z.object({tableId:z.string().uuid(),enabled:z.boolean()}),z.object({tableId:z.string().uuid(),enabled:z.boolean()})]
+  ];
+  for(const [path,operationId,summary,schema,result] of matchActions)
+    generator.addEndpoint('/api/matchmaking/'+path,'post',{operationId,summary,tags:['Matchmaking'],
+      requestBody:{schema},responses:{...ok('Matchmaking request processed',result),...matchErrors}});
   generator.addEndpoint('/api/feedback','post',{
     operationId:'submitFeedback',summary:'Submit feedback or a bug to support',tags:['Account'],
     description:'Authenticated. Shares the daily case limit. Do not send secrets or private cards. Follow up through /api/cases/{id}.',

@@ -1,3 +1,4 @@
+import {Matchmaker} from './matchmaking';
 import {initAnalytics,saveSeats,seatHealth,activitySlice} from './analytics-store';
 import {readLaunch} from '@primo-poker/persistence';
 import { rehearsalURL, scratchRequest } from './restore-rehearsal';
@@ -21,11 +22,23 @@ type Finish = { id: string; finishes: { playerId: string; prize: number; place: 
 const protocol = 'primo.notifications.v1';
 const minute = 60000;
 export class LobbyDirectory extends Directory {
+  private readonly matches:Matchmaker;
   constructor(
     state: DurableObjectState,
     private readonly env: InboxEnv & { ENVIRONMENT?: string; GAME_TABLES: DurableObjectNamespace }
   ) {
     super(state);
+    this.matches=new Matchmaker(this.sql,env,{
+      wake:at=>this.wakeLaunch(at),defer:p=>this.defer(p),
+      notice:async(player,kind,room,details)=>{
+        const event=crypto.randomUUID();
+        const saved=await this.env.DB.prepare(`INSERT OR IGNORE INTO player_inbox(player,kind,event,ref,detail,created)
+          SELECT ?,?,?,?,?,? WHERE coalesce((SELECT json_extract(settings,'$.tables') FROM inbox_settings WHERE player=?),1)`)
+          .bind(player,kind,event,room,JSON.stringify(details),Date.now(),player).run();
+        // A silent invalidation keeps opted-out clients in sync without alerts.
+        await this.push(player,false,undefined,{type:'matchmaking_changed',kind:saved.meta.changes?kind:'refresh'})
+      }
+    });
     initializeReview(this.sql);
     try{ initAnalytics(this.sql) }catch{ console.warn('Seat history unavailable') }
     this.sql.exec('CREATE TABLE IF NOT EXISTS launch_queue(room TEXT PRIMARY KEY,revision INTEGER)')
@@ -161,6 +174,8 @@ export class LobbyDirectory extends Directory {
   protected presenceChange(player: string, online: boolean) {
     if (!this.sockets(player).length) this.defer(this.presence(player, online));
   }
+  protected matchListing(row:TableSummary){this.matches.onListing(row)}
+  protected matchCounts(){return this.matches.counts()}
   protected seatsOpen(room: string, revision: number) {
     const watchers = this.sql
       .exec<{
@@ -273,6 +288,7 @@ export class LobbyDirectory extends Directory {
   }
   async alarm() {
     await this.serviceLaunch();
+    await this.matches.alarm().catch(()=>this.wakeLaunch(Date.now()+15000));
     const all = this.sockets();
     if (!all.length) {
       this.sql.exec('DELETE FROM quiet_delivery');
@@ -342,6 +358,12 @@ export class LobbyDirectory extends Directory {
     if (req.url === rehearsalURL)
       return scratchRequest(req, this.state, this.env.ENVIRONMENT, this.env.LOBBY_COORDINATOR, 'directory');
     const path = new URL(req.url).pathname;
+    if(path==='/matches/admit'&&req.method==='POST')
+      return this.matches.admit(await req.json<Parameters<Matchmaker['admit']>[0]>());
+    if(path==='/matches/player'&&req.method==='POST'){
+      const {player,action,body}=await req.json<{player:string;action:string;body:Parameters<Matchmaker['request']>[2]}>();
+      return this.matches.request(player,action,body);
+    }
     if(path==='/staff/analytics' && req.method==='POST'){
       const {start,end,detail}=await req.json<{start:number;end:number;detail:boolean}>();
       try{return Response.json(activitySlice(this.sql,start,end,detail))}catch(e){if(e instanceof RangeError)return new Response(null,{status:413});throw e}

@@ -21,12 +21,12 @@ const { outputFiles } = require('esbuild').buildSync({
   format: 'cjs',
   bundle: true,
   write: false,
-  alias: Object.fromEntries(
+  alias: {zod:require.resolve('zod/v3'), ...Object.fromEntries(
     ['core', 'logging', 'types', 'shared', 'persistence', 'security', 'profiles', 'api'].map(k => [
       '@primo-poker/' + k,
       path.join(root, 'packages', k, 'src'),
     ])
-  ),
+  )},
   nodePaths: [path.join(__dirname, 'node_modules')],
 });
 const engine = { exports: {} };

@@ -263,6 +263,14 @@ async function main() {
       }
       check(totals.foldToPayout?.length === count * tables, 'Incomplete funded run');
       check(!Object.keys(losses).length, 'Unexpected close');
+      const timings = metrics();
+      if (process.argv[5] === '--launch') {
+        for (const [key, budget] of Object.entries({join:2000, leave:2000, reconnect:2000, foldToPayout:1000})) {
+          const expected = count * tables * (key === 'foldToPayout' ? 1 : 2);
+          check(timings[key]?.n === expected && timings[key].p95 <= budget,
+            'Launch latency or sample count outside budget for ' + key + ' ' + JSON.stringify(timings[key]));
+        }
+      }
       console.log(
         'PASS simultaneous funded tables',
         rooms.length,
@@ -270,7 +278,7 @@ async function main() {
         count * rooms.length,
         'seconds',
         (Date.now() - start) / 1000,
-        JSON.stringify(metrics())
+        JSON.stringify(timings)
       );
       // Each disposable account was dealt exactly one hand per round.
       // Check permanent ownership and avoid assuming that no UTC reset ran.

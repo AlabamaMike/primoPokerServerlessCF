@@ -14,7 +14,7 @@
     "jose": "5.10.0",
     "playwright-core": "1.58.2",
     "ws": "8.23.4",
-    "zod": "3.25.76"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "miniflare": "4.20250924.0"

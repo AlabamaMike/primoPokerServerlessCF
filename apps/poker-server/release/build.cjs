@@ -18,8 +18,10 @@ const alias = Object.fromEntries(
   packages.map(k => ['@primo-poker/' + k, './packages/' + k + '/src'])
 );
 // Prefer the tested versions even in a workspace that has installed other dependencies.
-for (const dep of ['hono', 'itty-router', 'jose', 'zod'])
+for (const dep of ['hono', 'itty-router', 'jose'])
   alias[dep] = path.join(__dirname, 'node_modules', dep);
+// The API generator relies on the version 3 schema introspection interface.
+alias.zod = require.resolve('zod/v3');
 build({
   absWorkingDir: root,
   entryPoints: ['apps/poker-server/src/index.ts'],

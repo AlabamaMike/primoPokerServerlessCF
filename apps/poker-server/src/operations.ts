@@ -135,7 +135,8 @@ export async function report(
       .first<{ collected: number; summary: string | null }>(),
     db
       .prepare(
-        `SELECT max(checked) checked,max(objects_checked) objectsChecked FROM ops_recovery WHERE verified=1 OR objects_checked IS NOT NULL`
+        `SELECT max(CASE WHEN verified=1 AND length(bookmark)>0 THEN checked END) checked,
+          max(CASE WHEN length(wallet)>0 AND length(directory)>0 THEN objects_checked END) objectsChecked FROM ops_recovery`
       )
       .first<{ checked: number | null; objectsChecked: number | null }>(),
     db
@@ -259,9 +260,9 @@ export async function report(
     prev.calls > (policy.spike * history.reduce((s, r) => s + r.calls, 0)) / history.length
   )
     alerts.push('Invocation volume spike');
-  if (!recovery?.checked || now - recovery.checked > 36 * H)
+  if (!recovery?.checked || recovery.checked > now || now - recovery.checked > 36 * H)
     alerts.push('D1 recovery check missing or stale');
-  if (!recovery?.objectsChecked || now - recovery.objectsChecked > 36 * H)
+  if (!recovery?.objectsChecked || recovery.objectsChecked > now || now - recovery.objectsChecked > 36 * H)
     alerts.push('Wallet and directory checkpoints missing or stale');
   if (!freshness || now - freshness > 36 * H) alerts.push('Provider usage missing or stale');
   if (policy.budget !== null && costs.forecast !== null && costs.forecast > policy.budget)
@@ -280,6 +281,15 @@ export async function report(
     costs: { ...costs, billing, mail, inbox: inboxUsage },
     alerts,
     recovery,
+    readiness: {
+      wallet: !!data.finance && data.finance.history?.anomalies === 0 &&
+        data.finance.discrepancies === 0 && data.finance.invalid === 0 && data.pending === 0 &&
+        data.finance.gross === data.finance.available + data.finance.held,
+      games: data.live?.staleTournaments === 0 && data.platform?.rooms.stalledRooms === 0,
+      backups: !!recovery?.checked && !!recovery?.objectsChecked &&
+        Math.max(recovery.checked, recovery.objectsChecked) <= now &&
+        now - Math.min(recovery.checked, recovery.objectsChecked) <= 36 * H,
+    },
     trend,
     lastSampleHour: latest?.hour ?? null,
   };
@@ -335,7 +345,7 @@ export async function capture(env: StaffEnv, now = Date.now()) {
 export async function checkpoint(env: StaffEnv, now: number) {
   const day = new Date(now).toISOString().slice(0, 10);
   if (
-    await env.DB.prepare('SELECT objects_checked FROM ops_recovery WHERE day=?')
+    await env.DB.prepare('SELECT objects_checked FROM ops_recovery WHERE day=? AND length(wallet)>0 AND length(directory)>0')
       .bind(day)
       .first<number>('objects_checked')
   )

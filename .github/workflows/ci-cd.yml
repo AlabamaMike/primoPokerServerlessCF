@@ -128,6 +128,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --workspaces=false
+      - run: npm audit --omit=dev --workspaces=false --audit-level=high
       - run: python3 ../tests/test_d1_migrations.py
       - run: npm run build
       - run: npm test

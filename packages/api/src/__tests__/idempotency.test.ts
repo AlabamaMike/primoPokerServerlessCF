@@ -12,6 +12,10 @@ function walletFixture() {
     },
     storage: {
       get: async (key: string) => structuredClone(store.get(key)),
+      async list({prefix = '', startAfter = '', limit = 1000} = {}) {
+        const keys = [...store.keys()].filter(k => k.startsWith(prefix) && k > startAfter).sort()
+        return new Map(keys.slice(0, limit).map(k => [k, structuredClone(store.get(k))]))
+      },
       async put(key: string | Record<string, unknown>, value?: unknown) {
         const entries = typeof key === 'string' ? {[key]:value} : key
         for (const [k,v] of Object.entries(entries)) store.set(k, structuredClone(v))

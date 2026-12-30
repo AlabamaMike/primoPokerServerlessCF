@@ -31,11 +31,13 @@ function runProbe(args, timeout) {
   });
 }
 async function request({ method, path, body }) {
-  const credential = path.startsWith(base + '/d1/database/') ? d1Token : token;
+  const credential = path.startsWith(base + '/d1/') ? d1Token : token;
   if (!credential) throw Error('Missing database credential');
   const response = await fetch('https://api.cloudflare.com/client/v4' + path, {
     method,
     body,
+    redirect: 'error',
+    signal: AbortSignal.timeout(60000),
     headers: {
       Authorization: 'Bearer ' + credential,
       ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}),
@@ -239,6 +241,7 @@ async function release() {
   let finishCalendar;
   if (!alreadyLive) {
     const query = await operationsDB(request, base, true, stage);
+    await require('./readiness.cjs').rehearsal(request,base);
     await uploadObserver(request, base, true, observerJS, sha);
     console.log(await stagingUpgrade(sha, stage, () => upload(request, base, true, js, sha, stage)));
     await schedule(true);
@@ -256,6 +259,7 @@ async function release() {
   const testedConsole = await current(true, true);
   const tested = await current(true);
   if (!(await matches(true))) throw Error('Unexpected staging artifact');
+  await require('./monitor.cjs')(url(true),'staging');
   await runProbe(['staging.cjs', 'stage'], 480000);
   await runProbe(['browser-refusals.cjs'], 90000);
   if (testedConsole !== (await current(true, true)) || tested !== (await current(true)))
@@ -265,8 +269,8 @@ async function release() {
     throw Error('Staging changed after verification');
   if (!(await matches(true))) throw Error('Staging settings changed');
   if (!alreadyLive) {
-    await runProbe(['capacity.cjs', 'active', '12', '10'], 360000);
-    await runProbe(['capacity.cjs', 'active', '12', '25'], 360000);
+    await runProbe(['capacity.cjs', 'active', '12', '10', '--launch'], 360000);
+    await runProbe(['capacity.cjs', 'active', '12', '25', '--launch'], 360000);
     await runProbe(['capacity.cjs', '100'], 240000);
     await finishCalendar();
     if (
@@ -275,13 +279,9 @@ async function release() {
       !(await matches(true))
     )
       throw Error('Staging changed during active load test');
-    const settings = await request({
-      method: 'GET',
-      path: base + '/workers/scripts/' + name(false) + '/settings',
-    });
-    const previousBuild = settings.result.bindings.find(b => b.name === 'VERSION')?.text;
-    if (!previousBuild) throw Error('Unknown previous release');
     const query = await operationsDB(request, base, false, prod);
+    const guard = await require('./readiness.cjs').promotionGuard(request,base,prod,query);
+    const { previousBuild } = guard;
     const observer = 'primo-poker-observer';
     const before = (
       await request({ method: 'GET', path: base + '/workers/scripts/' + observer + '/deployments' })
@@ -314,6 +314,7 @@ async function release() {
         if (!(await matches(false))) throw Error('Unexpected production artifact');
         await ready(false, sha);
         await require('./monitor.cjs')(url(false), 'production');
+        await guard.verify();
       },
       async () =>
         previousBuild !== 'e3d69ecefb10' ||

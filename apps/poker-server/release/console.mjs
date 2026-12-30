@@ -11,7 +11,15 @@ export default {
       const length = Number(request.headers.get('Content-Length') ?? Infinity);
       if (length > 8192) return new Response(null, { status: 413 });
     }
-    return env.STAFF_SERVICE.fetch(request);
+    const response = await env.STAFF_SERVICE.fetch(request);
+    const result = new Response(response.body, response);
+    result.headers.set('Cache-Control', 'private, no-store');
+    result.headers.set('X-Content-Type-Options', 'nosniff');
+    result.headers.set('Referrer-Policy', 'no-referrer');
+    result.headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+    result.headers.delete('Access-Control-Allow-Origin');
+    result.headers.delete('Access-Control-Allow-Credentials');
+    return result;
   },
 };
 
@@ -209,6 +217,10 @@ function operations(out,r){
  bar.append(date,node('small',r.environment+' · '+r.version+' · UTC · live counters at last refresh'));out.append(bar);
  if(r.alerts.length){const msg=node('p',r.alerts.join(' · '));msg.className='alert';out.append(msg)}
  if(tab==='Operations'){
+   out.append(node('h2','Live readiness checks'));
+   const status=ok=>ok?'Pass':'Review';
+   cards(out,{'Wallet reconciliation':status(r.readiness?.wallet),'Table and event progress':status(r.readiness?.games),'Recovery points within 36 hours':status(r.readiness?.backups)});
+   out.append(node('p','These checks reflect current operations. See the release run for restore exercises, access checks and load tests.'));
    cards(out,{'Online players':l?.onlinePlayers,'Active seats':rooms?.activeSeats,'Sockets':rooms?.sockets,'Spectators':rooms?.spectators,'Running tables':rooms?.runningTables,'Waiting rooms':rooms?.waitingRooms,'Tournaments':l?.runningTournaments,'Hands last hour':l?.handsLastHour});
    out.append(node('h2','Recovery and incident history'),node('p','Latest Cloudflare recovery checks. Separate restore points require reconciliation before resuming play.'));
    cards(out,{'D1 integrity and bookmark':when(r.recovery?.checked),'Wallet and directory bookmarks':when(r.recovery?.objectsChecked)});
@@ -562,6 +574,10 @@ async function person(id){
       'Cache-Control': 'no-store',
       'Content-Security-Policy': `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
       'Referrer-Policy': 'no-referrer',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'X-Frame-Options': 'DENY',
       'X-Content-Type-Options': 'nosniff',
     },
   });

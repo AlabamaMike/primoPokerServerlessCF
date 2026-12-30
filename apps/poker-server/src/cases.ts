@@ -29,6 +29,13 @@ const create = z
     game: uuid.optional(),
   })
   .strict();
+const feedback = z.object({
+  category:z.enum(['bug','idea','experience']),
+  area:z.enum(['lobby','table','tournament','club','wallet','account','other']),
+  rating:z.number().int().min(1).max(5).optional(),
+  subject:z.string().trim().min(3).max(100),
+  message
+}).strict();
 const update = z
   .object({
     revision: z.number().int().min(1).max(10000),
@@ -63,7 +70,8 @@ export async function cases(
   owner: string,
   agent?: Agent,
   restricted = false,
-  onPublicUpdate?: (player: string, event: string) => Promise<void>
+  onPublicUpdate?: (player: string, event: string) => Promise<void>,
+  feedbackRelease?: string
 ) {
   const url = new URL(req.url),
     id = url.pathname.split('/')[agent ? 4 : 3];
@@ -80,7 +88,13 @@ export async function cases(
   if (agent) await audit('cases', id ?? '').run();
   if (!write && req.method !== 'GET') return failure(405, 'Method not allowed');
   if (write && !id) {
-    const data = create.safeParse(body);
+    const submission = feedbackRelease ? feedback.safeParse(body) : undefined;
+    if(submission && !submission.success)
+      return failure(400,'Invalid feedback','INVALID_FEEDBACK',String(submission.error.issues[0]?.path[0]??'body'));
+    const f=submission?.data;
+    const data = create.safeParse(f ? {
+      kind:'support', subject:'['+f.category+'/'+f.area+'] '+f.subject, message:f.message
+    } : body);
     if (!data.success) return failure(400, 'Invalid case');
     const { kind, subject, message: text, target, game } = data.data;
     if ((kind === 'investigation') !== !!agent || (restricted && kind !== 'appeal'))
@@ -114,6 +128,9 @@ export async function cases(
           "INSERT INTO case_events SELECT id,1,?,?,?,'open',?,? FROM support_cases WHERE id=?"
         )
         .bind(now, staff, staff, text, Number(!!agent), ticket),
+      ...(f ? [db.prepare(`INSERT INTO beta_feedback(ticket,category,area,rating,release,created)
+        SELECT id,?,?,?,?,created FROM support_cases WHERE id=?`)
+        .bind(f.category,f.area,f.rating??null,feedbackRelease,ticket)] : []),
     ]);
     if (created[0]?.meta.changes) return success({ id: ticket, revision: 1, state: 'open' });
     const oldest = await db

@@ -114,6 +114,19 @@ class MigrationTest(unittest.TestCase):
                          [('BAN',), ('MUTE',)])
         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_feedback_metadata_requires_a_case_and_preserves_case_data(self):
+        self.upgrade()
+        db = self.db
+        db.execute("INSERT INTO support_cases VALUES('f','a','support','title',NULL,NULL,1)")
+        db.execute("INSERT INTO beta_feedback VALUES('f','bug','lobby',4,'build',1)")
+        db.executescript((MIGRATIONS / "0024_beta_feedback.sql").read_text())
+        self.assertEqual(db.execute("SELECT rating FROM beta_feedback").fetchall(), [(4,)])
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO beta_feedback VALUES('missing','bug','lobby',4,'build',2)")
+        db.execute("DELETE FROM support_cases WHERE id='f'")
+        self.assertEqual(db.execute("SELECT count(*) FROM beta_feedback").fetchone(), (0,))
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_upgrade(self):
         db = self.db
         self.upgrade()

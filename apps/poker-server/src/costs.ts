@@ -232,6 +232,9 @@ export function costReport(
     return { players, usd: model.allocated, firstLimit: first?.metric ?? null };
   });
   const measured = Object.keys(project).length > 0;
+  const activeScenarios=[100,500,1000,10000].map(players=>({
+    players,usd:activePlayers && measured?price(monthly,allMonthly,p,players/activePlayers).allocated:null
+  }));
   const units = Object.entries({
     thousandCashHands: cash / 1000,
     occupiedPlayerHour: seats,
@@ -331,7 +334,7 @@ export function costReport(
     base,
     forecast: measured ? forecast.allocated : null,
     units,
-    scenarios,
+    scenarios,activeScenarios,
     workloads: byCpu,
     daily,
     events: completed,

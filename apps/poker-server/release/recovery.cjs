@@ -1,6 +1,10 @@
 // Validate automatic point-in-time backups. Never export a database, print
 // bookmarks or invoke restore against a live binding from this workflow.
 const categories = new Map([
+  ['High sign-in failure rate','service'],
+  ['High registration failure rate','service'],
+  ['High seated disconnect volume','service'],
+  ['Beta telemetry unavailable','telemetry'],
   ['Inbox delivery failures', 'service'],
   ['Email delivery failures', 'service'],
   ['Email analytics stale', 'telemetry'],
@@ -12,6 +16,7 @@ const categories = new Map([
   ['Wallet reconciliation mismatch', 'wallet'],
   ['Wallet operation pending over five minutes', 'wallet'],
   ['Projected budget exceeded', 'budget'],
+  ['Hosting forecast spike','budget'],
   ['Cloudflare billing missing or stale', 'telemetry'],
   ['Telemetry missing or idle', 'telemetry'],
   ['Invocation volume spike', 'telemetry'],

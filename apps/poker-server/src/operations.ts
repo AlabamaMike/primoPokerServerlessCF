@@ -1,3 +1,4 @@
+import {betaAlerts,costSpike} from './beta-alerts';
 import { mailReport } from './mail-report';
 import { sendWallet } from '@primo-poker/persistence';
 import {
@@ -247,6 +248,22 @@ export async function report(
     alerts.push('Wallet reconciliation mismatch');
   if (data.pending) alerts.push('Wallet operation pending over five minutes');
   const hour = Math.floor(now / H);
+  // Read only the previous full UTC hour. Missing telemetry must not prevent
+  // financial checks, recovery monitoring or snapshot publication.
+  try {
+    const directory=env.LOBBY_COORDINATOR.get(env.LOBBY_COORDINATOR.idFromName('main-lobby'));
+    const [baseline,auth,response]=await Promise.all([
+      db.prepare(`SELECT count(value) samples,avg(value) average FROM
+        (SELECT json_extract(summary,'$.forecast') value FROM ops_snapshot WHERE hour>=? AND hour<?)`)
+        .bind(Math.max(hour-24,start/H),Math.min(hour,to.getTime()/H)).first<{samples:number;average:number|null}>(),
+      db.prepare("SELECT workload,sum(calls) calls FROM ops_hour WHERE hour=? AND workload LIKE 'api.auth.%' GROUP BY workload")
+        .bind(hour-1).all<{workload:string;calls:number}>(),
+      directory.fetch('https://internal/staff/seat-health',{method:'POST'})
+    ]);
+    if(costSpike(costs.forecast,baseline,policy.spike))alerts.push('Hosting forecast spike');
+    if(!response.ok)throw Error('Seat telemetry unavailable');
+    alerts.push(...betaAlerts(auth.results,await response.json<{connections:number;disconnects:number}|null>()));
+  }catch{ alerts.push('Beta telemetry unavailable') }
   const latest = recent.results[0];
   const prev = recent.results.find(r => r.hour === hour - 1);
   const history = recent.results.filter(r => r.hour < hour - 1);

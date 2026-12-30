@@ -99,11 +99,11 @@ export function platformReport(sql: SqlStorage, now = Date.now(), month?: string
     const first = Date.parse(month + '-01T00:00:00Z');
     const next = new Date(first);
     next.setUTCMonth(next.getUTCMonth() + 1);
-    if (first / 86400000 >= since)
+    if (first / 86400000 >= Math.floor(now / 86400000)-89)
       activePlayers = sql
         .exec<{
           n: number;
-        }>('SELECT count(DISTINCT player) n FROM breakdown WHERE day>=? AND day<?', first / 86400000, next.getTime() / 86400000)
+        }>('SELECT count(DISTINCT player) n FROM dealt WHERE played>=? AND played<?', first, next.getTime())
         .one().n;
   }
   return { rooms, hands, events, activePlayers };

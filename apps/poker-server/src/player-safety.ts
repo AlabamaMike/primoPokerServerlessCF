@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { cases, success, failure } from './cases';
 import { digest } from './mfa';
 import { loginLimit } from './auth-limit';
-type Env = MailEnv & InboxEnv & { JWT_SECRET: string; GAME_TABLES: DurableObjectNamespace };
+type Env = MailEnv & InboxEnv & { VERSION?:string; JWT_SECRET: string; GAME_TABLES: DurableObjectNamespace };
 const random = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, '0')).join(
     ''
@@ -205,6 +205,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
   );
   if (!valid || !payload) return denied();
   const id = payload.userId;
+  if(path==='feedback')return post?cases(db,req,id,undefined,false,undefined,env.VERSION??'local'):failure(405,'Method not allowed');
   if(path==='clubs'||path.startsWith('clubs/'))return clubRoute(req,env,id,ctx);
   if (/^notifications(\/|$)/.test(path)) return inboxRoute(req, env, id, ctx);
   if (/^cases(\/[^/]+)?$/.test(path)) return cases(db, req, id);

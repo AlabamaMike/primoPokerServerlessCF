@@ -1,3 +1,4 @@
+import {analytics,range,isoDay} from './analytics';
 import {launchAdmin} from './launch-admin';
 import {readLaunch} from '@primo-poker/persistence';
 import { rehearse } from './restore-rehearsal';
@@ -115,6 +116,14 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     await log(action, target, 'denied').run();
     return fail(403, 'Insufficient permission or protected target');
   };
+  if(path==='analytics'){
+    if(role!=='admin')return denied(path,'');
+    if(!get)return fail(405,'Read only');
+    const dates=range(url.searchParams,now);
+    if(!dates)return fail(400,'Choose up to 31 UTC dates within the last 60 days');
+    await log(path,isoDay(dates.from)+'/'+isoDay(dates.to)).run();
+    return ok(await analytics(env,dates.from,dates.to,now));
+  }
   if(path==='launch')return role==='admin'?launchAdmin(request,env,actor,log):denied(path,'');
   const directory = async (kind: string, id = filter) => {
     const ns = env.LOBBY_COORDINATOR;

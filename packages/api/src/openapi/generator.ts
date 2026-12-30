@@ -153,7 +153,9 @@ export class OpenAPIGenerator {
 
     if (schema instanceof z.ZodNumber) {
       return {
-        type: 'number',
+        type: schema.isInt ? 'integer' : 'number',
+        ...(schema.minValue !== null ? { minimum: schema.minValue } : {}),
+        ...(schema.maxValue !== null ? { maximum: schema.maxValue } : {}),
         ...(schema.isInt ? { format: 'int32' } : {})
       };
     }

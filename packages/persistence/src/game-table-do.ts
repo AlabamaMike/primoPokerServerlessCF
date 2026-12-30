@@ -1,3 +1,4 @@
+import { seatHour, type SeatHour } from './seat-telemetry'
 import {admitSeat, launchError, readLaunch, type LaunchFeature} from './launch'
 import { sealCards } from './replay-cards'
 import {chatAllowed} from './safety'
@@ -55,6 +56,7 @@ export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
   holdId?: string
   waiting?: boolean
   leaving?: boolean
+  waitingSince?: number
   disconnectAt?: number
   idleUntil?: number
   socketId?: string
@@ -62,6 +64,7 @@ export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
 }
 
 export interface GameTableState {
+  seatHour?:SeatHour
   replayCards?: Record<string, Record<string, string>>
   clubId?: string
   clubClosed?: boolean
@@ -152,12 +155,12 @@ export class GameTableDurableObject {
       handNumber: t.handNumber, tableCount: event?.tables.length ?? 1,
       startsAt: event?.startsAt,
     }
-    const key = JSON.stringify(summary) + online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated, event.paused, event.waitlisted, event.tables, t.game?.deadline, t.tournament?.boards?.map(b => b.game?.deadline)]) : '')
+    const key = JSON.stringify([summary, t.seatHour]) + online.join(',') + (event ? JSON.stringify([event.status, event.entrants, event.handNumber, event.eliminated, event.paused, event.waitlisted, event.tables, t.game?.deadline, t.tournament?.boards?.map(b => b.game?.deadline)]) : '')
     if (!t.results?.length && key === this.lastOnline && !t.retryActivity) return
     try {
       const response = await ns.get(ns.idFromName('main-lobby')).fetch('http://internal/activity', {
         method: 'PUT',
-        body: JSON.stringify({ room: t.tableId, online, event, summary, results: t.results ?? [] }),
+        body: JSON.stringify({ room: t.tableId, online, event, summary, telemetry:t.seatHour, results: t.results ?? [] }),
       })
       if (!response.ok) throw Error('Activity unavailable')
       if(t.clubId){
@@ -381,11 +384,16 @@ export class GameTableDurableObject {
     if(!seat)await freeSlot()
     delete t.pending
     if (seat) {
+      if(!t.tournament){
+        seat.waitingSince=Date.now()
+        seatHour(t).joins++
+      }
       t.players.set(seat.id, seat)
       if (t.tournament?.waitlist) t.tournament.waitlist = t.tournament.waitlist.filter(w => w.id !== seat.id)
       t.spectators.delete(seat.id)
       t.seatReservations.delete(seat.position!.seat)
     } else {
+      if(t.players.get(op.playerId)?.waitingSince!=null)seatHour(t).abandoned++
       t.players.delete(op.playerId)
     }
     await this.save()
@@ -606,6 +614,7 @@ export class GameTableDurableObject {
       action = 'call'
     const error = act(t, id, action, amount, automatic)
     if (error) return failure(error)
+    if (automatic && action==='fold') seatHour(this.state).autoFolds++
     if (b) saveBoard(b, t)
     const p = t.players.get(id)!
     if (!t.tournament && !automatic && !p.socketId && !p.disconnectAt) p.idleUntil = Date.now() + idle
@@ -762,7 +771,21 @@ export class GameTableDurableObject {
     const canDeal = !pause && !t.drain && (!t.tournament || prepareTournamentHand(t))
     if (t.tournament?.boards) return this.tournamentRound(canDeal,previous)
     const started = canDeal && !t.nextHand && startHand(t)
-    if (started) await this.captureCards(t)
+    if (started) {
+      if(!t.tournament){
+        const now=Date.now(), counts=seatHour(t,now)
+        counts.capacity+=t.config.maxPlayers
+        for(const p of t.players.values())if(!p.waiting && p.holeCards.length){
+          counts.occupied++
+          if(p.waitingSince!=null){
+            counts.dealt++
+            counts.waitMs+=Math.max(0,now-p.waitingSince)
+            delete p.waitingSince
+          }
+        }
+      }
+      await this.captureCards(t)
+    }
     await this.save()
     if (started) {
       this.broadcast('game_started', { ...t.game, players: this.players() })
@@ -1330,6 +1353,11 @@ export class GameTableDurableObject {
     ws.serializeAttachment({ playerId, username, socketId, sessionId,tableNumber })
     this.durableObjectState.acceptWebSocket(ws)
     if (p) {
+      if(!existing.length){
+        const counts=seatHour(t)
+        counts.connections++
+        if(p.disconnectAt)counts.reconnects++
+      }
       p.socketIds = [...existing.map(s => s.info.socketId), socketId]
       p.socketId = socketId
       delete p.disconnectAt
@@ -1364,6 +1392,7 @@ export class GameTableDurableObject {
         return
       }
       if (p && !p.leaving) {
+        seatHour(t).disconnects++
         delete p.socketIds
         delete p.socketId
         p.disconnectAt = Date.now() + grace

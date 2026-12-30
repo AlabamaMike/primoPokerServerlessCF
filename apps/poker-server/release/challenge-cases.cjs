@@ -28,6 +28,10 @@ module.exports = async function challengeCases({ api, extraUser, spec }) {
     chosen = { title: 'regular', frame: 'ember' };
   const peer = 'profiles/' + b.id;
   const empty = await board(b);
+  const start = await api('engagement',b.token);
+  assert.equal(start.recent.hands,0);
+  assert.equal(start.suggestion,'explore_tables');
+  assert.equal((await api('engagement/recap',b.token,{},409)).code,'NO_RECENT_ACTIVITY');
   assert.equal(empty.stars, 0);
   assert.deepEqual(empty.inventory, []);
   assert(
@@ -119,6 +123,7 @@ module.exports = async function challengeCases({ api, extraUser, spec }) {
     notices.filter(i => i.detail.challengeCompletions?.some(x => x.id === 'daily-deal')).length,
     1
   );
+  await require('./engagement-cases.cjs')({api,spec,a,b});
   assert.equal((await api('wallet/balance', b.token)).balance, 10002);
   assert.equal((await api('wallet/balance', a.token)).balance, 9998);
   assert.equal((await api('players/me/progression', b.token)).xp, 20);

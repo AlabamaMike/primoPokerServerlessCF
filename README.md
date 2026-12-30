@@ -1,5 +1,7 @@
 # 🃏 Primo Poker Server - Enterprise-Grade Serverless Poker Platform
 
+[Phase 7 backend roadmap](PHASE_7_ROADMAP.md)
+
 <div align="center">
   
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)

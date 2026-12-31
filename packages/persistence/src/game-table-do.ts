@@ -311,9 +311,15 @@ export class GameTableDurableObject {
       await this.changed()
     // If the process lost a socket without delivering a close event, start
     // grace once. Normal hibernation retains sockets and their attachments.
-    const sockets = this.sockets()
+    // A spectator burst must not deserialize every viewer for each sync.
+    // Older connections have no tags. Fall back before declaring a seat lost.
+    let legacy: ReturnType<typeof this.sockets> | undefined
     for (const p of t.players.values()) {
-      if (p.socketId && !p.leaving && !sockets.some(x => x.info.socketId === p.socketId)) {
+      if (!p.socketId || p.leaving) continue
+      const tagged = this.durableObjectState.getWebSockets('seat:' + p.id)
+      if (tagged.some(ws => ws.readyState === 1 && ws.deserializeAttachment()?.socketId === p.socketId)) continue
+      const sockets = legacy ??= this.sockets()
+      if (!sockets.some(x => x.info.socketId === p.socketId)) {
         const other = sockets.find(x => x.info.playerId === p.id)
         if (other) p.socketId = other.info.socketId
         else {
@@ -1503,7 +1509,7 @@ export class GameTableDurableObject {
     }
     const socketId = crypto.randomUUID()
     ws.serializeAttachment({ playerId, username, socketId, sessionId,tableNumber })
-    this.durableObjectState.acceptWebSocket(ws)
+    this.durableObjectState.acceptWebSocket(ws, ['seat:' + playerId])
     if (p) {
       if(!existing.length){
         const counts=seatHour(t)
@@ -1585,11 +1591,11 @@ export class GameTableDurableObject {
       }
       info.messages=(info.messages ?? 0)+1
       if(info.messages>60)return rejectFrame(1008,'Message rate exceeded')
-      ws.serializeAttachment(info)
       let event
       try {
         event = JSON.parse(message)
       } catch {
+        ws.serializeAttachment(info)
         if(await this.load()) this.send(ws,'error',{error:'Invalid JSON'})
         return
       }
@@ -1597,14 +1603,15 @@ export class GameTableDurableObject {
       if (sync) {
         info.syncs=(info.syncs??0)+1
         if(info.syncs>10)return rejectFrame(1008,'Sync rate exceeded')
-        ws.serializeAttachment(info)
       }
+      ws.serializeAttachment(info)
       if (!(await this.load())) return
       await this.due()
       if(this.state.clubUsage)this.state.clubUsage.socketMessages++
       if (!this.authorized(info)) return ws.close(1008, 'Seat expired')
       const { playerId: id, username } = info
       const t = this.state
+      const checkingAt = Date.now()
       // Recheck existing connections even when the presence index missed
       // a tab. Reject restricted inputs before any player action or chat.
       if (this.env.DB) {
@@ -1656,17 +1663,23 @@ export class GameTableDurableObject {
         case 'request_state_sync': {
           // A fresh connection always gets its own full snapshot and private
           // cards. Only the same socket can confirm an unchanged snapshot.
+          const profile = this.env.ENVIRONMENT === 'staging' && data.profile === true
+            ? { queueMs: now - receivedAt, loadMs: checkingAt - now, sessionMs: Date.now() - checkingAt }
+            : undefined
           if (data.compact === true && info.synced !== undefined &&
               info.synced === t.lobbyRevision && data.knownVersion === t.lobbyRevision)
             return this.send(ws,'state_sync_response',{currentVersion:t.lobbyRevision,
-              syncResult:{type:'unchanged'}})
-          info.synced=t.lobbyRevision
-          ws.serializeAttachment(info)
+              profile, syncResult:{type:'unchanged'}})
+          if (info.synced !== t.lobbyRevision) {
+            info.synced=t.lobbyRevision
+            ws.serializeAttachment(info)
+          }
           const view = this.view(id,this.selection(info))
           this.privateCards(ws, id)
           this.send(ws, 'seat_availability_bulk', { seats: this.seats(boardState(t, t.tournament?.boards?.[this.selection(info)-1])) })
           return this.send(ws, 'state_sync_response', {
             tableState: view,
+            profile,
             isPlayer: t.players.has(id),
             isSpectator: t.spectators.has(id),
             currentVersion: t.lobbyRevision,

@@ -1,6 +1,6 @@
 # Phase 8 backend roadmap — Public launch and growth
 
-[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8A through 8E are live. 8E.1 stabilizes integration before 8F.** The public rollout decision remains with the operator.
+[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8A through 8E.1 are live. 8F is in verification.** The public rollout decision remains with the operator.
 
 | Phase | Milestone | Priority | Status |
 | --- | --- | --- | --- |
@@ -9,8 +9,8 @@
 | [8C](#8c) | Player acquisition and referrals | High | Complete |
 | [8D](#8d) | Social gaming and community | Medium | Complete |
 | [8E](#8e) | Virtual economy and monetization | Medium | Complete |
-| [8E.1](#8e1) | Frontend integration stabilization | High | In verification |
-| [8F](#8f) | High-concurrency scaling and cost optimization | High | Next |
+| [8E.1](#8e1) | Frontend integration stabilization | High | Complete |
+| [8F](#8f) | High-concurrency scaling and cost optimization | High | In verification |
 
 ## Delivery and launch decisions
 
@@ -92,6 +92,8 @@ Plan a cosmetic marketplace, premium memberships, tournament tickets, promotiona
 
 ### Frontend integration stabilization
 
+**Released** — [PR #243](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/243) shipped Worker `be53aade199b` after [staging acceptance](https://github.com/AlabamaMike/primoPokerServerlessCF/actions/runs/53003177947). [PR #244](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/244) clarified signup precedence and statistics without changing the Worker.
+
 [Integration guide](apps/poker-server/release/phase-8e1.md) · Verify community eviction, viewer denials, signup field errors, reward claims and ticket refusals. Preserve match receipts across cash-outs, report live seat deadlines separately and distinguish membership from password protection.
 
 **Acceptance** — Exercise both timely and missed arrivals, wallet conservation, pause and replay behavior, and REST and socket responses before advancing to 8F.
@@ -99,6 +101,8 @@ Plan a cosmetic marketplace, premium memberships, tournament tickets, promotiona
 ## 8F
 
 ### High-concurrency scaling and cost optimization
+
+**In verification** — [Measurement and release guide](apps/poker-server/release/phase-8f.md). The 24-hour proof, staging checks and production health checks must pass before marking this phase complete. Admission limits stay unchanged.
 
 **Follow-up from 8A** — Profile full-state synchronization latency before increasing capacity. The staged 200-socket run conserved chips and closed cleanly, but full sync p95 reached 9,058 ms across 300 requests. Compact sync p95 was 641 ms. A repeat from a separate client on the same staging build measured 602 ms full and 584 ms compact, with no unplanned disconnects in either run. Measure both separately and record client location and sample coverage.
 

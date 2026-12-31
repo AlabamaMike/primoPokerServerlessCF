@@ -8,6 +8,12 @@ const origin = 'https://primo-poker-server-staging.alabamamike.workers.dev';
 const proxy = process.env.HTTPS_PROXY;
 const agent = proxy ? new HttpsProxyAgent(proxy) : undefined;
 const active = process.argv[2] === 'active';
+const usage = { http: 0, connections: 0, frames: 0, pings: 0 };
+const edges = new Set();
+const recordEdge = value => {
+  const colo = value?.match(/-([A-Z]{3})$/)?.[1];
+  if (colo) edges.add(colo);
+};
 const clients = [],
   rooms = [];
 const totals = {};
@@ -45,6 +51,7 @@ async function parallel(items, limit, fn) {
   if (error) throw error;
 }
 async function api(path, user, body) {
+  usage.http++;
   const r = await fetch(origin + '/api/' + path, {
     method: body ? 'POST' : 'GET',
     redirect: 'error',
@@ -55,6 +62,7 @@ async function api(path, user, body) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(25000),
   });
+  recordEdge(r.headers.get('cf-ray'));
   check(r.ok, 'HTTP ' + r.status + ' ' + path.split('/')[0]);
   const result = await r.json();
   check(result.success, 'Response rejected');
@@ -107,24 +115,30 @@ function expect(user, type, send) {
     }, 20000);
     socket.on('message', read);
     socket.once('close', closed);
+    if (send) usage.frames++;
     if (send) socket.send(typeof send === 'string' ? send : JSON.stringify(send));
   });
 }
 async function connect(user, reconnect = false) {
   const start = Date.now(),
     room = user.room;
+  usage.connections++;
   const ws = (user.ws = new WebSocket(
     origin.replace('https', 'wss') + '/?tableId=' + room.id + '&token=' + user.token,
     { agent, handshakeTimeout: 18000 }
   ));
+  ws.once('upgrade', r => recordEdge(r.headers['cf-ray']));
   ws.on('error', () => {});
   ws.on('close', code => {
     if (!ws.expectedClose && user.ws === ws) losses[code] = (losses[code] ?? 0) + 1;
   });
   ws.on('message', raw => {
-    if (raw.toString() === 'pong') return;
+    if (raw.toString() === 'pong') { user.pong = Date.now(); return; }
     const m = JSON.parse(raw);
-    if (active && m.type === 'hand_complete') room.completed.add(m.payload.gameId);
+    if (m.type === 'hand_complete') {
+      if (user === room.group[0] && room.completed.has(m.payload.gameId) && !active) room.duplicate = true;
+      if (active || user === room.group[0]) room.completed.add(m.payload.gameId);
+    }
     if (m.type === 'hole_cards' && !user.seated) user.leak = true;
   });
   const { payload } = await expect(user, 'connection_established');
@@ -145,16 +159,16 @@ async function sync(user, compact = false, knownVersion) {
   collect(compact ? 'compact' : 'sync', start);
   return { p, bytes };
 }
-async function addRoom() {
+async function addRoom(size = active ? 2 : 20) {
   const group = [];
-  await parallel(Array.from({ length: active ? 2 : 20 }), 5, async () => {
+  await parallel(Array.from({ length: size }), 5, async () => {
     const username = 'perf' + randomUUID().replaceAll('-', '').slice(0, 13);
     const reg = await api('auth/register', null, {
       username,
       email: username + '@example.invalid',
       password: randomUUID() + 'aA1!',
     });
-    const u = { id: reg.user.id, token: reg.tokens.accessToken };
+    const u = { id: reg.user.id, token: reg.tokens.accessToken, refresh: reg.tokens.refreshToken };
     group.push(u);
     clients.push(u);
   });
@@ -176,6 +190,7 @@ async function addRoom() {
     u.room = room;
     await connect(u);
   });
+  return room;
 }
 async function exercise(room) {
   const pair = room.group.slice(0, 2);
@@ -398,7 +413,8 @@ async function main() {
     check(!failed, 'Logout failure');
   }
 }
-main()
+module.exports = { api, check, parallel, expect, connect, addRoom, clients, rooms, losses, usage, edges, origin };
+if (require.main === module) main()
   .then(() => process.exit(0))
   .catch(e => {
     console.error(

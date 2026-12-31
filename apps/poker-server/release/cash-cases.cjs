@@ -470,6 +470,28 @@ module.exports = function register(test, engine) {
       assert.equal(next.communityCards.length, [0, 3, 3, 4, 4, 5, 5][turn - 1]);
     }
   });
+  test('tagged seat recovery avoids decoding viewers and falls back for pre-upgrade sockets', async () => {
+    const state = memoryObject(), t = table(100, 100);
+    Object.assign(t.config, { id: t.tableId, gameType: 'texas_holdem', maxPlayers: 2 });
+    Object.assign(t, { spectators: [], seatReservations: [], createdAt: Date.now(), lobbyRevision: 1 });
+    t.players.get('0').socketId = 'seat-token';
+    await state.storage.put('tableState', t);
+    const seat = { readyState: 1, deserializeAttachment: () => ({ playerId: '0', socketId: 'seat-token' }) };
+    let reads = 0;
+    const viewer = { readyState: 1, deserializeAttachment: () => { reads++; return { playerId: 's' } } };
+    for (const tagged of [true, false]) {
+      state.getWebSockets = tag => tag ? (tagged && tag==='seat:0' ? [seat] : []) : [seat, ...Array(100).fill(viewer)];
+      const room = new engine.exports.GameTableDurableObject(state, {});
+      assert(await room.load());
+      assert.equal(reads,tagged ? 0 : 100);
+      assert.equal(room.state.players.get('0').disconnectAt, undefined);
+    }
+    state.getWebSockets = () => [];
+    const empty = new engine.exports.GameTableDurableObject(state, {});
+    assert(await empty.load());
+    assert(empty.state.players.get('0').disconnectAt > Date.now());
+  });
+
   test('a busted socket receives the final state and can sync after reloading the object', async () => {
     const state = memoryObject();
     const t = table(20, 20);
@@ -532,7 +554,9 @@ module.exports = function register(test, engine) {
     assert.equal(received.at(-1).payload.isSpectator, true);
     assert.equal(received.at(-1).payload.isPlayer, false);
     const knownVersion=received.at(-1).payload.currentVersion;
-    await restart().webSocketMessage(ws,JSON.stringify({type:'request_state_sync',payload:{compact:true,knownVersion}}));
+    assert(!received.at(-1).payload.profile);
+    await restart().webSocketMessage(ws,JSON.stringify({type:'request_state_sync',payload:{compact:true,knownVersion,profile:true}}));
+    assert(!received.at(-1).payload.profile);
     assert.equal(received.at(-1).payload.syncResult.type,'unchanged');
     assert(!received.at(-1).payload.tableState);
     let closed;

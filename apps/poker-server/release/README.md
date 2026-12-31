@@ -2,6 +2,8 @@
 
 [Phase 8A launch operations](phase-8a.md) covers Live Health, verified staff email, daily summaries, regression alerts and wallet containment.
 
+[Phase 8F capacity and hosting costs](phase-8f.md) covers compact state synchronization, the staging workload, spending controls and per-player economics.
+
 [Phase 8E.1 integration changes](phase-8e1.md) covers live seat checks, password prompts, viewer permissions and stable registration and reward errors.
 
 [Phase 8D community games](phase-8d.md) covers invitation tickets, home games, time zones, club competitions and spectator briefings.

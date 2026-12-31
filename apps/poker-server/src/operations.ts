@@ -164,6 +164,7 @@ export async function report(
   if (policy.month !== month) {
     policy.month = month;
     policy.invoice = null;
+    delete policy.netRevenueUSD;
   }
   const meters: Meter[] = provider.results.map(r => ({ ...r, usage: JSON.parse(r.usage) }));
   // The allowance is shared across the account. Use one count per submitted

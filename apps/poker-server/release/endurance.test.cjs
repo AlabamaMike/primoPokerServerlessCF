@@ -1,0 +1,100 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { plan, budget, latency, verify, minute, summarize } = require('./endurance-policy.cjs');
+const sha = 'e'.repeat(64),
+  run = '25',
+  now = Date.now();
+function evidence() {
+  return Array.from({ length: 9 }, (_, i) => {
+    const role = i < 5 ? 'load' : 'probe',
+      seq = i < 5 ? i : i - 5;
+    const p = plan(role),
+      end = now - ((4 - seq) * 288 + 1) * minute;
+    const rounds = p.load ? 21 : 20;
+    const n = p.tables * rounds;
+    const stats = {
+      full: { n: p.sockets, p95: 321 },
+      compactFull: { n: p.sockets, p95: 255 },
+      unchanged: { n: p.sockets, p95: 191 },
+    };
+    const usage = {
+      http: p.sockets * 10,
+      connections: p.sockets + rounds,
+      frames: p.sockets * 38,
+      pings: p.sockets * 750,
+    };
+    return {
+      id: role + '-' + (seq + 1),
+      sha,
+      run,
+      start: end - p.duration,
+      end,
+      location: { country: 'US', edges: ['LAX'] },
+      sockets: p.sockets,
+      fundedTables: p.tables,
+      fundedSeats: p.tables,
+      spectators: p.tables * 4,
+      peakFundedSeats: p.tables * 2,
+      unplannedCloses: 0,
+      walletChecks: p.tables * 2,
+      logouts: p.sockets,
+      hands: n,
+      payouts: n,
+      ramp: (p.load ? [20, 40, 100, 200] : [1]).map(tables => ({
+        tables,
+        fundedSeats: tables,
+        spectators: 4 * tables,
+        sockets: 5 * tables,
+        stats,
+      })),
+      usage,
+      estimatedUSD: budget(role, usage),
+      maxPulseGapMs: 25500,
+      timings: { ...stats, payout: { n, p95: 300 }, reconnect: { n: rounds, p95: 450 } },
+    };
+  });
+}
+test('continuous coverage merges staggered loads without counting probe time or doubling overlaps', () => {
+  const ok = verify(evidence().reverse(), sha, run, now);
+  assert.equal(ok.hours, 1462 / 60);
+  assert.equal(ok.hands, 21080);
+  assert(ok.estimatedUSD > 30 && ok.estimatedUSD < 50);
+});
+test('rejects partial, drifted, slow, gapped, unbalanced or over-budget reports', () => {
+  for (const breakIt of [
+    r => r.pop(),
+    r => (r[0].id = 'load-2'),
+    r => (r[1].sha = 'old'),
+    r => (r[2].run = 'other'),
+    r => r[3].end--,
+    r => {
+      r[1].start += 23 * minute;
+      r[1].end += 23 * minute;
+    },
+    r => r[1].sockets--,
+    r => r[8].logouts--,
+    r => r[1].spectators++,
+    r => r[4].peakFundedSeats--,
+    r => r[0].hands--,
+    r => r[4].payouts--,
+    r => r[3].walletChecks--,
+    r => r[2].unplannedCloses++,
+    r => (r[3].timings.full.p95 = 9058),
+    r => (r[3].timings.unchanged.n = 0),
+    r => r[2].ramp.pop(),
+    r => (r[4].usage.http = 150000),
+    r => (r[2].maxPulseGapMs = 92000),
+    r => (r[3].location.edges = []),
+  ]) {
+    const r = evidence();
+    breakIt(r);
+    assert.throws(() => verify(r, sha, run, now), String(breakIt));
+  }
+  assert.throws(() => budget('probe', { http: Infinity }));
+  assert.throws(() => verify(evidence(), sha, run, now + 24 * 60 * minute));
+});
+test('nearest-rank latency metrics preserve individual sample counts and tails', () => {
+  const values = Array.from({ length: 100 }, (_, i) => 100 - i);
+  assert.deepEqual(summarize({ hot: values }).hot, { n: 100, p50: 50, p95: 95, p99: 99, max: 100 });
+  assert.throws(() => latency({}, 100));
+});

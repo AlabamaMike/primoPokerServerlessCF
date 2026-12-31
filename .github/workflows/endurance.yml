@@ -1,0 +1,43 @@
+name: Phase 8F staging client
+on:
+  workflow_call:
+    inputs:
+      client:
+        required: true
+        type: string
+      digest:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sample:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    defaults:
+      run:
+        working-directory: apps/poker-server/release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --workspaces=false --omit=dev
+      - name: Exercise the staging Worker
+        env:
+          CLIENT: ${{ inputs.client }}
+          DIGEST: ${{ inputs.digest }}
+          GH_READ: ${{ github.token }}
+        run: |
+          ulimit -n 4096
+          node endurance.cjs "$CLIENT" "$DIGEST"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: endurance-${{ inputs.client }}
+          path: apps/poker-server/release/${{ inputs.client }}.json
+          if-no-files-found: error
+          overwrite: true

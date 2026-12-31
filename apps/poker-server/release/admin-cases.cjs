@@ -254,6 +254,9 @@ module.exports = async function adminCases(
     assert(!opsReport.alerts.includes("Beta telemetry unavailable"));
     assert.deepEqual(opsReport.costs.activeScenarios.map(x=>x.players),[100,500,1000,10000]);
     assert(opsReport.costs.inbox.volumes.service>=1)
+    assert.equal(opsReport.costs.playerEconomics.activePlayers,opsReport.costs.activePlayers);
+    assert.equal(opsReport.costs.playerEconomics.netRevenueUSD,opsReport.costs.policy.netRevenueUSD??null);
+    await staff('operations/policy',admin,{...opsReport.costs.policy,netRevenueUSD:1.005},400);
     assert.equal(opsReport.readiness.wallet,true);
     assert.equal(opsReport.readiness.games,true);
     if(ops.hostname!=='127.0.0.1')assert.equal(opsReport.readiness.backups,true);

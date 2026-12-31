@@ -244,7 +244,8 @@ module.exports = function register(test, engine) {
   function memoryObject() {
     const db = new Map();
     const storage = {
-      get: async key => structuredClone(db.get(key)),
+      get: async key => structuredClone(Array.isArray(key)
+        ? new Map(key.filter(k => db.has(k)).map(k => [k,db.get(k)])) : db.get(key)),
       list: async ({ prefix, startAfter = '', limit }) => structuredClone(new Map(
         [...db].filter(([key]) => key.startsWith(prefix) && key > startAfter).sort().slice(0, limit)
       )),
@@ -278,7 +279,16 @@ module.exports = function register(test, engine) {
       assert.equal(ledger.transactions.length,2);
       assert.equal(ledger.transactions.at(-1).id,tx);
     }
-    assert.deepEqual(await state.storage.get('promotion-total:SPRING'),{count:1,welcome:500,bonus:100});
+    const totals=(await (await send({action:'totals',codes:['SPRING','FALL']})).json()).data;
+    assert.deepEqual({...totals.SPRING},{count:1,welcome:500,bonus:100});
+    assert.deepEqual({...totals.FALL},{count:0,welcome:0,bonus:0});
+    assert.equal((await send({action:'totals',codes:Array(51).fill('BAD')})).status,400);
+    assert.equal((await send({action:'totals',codes:['!']})).status,400);
+    assert.equal((await wallet().fetch(new Request('https://wallet/wallet/promotions'))).status,405);
+    for(const invalid of [{player:0},{sponsor:'no'},{campaign:null},{bonus:-1},{welcome:2001},{welcome:0},{bonus:1.5}])
+      assert.equal((await send({...input,...invalid})).status,400);
+    const direct=await (await send({...input,player:crypto.randomUUID(),sponsor:null,bonus:0})).json();
+    assert(direct.data.welcomeTx&&!direct.data.bonusTx);
   });
   test('staff wallet receipts survive a restart and preserve rejected debits', async () => {
     const { WalletManagerDurableObject, sendWallet } = engine.exports;

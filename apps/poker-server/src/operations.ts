@@ -35,6 +35,7 @@ type Platform = {
   events: EventDay[];
 };
 type Finance = {
+  guard?: {incident:string|null;first:number|null};
   history?: { anomalies: number };
   invalid: number;
   discrepancies: number;
@@ -52,6 +53,16 @@ async function liveData(env: StaffEnv, actor: string, month?: string) {
     if (!response.ok) throw Error('Unavailable');
     return response.json<T>();
   };
+  async function reconciliation(){
+    const probe=()=>read<{data:Finance}>(sendWallet(wallet,new Request('https://wallet/wallet/staff',{
+      method:'POST',body:JSON.stringify({actor,id:crypto.randomUUID(),action:'reconcile'})
+    }),env));
+    const first=await probe();
+    // Only a second, independent signed inspection can confirm the first observation.
+    if(actor==='scheduled-reconciliation'&&first.data.guard?.first&&!first.data.guard.incident)
+      return probe().catch(()=>first);
+    return first;
+  }
   const [live, platform, chips, pending] = await Promise.all([
     read<Live>(directory.fetch('https://internal/monitor')).catch(() => null),
     read<Platform>(
@@ -60,16 +71,7 @@ async function liveData(env: StaffEnv, actor: string, month?: string) {
         body: JSON.stringify({ kind: 'operations', month }),
       })
     ).catch(() => null),
-    read<{ data: Finance }>(
-      sendWallet(
-        wallet,
-        new Request('https://wallet/wallet/staff', {
-          method: 'POST',
-          body: JSON.stringify({ actor, id: crypto.randomUUID(), action: 'reconcile' }),
-        }),
-        env
-      )
-    ).catch(() => null),
+    reconciliation().catch(() => null),
     env.DB.prepare("SELECT count(*) n FROM staff_audit WHERE outcome='pending' AND created<?")
       .bind(Date.now() - 300000)
       .first<number>('n'),
@@ -245,7 +247,8 @@ export async function report(
   if (!data.finance) alerts.push('Wallet unavailable');
   if (data.live?.staleTournaments) alerts.push('Tournament progression stalled');
   if (data.platform?.rooms.stalledRooms) alerts.push('Check inactive running tables');
-  if (data.finance?.history?.anomalies || data.finance?.discrepancies || data.finance?.invalid)
+  if (data.finance?.guard?.incident) alerts.push('Wallet safety hold active');
+  if (data.finance?.history?.anomalies || (data.finance && data.finance.gross!==data.finance.available+data.finance.held) || data.finance?.discrepancies || data.finance?.invalid)
     alerts.push('Wallet reconciliation mismatch');
   if (data.pending) alerts.push('Wallet operation pending over five minutes');
   const hour = Math.floor(now / H);
@@ -305,7 +308,7 @@ export async function report(
     alerts,
     recovery,
     readiness: {
-      wallet: !!data.finance && data.finance.history?.anomalies === 0 &&
+      wallet: !!data.finance && !data.finance.guard?.incident && data.finance.history?.anomalies === 0 &&
         data.finance.discrepancies === 0 && data.finance.invalid === 0 && data.pending === 0 &&
         data.finance.gross === data.finance.available + data.finance.held,
       games: data.live?.staleTournaments === 0 && data.platform?.rooms.stalledRooms === 0,

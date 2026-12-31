@@ -50,6 +50,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     '0026_launch_review.sql',
     '0027_acquisition.sql',
     '0028_community.sql',
+    '0029_staff_delivery.sql',
   ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
@@ -76,6 +77,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     'ops_hour',
     'ops_meter',
     'ops_snapshot',
+    'ops_contacts','ops_dispatch',
     'ops_policy',
     'support_cases',
     'case_events',

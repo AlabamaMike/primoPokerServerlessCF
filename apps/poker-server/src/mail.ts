@@ -92,7 +92,7 @@ export function mime(to: string, m: ReturnType<typeof template>) {
     '',
   ].join('\r\n');
 }
-async function track(db: D1Database, kind: Kind, outcome: string) {
+export async function track(db: D1Database, kind: Kind | 'staff', outcome: string) {
   const now = Date.now();
   await db
     .prepare(

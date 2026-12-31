@@ -25,6 +25,8 @@ async function checkSecurity(environment) {
     check(staff, '/api/wallet', 404),
     check(staff, '/api/admin/launch-review', 401),
     check(staff, '/api/admin/operations/live', 401),
+    check(staff, '/api/admin/operations/control', 401),
+    check(player, '/api/admin/operations/control', 404),
     check(player, '/api/admin/operations/live', 404),
     check(staff, '/api/admin/acquisition', 401),
     check(player, '/api/admin/acquisition', 404),

@@ -223,6 +223,36 @@ function healthView(r,day){
  if(r.live?.staleTournaments)alertLine('Stalled tournaments · '+count(r.live.staleTournaments));
  cards(out,{'Players online':count(r.live?.onlinePlayers),'Hands in last hour':count(r.live?.handsLastHour),
    'Running tournaments':count(r.live?.runningTournaments),'Financial freeze':r.financialFreeze?'Active':'Off'});
+ const safety=r.safety;
+ const control=async body=>{
+   await api('admin/operations/control',body);
+   if(tab==='Live Health')await refresh()
+ };
+ out.append(node('h2','Wallet safety hold'));
+ if(!safety.hold)alertLine('Wallet unavailable. Safety hold status unknown.');
+ else if(safety.hold.incident){
+   alertLine('New funding is suspended since '+when(safety.hold.since)+'. Settlements and refunds remain available.');
+   out.append(button('Review release',async()=>{
+     const reason=prompt('Record remediation and the reason to release this hold.');
+     if(!reason)return;
+     if(reason.trim().length<5)throw Error('Enter at least five characters.');
+     if(confirm('Recheck the live wallet and release this hold only if it reconciles?'))
+       await control({action:'release',incident:safety.hold.incident,reason:reason.trim()})
+   }))
+ }else out.append(node('p','No automatic hold. Manual launch controls remain independent.'));
+ out.append(node('h2','Staff email'),node('p','Delivery · '+safety.contact+' · incident changes and one daily UTC summary.'));
+ if(safety.contact!=='verified')out.append(button('Verify staff mailbox',async()=>{
+   const address=prompt('Enter your dedicated administrator mailbox. Use a separate address from player accounts.');
+   if(address&&confirm('Send a verification code to '+address.trim()+'?'))await control({action:'verify',address:address.trim()})
+ }));
+ if(safety.contact==='pending')out.append(button('Enter verification code',async()=>{
+   const code=prompt('Paste the code from your staff email.');
+   if(code)await control({action:'confirm',code:code.trim()})
+ }));
+ if(safety.contact!=='off')out.append(button('Remove staff mailbox',async()=>{
+   if(confirm('Stop sending operations email to your mailbox and remove its queue?'))await control({action:'remove'})
+ }));
+ if(safety.deliveries.length)grid(out,['Message','Status','Updated or next attempt'],safety.deliveries.map(d=>[d.kind,d.state,when(d.updated)]));
  out.append(node('h2','Admission limits'),node('p','Registration is '+r.registration+'. Review limits in Launch Controls.'));
  grid(out,['Measure','Used / limit','Remaining','Status'],[
    ['Signups today · UTC',limits(ad.registrations),count(ad.registrations.remaining),ad.registrations.state],

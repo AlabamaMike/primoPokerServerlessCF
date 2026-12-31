@@ -34,6 +34,7 @@ function validateEvidence(row, now = Date.now()) {
     'Directory unavailable',
     'Tournament progression stalled',
     'Check inactive running tables',
+    'Wallet safety hold active',
     'Wallet reconciliation mismatch',
     'Wallet operation pending over five minutes',
   ]);

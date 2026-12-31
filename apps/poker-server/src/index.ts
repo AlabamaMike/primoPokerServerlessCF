@@ -1,3 +1,4 @@
+import {dispatchStaff} from './staff-alerts';
 import {sweepEconomy} from "./economy";
 import { boundedBody } from './request-limit';
 import { rehearsalURL, scratchRequest } from './restore-rehearsal';
@@ -245,6 +246,7 @@ export default {
         }).then(response => {
           if (!response.ok) throw Error('Integrity scan unavailable');
         }));
+        ctx.waitUntil(dispatchStaff(env));
         ctx.waitUntil(retryPromotions(env));
         ctx.waitUntil(sweepEconomy(env));
         ctx.waitUntil(runCalendar(env));

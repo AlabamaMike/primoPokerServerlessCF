@@ -1,3 +1,4 @@
+import {containment,observeWallet,releaseWallet} from './wallet-containment'
 import {Economy,type EconomyCommand} from './economy'
 import { WalletStorage, emptyWalletState } from './wallet-storage'
 import {inspectLedger} from './safety'
@@ -288,6 +289,8 @@ export class WalletManagerDurableObject {
         }
       }
 
+      if (['/wallet/deposit','/wallet/withdraw','/wallet/transfer','/wallet/approve-transaction','/wallet/admin/bulk-approve','/wallet/collect-rake'].includes(path)
+          && (await containment(this.durableObjectState.storage)).incident) return this.heldResponse()
       let response: Response
       switch (path) {
         case '/wallet/economy': {
@@ -298,6 +301,8 @@ export class WalletManagerDurableObject {
             if(!limit.allowed)return Response.json({success:false,error:{code:'RATE_LIMITED',message:'Retry later'}},
               {status:429,headers:{'Retry-After':String(limit.retryAfter)}})
           }
+          if(['redeem','grant','earn'].includes(cmd.action) && (await containment(this.durableObjectState.storage)).incident)
+            return Response.json({success:false,error:{code:'WALLET_CONTAINED',message:'Wallet safety hold'}},{status:409})
           return await new Economy(this.durableObjectState.storage).dispatch(cmd)
         }
         case '/wallet/promotions':
@@ -621,6 +626,7 @@ export class WalletManagerDurableObject {
     const previous=await storage.get<{fingerprint:string;data:object}>(key)
     if(previous)return previous.fingerprint===fingerprint?this.createSuccessResponse(previous.data):
       this.createErrorResponse('Award mismatch',409)
+    if((await containment(storage)).incident)return this.heldResponse()
     const totals=await storage.get<Totals>(totalKey(campaign))??{count:0,welcome:0,bonus:0}
     // Initialize any missing wallets before changing either balance.
     const recipient=await this.getOrCreateWallet(player)
@@ -644,14 +650,28 @@ export class WalletManagerDurableObject {
     return this.createSuccessResponse(data)
   }
 
+  private heldResponse(){
+    return Response.json({success:false,error:'Wallet safety hold',code:'WALLET_CONTAINED'},{status:409})
+  }
+
   private async staffWallet(request: Request) {
     const { playerId, actor, action, amount, transactionId, id } = await request.json<{
       playerId: string; actor: string; action: string; amount?: number; transactionId?: string; id: string
     }>()
     if (action === 'checkpoint' && actor && id && !playerId)
       return this.createSuccessResponse({ bookmark:await this.durableObjectState.storage.getCurrentBookmark() })
-    if (action === 'reconcile' && actor && id && !playerId)
-      return this.createSuccessResponse({...chipReport(this.state),history:inspectLedger(this.state,this.config.maxTransactionsPerPlayer).counts})
+    const store=this.durableObjectState.storage
+    if(action==='guard'&&actor&&id&&!playerId)return this.createSuccessResponse(await containment(store))
+    if ((action === 'reconcile'||action==='release-guard') && actor && id && !playerId){
+      const evidence={...chipReport(this.state),history:inspectLedger(this.state,this.config.maxTransactionsPerPlayer).counts}
+      if(action==='release-guard'){
+        if(!transactionId||!await releaseWallet(store,evidence,transactionId,actor,id))
+          return this.createErrorResponse('Incident changed or reconciliation still failing',409)
+        return this.createSuccessResponse({released:transactionId})
+      }
+      const guard=actor==='scheduled-reconciliation'?await observeWallet(store,evidence,id,Date.now()):await containment(store)
+      return this.createSuccessResponse({...evidence,guard})
+    }
     if(action==='reviewLedger'&&actor&&id)
       return this.createSuccessResponse(inspectLedger(this.state,this.config.maxTransactionsPerPlayer,playerId))
     if (!playerId || !actor || !id || actor === playerId) return this.createErrorResponse('Invalid target', 400)
@@ -726,6 +746,7 @@ export class WalletManagerDurableObject {
       return receipt.amount === amount && (kind==='reserve'?receipt.ticketId===ticketId:!!receipt.cancelEntry===!!cancelEntry) ? this.createSuccessResponse({ amount }) :
         this.createErrorResponse('Operation mismatch',409)
     }
+    if(kind==='reserve'&&(await containment(this.durableObjectState.storage)).incident)return this.heldResponse()
     const holds = this.state.frozenAmounts.get(playerId) ?? []
     const wallet = await this.getOrCreateWallet(playerId)
     const now = Date.now()

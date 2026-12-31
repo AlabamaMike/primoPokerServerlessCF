@@ -46,6 +46,8 @@ module.exports = async function consoleCheck(ops, account, player, ticket) {
     const click = name => page.getByRole('button', { name, exact: true }).click();
     await click('Live Health');
     await page.getByRole('heading',{name:'Current activity'}).waitFor();
+    await page.getByRole('heading',{name:'Wallet safety hold'}).waitFor();
+    await page.getByRole('button',{name:'Verify staff mailbox'}).waitFor();
     await page.getByRole('heading',{name:'Build comparison'}).waitFor();
     const [summary]=await Promise.all([page.waitForEvent('download'),click('Download daily summary')]);
     const digest=JSON.parse(require('node:fs').readFileSync(await summary.path(),'utf8'));

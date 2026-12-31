@@ -82,6 +82,13 @@ module.exports = async function launchCases({
       )
     );
     await change({ action: 'rollback', revision: revision - 1, target: 0 }, 409);
+    const registered=(await view()).counts.registeredToday;
+    await publish({registrationsPerDay:registered+1});
+    const admissions=await Promise.all([1,2].map(async()=> (await fetch(new URL('/api/auth/register',origin),{
+      method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(account())
+    })).status));
+    assert.deepEqual(admissions.sort(),[200,409]);
+    assert.equal((await view()).counts.registeredToday,registered+1);
     await publish({ registrationsPerDay: 1 });
     assert.equal((await signup(undefined, 409)).code, 'REGISTRATION_LIMIT');
     const single = await issue(1),
@@ -171,6 +178,18 @@ module.exports = async function launchCases({
     }
     const base = (await view()).counts.concurrentPlayers;
     await publish({ concurrentPlayers: base + 1 });
+    const raceTables=await Promise.all([ordinary,other].map(async member=>'tables/'+(await request('tables',member,{...config,isPrivate:false,password:undefined})).tableId));
+    const results=await Promise.all([ordinary,other].map(async (member,i)=>{
+      const res=await fetch(new URL('/api/'+raceTables[i]+'/join',origin),{method:'POST',
+       headers:{'Content-Type':'application/json',Authorization:'Bearer '+member.token},body:JSON.stringify({buyIn:100})});
+      return res.status;
+    }));
+    assert.deepEqual(results.slice().sort(),[200,409]);
+    const winner=results.indexOf(200);
+    assert.equal((await view()).counts.concurrentPlayers,base+1);
+    await request(raceTables[winner]+'/leave',[ordinary,other][winner],{});
+    assert.equal((await view()).counts.concurrentPlayers,base);
+    console.log('PASS simultaneous registrations and funded seats respect final slots and allow settlement');
     await request(table + '/join', invited, { buyIn: 100 });
     assert.equal(
       (await request(table + '/join', other, { buyIn: 100 }, 409)).code,

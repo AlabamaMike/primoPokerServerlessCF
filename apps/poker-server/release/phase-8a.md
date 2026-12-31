@@ -2,7 +2,7 @@
 
 [Phase 8 roadmap](../../../PHASE_8_ROADMAP.md) · [Staff access](staff.md) · [Launch Review](phase-7f.md) · [Incident response](phase-6f.md)
 
-This first increment adds a read-only **Live Health** tab to the administrator console. Open it while monitoring a rollout. Use **Operations** to investigate, **Costs** to adjust spending thresholds and **Launch Controls** for admission policy. These pages share existing sources. The new tab never moves chips, edits access, freezes play, rolls back code or sends email.
+Open **Live Health** in the administrator console for the current operational picture. Use **Operations** to investigate, **Costs** to adjust spending thresholds and **Launch Controls** for admission policy. The automatic wallet hold operates independently of Launch Controls. No signal approves a public launch or rolls back code.
 
 ## What the numbers mean
 
@@ -31,9 +31,37 @@ Download the previous UTC day's aggregate JSON from Live Health. It includes bui
 
 Only the staff origin serves `GET /api/admin/operations/live`. Use `?daily=1` for the summary. The tab fetches the daily data on entry, manual refresh and UTC rollover, avoiding a daily scan on every refresh. Access requires an administrator session and creates an audit entry. Other staff roles receive 403, unauthenticated requests get 401 and the player origin returns 404. The response excludes player identifiers, individual balances, raw requests and recovery bookmarks.
 
-## Operational rollout
+## Staff email
 
-1. Run the release tests against local Workers storage. Verify build comparison boundaries, UTC rollover, suppressed notifications and absent wallet evidence.
-2. On staging, exercise staff access and the Chromium tab, verify the download and refresh, and check the hourly snapshot. Inspect the previous release proof and compare counts against Launch Controls. A new build may have insufficient eligible traffic.
-3. The existing [health workflow](phase-4c.md) groups build and admission warnings under service, spending under budget and unavailable supplementary data under telemetry. Keep the independent heartbeat check active. Staff email and automatic wallet containment remain separate follow-up work.
-4. After staging passes, follow the existing promotion and rollback procedure. This increment requires no new D1 migration, bindings, secrets or public API changes. Retain snapshot history on rollback.
+On the production staff origin, sign in with your dedicated administrator account. Complete MFA enrollment under **Security**. Open **Live Health → Verify staff mailbox**, enter your staff address and confirm the send. Use **Enter verification code** to paste the single-use code within 15 minutes. Check that the status changes to **verified**. Only the requesting administrator can confirm that code. No addresses are imported from players or GitHub.
+
+The mailer rejects addresses associated with players. It checks the recipient's current administrator role, expiration and verification again at dispatch. Removing a mailbox clears its pending deliveries. Offboarding deletes queued messages. Keep staff and player mailboxes separate. No address, code, player ID or individual balance appears in the health report. The private contact table holds the delivery address and only a digest of the temporary code.
+
+* The hourly snapshot runs at minute 07 UTC. The mail worker runs every ten minutes. After verification it queues one previous-day summary per UTC day for that mailbox. The first check of a new day normally sends it around 00:00 UTC. Counts are aggregates, with missing coverage identified.
+* A newly observed incident sends one message per affected category enabled under **Costs**. Repeated samples of the same active category are suppressed. The first fresh clear observation sends a recovery. Stale data cannot clear an incident. A separate alert covers missing or stale monitoring. Keep the independent GitHub health workflow enabled in case the Worker stops running.
+* **Accepted** means Cloudflare accepted the message. Inspect provider delivery and failure metrics under **Costs** for subsequent delivery issues. A definite rate-limit rejection gets up to two more attempts, ten minutes apart. Blocked recipients and ambiguous submissions receive no automatic retry. A claim without an acknowledgment becomes **uncertain** after 15 minutes. Review Cloudflare delivery events and the five most recent delivery states in Live Health before intervening. The queue protects concurrent workers and scheduled retries. It cannot guarantee inbox receipt.
+* Staff messages use the existing security sender. Mail counters record accepted, blocked and failed submissions. Tests use a disposable administrator, a reserved invalid address and an isolated transport. No test calls the production mail provider.
+
+## Wallet containment and release
+
+Two independent signed checks of the authoritative wallet within 60 seconds must both show a discrepancy, invalid balance, history anomaly or mismatch between gross and available plus held chips. The hourly reconciliation immediately requests confirmation on a first failure. A repeated request ID, an old observation, missing telemetry or incomplete legacy history alone cannot trigger containment. An operator reading the dashboard cannot trigger it either.
+
+The wallet persists the incident before returning. It refuses new reservations, withdrawals, deposits, transfers, payment approvals, rake collection, promotional credits and new point awards and redemptions. Existing seat settlement, refunds, expiration, balance reads, ledger inspection and audited correction remain available. A committed reservation can be replayed safely. Leave active tables and tournaments time to settle. Manual launch restrictions still apply.
+
+1. Inspect **Live Health → Wallet safety hold** and the latest **Operations** reconciliation. A missing wallet status is unknown. Inspect pending operations and the ledger before changing balances. Follow [the recovery runbook](phase-6f.md) for investigation and corrections.
+2. Confirm the repair and record what changed. Select **Review release**, supply the remediation reason and confirm. Only an administrator can request release. The wallet recomputes the ledger inside its serialized operation. A different incident or an unresolved mismatch returns 409. A healthy snapshot alone never removes a hold.
+3. Confirm that the hold cleared and inspect the audit entry. A pending audit outcome requires investigation after a lost response. Refresh live status before trying again. Review any separate Launch Controls freeze independently.
+4. Before rollback to a version without automatic containment, preserve a manual freeze if a hold is active or status is unknown. Keep the additive D1 tables and wallet safety records. The pre-promotion checks reject an active containment alert.
+
+## Staff API and staging
+
+Use the existing staff session and origin checks. The player API has no access. Read `GET /api/admin/operations/live?daily=1` for the snapshot, summary and private `safety` controls. Send JSON to `POST /api/admin/operations/control`.
+
+| Action | Additional fields | Result |
+|---|---|---|
+| verify | address | Request a code for the signed-in administrator. Allow a minute between requests. |
+| confirm | code | Verify a pending staff address once. |
+| remove | none | Delete the staff contact and its queue. |
+| release | incident, reason | Recheck and release only the named hold. The reason must contain 5–300 characters. |
+
+The release pipeline applies additive migration `0029_staff_delivery.sql` on staging first. It races signups and table joins for the last available slot. A short-lived staging account exercises the delivery queue and verification, rejection, retry and recovery paths. The staging recovery exercise uses a new wallet with an isolated storage bookmark. It checks old and repeated evidence, new funding refusal, refund and settlement replay, wrong-incident refusal and audited release, then deletes the fixture. The request cannot specify a wallet, clock, address or reconciliation result for these exercises. Neither test is available in production.

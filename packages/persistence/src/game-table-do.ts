@@ -436,6 +436,7 @@ export class GameTableDurableObject {
     if (p.holdId) {
       t.pending = {
         kind: 'settle',
+        ...(t.tournament&&!t.tournament.field.length?{cancelEntry:true}:{}),
         playerId: p.id,
         holdId: p.holdId,
         amount,
@@ -575,7 +576,8 @@ export class GameTableDurableObject {
     password?: string,
     index?: number,
     registering = false,
-    match?:MatchRequest
+    match?:MatchRequest,
+    ticketId?:string
   ) {
     const t = this.state,
       c = t.config
@@ -648,6 +650,7 @@ export class GameTableDurableObject {
       tableId: t.tableId,
       holdId,
       amount: buyIn,
+      ...(ticketId?{ticketId}:{}),
       seat: player,
     }
     await this.save()
@@ -1282,7 +1285,10 @@ export class GameTableDurableObject {
           if(blocked)return blocked
         }
         if (path === '/tournament/register') {
-          const result = await this.join(id, username, t.config.minBuyIn, undefined, undefined, true)
+          const ticketId=request.headers.get('X-Entry-Ticket')??undefined
+          if(ticketId&&(t.clubId||t.community||t.config.isPrivate||t.config.minBuyIn!==100))
+            return failure('Use a ticket at a public 100-chip tournament',409,'TICKET_INELIGIBLE')
+          const result = await this.join(id, username, t.config.minBuyIn, undefined, undefined, true,undefined,ticketId)
           if (!result.ok) return result
         } else if (path === '/tournament/waitlist') {
           if (!tournamentView(t).waitlistOpen ||

@@ -48,3 +48,4 @@ export {
 
 export * from './league';
 export * from './community';
+export * from './economy';

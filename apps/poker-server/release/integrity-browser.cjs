@@ -55,6 +55,14 @@ module.exports = async function consoleCheck(ops, account, player, ticket) {
       page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))]);
     console.log('PASS Chromium live health, visibility refresh and aggregate daily download');
 
+    await click('Economy');
+    await page.getByRole('heading',{name:'Reward points and inventory'}).waitFor();
+    await page.getByText(/Inventory reconciliation · matched/).waitFor();
+    await page.getByText(/Real-money checkout is disabled/).waitFor();
+    await click('Grant points');
+    await page.getByText('Enter a recipient and 1 to 5,000 points.',{exact:true}).waitFor();
+    assert(!(await page.locator('#rows').innerText()).includes(player));
+    console.log('PASS Chromium economy reconciliation, revenue separation and grant validation');
     await click('Acquisition');
     await page.getByRole('heading',{name:'Acquisition cohorts'}).waitFor();
     await page.getByRole('heading',{name:'Campaign ledger'}).waitFor();

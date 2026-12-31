@@ -1,3 +1,4 @@
+import {sweepEconomy} from "./economy";
 import { boundedBody } from './request-limit';
 import { rehearsalURL, scratchRequest } from './restore-rehearsal';
 import { runCalendar } from './league-scheduler';
@@ -166,12 +167,12 @@ export default {
         (extendedRequest as any).ctx = ctx;
         
         // Get response from API routes
-        const response = /^\/api\/(clubs|notifications|rankings|community|referrals|engagement|matchmaking|feedback|cases|account)(\/|$)/.test(url.pathname)
+        const response = /^\/api\/(clubs|notifications|rankings|economy|community|referrals|engagement|matchmaking|feedback|cases|account)(\/|$)/.test(url.pathname)
           ? await playerSafety(extendedRequest,env,ctx).catch(()=>Response.json({success:false,error:{code:'503',message:'Service unavailable'}},{status:503}))
           : await apiRoutes.getRouter().handle(extendedRequest, env, ctx);
         
         // Keep live occupancy, friendships and changes to profile visibility out of caches.
-        if (response.status !== 101 && /^\/api\/(status|clubs|notifications|rankings|community|referrals|engagement|matchmaking|account|feedback|cases|challenges|achievements|auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
+        if (response.status !== 101 && /^\/api\/(status|clubs|notifications|rankings|economy|community|referrals|engagement|matchmaking|account|feedback|cases|challenges|achievements|auth|health|tables|lobby|profiles|friends|wallet|players|leaderboards|notes|blocks|games|tournaments|monitoring)(\/|$)/.test(url.pathname)) {
           const live = new Response(response.body, response);
           live.headers.set('X-Content-Type-Options','nosniff');
           live.headers.set('Referrer-Policy','no-referrer');
@@ -245,6 +246,7 @@ export default {
           if (!response.ok) throw Error('Integrity scan unavailable');
         }));
         ctx.waitUntil(retryPromotions(env));
+        ctx.waitUntil(sweepEconomy(env));
         ctx.waitUntil(runCalendar(env));
         ctx.waitUntil(reminders(env));
         ctx.waitUntil(weeklyRecaps(env));

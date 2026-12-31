@@ -1,3 +1,4 @@
+import {playerEconomy} from "./economy";
 import {community} from './community';
 import {referrals, type PromotionEnv} from './acquisition';
 import {rankingRoute} from './rankings';
@@ -210,6 +211,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
   );
   if (!valid || !payload) return denied();
   const id = payload.userId;
+  if(path==='economy'||path.startsWith('economy/'))return playerEconomy(req,env,id,path);
   if(path==='community'||path.startsWith('community/'))return community(req,env,id,path,ctx);
   if(path==='referrals'||path.startsWith('referrals/'))return referrals(req,env,id,path);
   if(path==='rankings'||path.startsWith('rankings/'))return rankingRoute(req,env,id,path);

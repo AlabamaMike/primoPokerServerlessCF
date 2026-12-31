@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { OpenAPIGenerator, createApiResponseSchema, createPaginatedResponseSchema } from './generator';
 import { 
-  SeasonSchema, TournamentTemplateSchema, GroupSchema, GroupInviteSchema, GroupReplySchema, NightSchema, CompetitionSchema, GameRevisionSchema, MoveNightSchema,
+  EarnSchema, RefundSchema, RedeemSchema, EntryTicketSchema, SeasonSchema, TournamentTemplateSchema, GroupSchema, GroupInviteSchema, GroupReplySchema, NightSchema, CompetitionSchema, GameRevisionSchema, MoveNightSchema,
   CreatePlayerNoteSchema,
   PlayerSchema, 
   TableConfigSchema,
@@ -575,6 +575,15 @@ export function generateOpenAPISpec(): string {
   const promoErrors={400:{description:'Invalid input'},401:{description:'Player login required'},
     403:{description:'VERIFICATION_REQUIRED'},409:{description:'REWARD_UNAVAILABLE or PLAY_REQUIRED'},
     429:{description:'Qualification read budget reached'},503:{description:'AWARD_PENDING, maintenance, financial freeze or unavailable'}};
+  generator.addEndpoint('/api/economy','get',{operationId:'rewardEconomy',summary:'Read the points balance, marketplace, ticket inventory, premium term and history',
+    tags:['Economy'],responses:{200:{description:'Private play-only account and offers'},401:{description:'Authentication required'}}});
+  for(const [action,schema] of Object.entries({earn:EarnSchema,redeem:RedeemSchema,refund:RefundSchema})){
+    generator.addEndpoint('/api/economy/'+action,'post',{operationId:'economy_'+action,summary:'Reward points · '+action,tags:['Economy'],
+      description:'No real-money checkout. Replay a claim by reward ID or an order operation with the original UUID.',
+      requestBody:{schema},responses:{200:{description:'Original receipt including balance and order ID when applicable'},
+        400:{description:'Invalid request'},409:{description:'Unavailable, changed price, duplicate or paused'},
+        429:{description:'Observe Retry-After'},503:{description:'Retry with original input'}}});
+  }
   generator.addEndpoint('/api/referrals','get',{operationId:'referrals',summary:'Personal links, campaigns, qualifying play and rewards',tags:['Account'],
     description:'Resolve links against the player web origin. Send the codes with registration. A personal code alone tracks referrals without granting chips.',
     responses:{...promoErrors,...ok('Private referral dashboard',z.object({
@@ -1044,6 +1053,7 @@ export function generateOpenAPISpec(): string {
   for (const operation of ['register','unregister','cancel','waitlist','pause','resume','remove','start']) {
     generator.addEndpoint('/api/tournaments/{id}/'+operation,'post',{
       operationId:operation+'Tournament',summary:operation+' during registration',parameters:[param('id')],
+      ...(operation==='register'?{requestBody:{schema:EntryTicketSchema,required:false},description:'Optional ticketId for a public 100-chip tournament. No chip fallback.'}:{}),
       ...(operation === 'remove' ? {requestBody:{schema:z.object({playerId:z.string().uuid()})}} : {}),
       responses:{200:{description:'Updated tournament'},403:{description:'TOURNAMENT_FORBIDDEN for public events or CLUB_FORBIDDEN for club games'},409:{description:'Registration conflict'}}
     });

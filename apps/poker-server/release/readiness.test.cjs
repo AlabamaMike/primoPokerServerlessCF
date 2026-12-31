@@ -9,7 +9,7 @@ function load(entry) {
   const mod = { exports: {} };
   const source = buildSync({
     entryPoints: [entry],
-    alias: { '@primo-poker/persistence': '../../../packages/persistence/src/signed-wallet.ts' },
+    alias: { '@primo-poker/persistence': './rehearsal-deps.ts', '@primo-poker/shared': '../../../packages/shared/src/economy.ts', zod:require.resolve('zod/v3') },
     bundle: true,
     platform: 'node',
     format: 'cjs',

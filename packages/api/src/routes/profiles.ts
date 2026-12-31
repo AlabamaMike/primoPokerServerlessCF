@@ -1,4 +1,5 @@
-import { challengeBoard, challengeCatalog, cosmetics, progressionRules, progressionView } from '@primo-poker/persistence';
+import { storeStyles } from '@primo-poker/shared';
+import { sendWallet, challengeBoard, challengeCatalog, cosmetics, progressionRules, progressionView } from '@primo-poker/persistence';
 import { z } from 'zod';
 import { createSuccessResponse as successResponse, createErrorResponse as errorResponse } from '../utils/response-helpers';
 import { IRequest, Router } from 'itty-router';
@@ -68,6 +69,30 @@ function fields({ playerId, displayName, bio, avatarUrl, countryCode, isPublic, 
   return { playerId, displayName, bio, avatarUrl, countryCode, isPublic, createdAt, updatedAt, featuredBadgeIds, equippedCosmetics };
 }
 
+async function ownedStyles(req:AuthenticatedRequest,players:string[]){
+  const env=req.env!,ns=env.WALLET_DO;
+  const result=await sendWallet(ns.get(ns.idFromName('global-wallet')),
+    new Request('https://wallet/wallet/economy',{method:'POST',body:JSON.stringify({action:'styles',players})}),env);
+  if(!result.ok)throw Error('Styles unavailable');
+  return (await result.json<{data:Record<string,string[]>}>()).data;
+}
+
+// Recheck refundable and expiring entitlements on every public and private read.
+// A failed check hides only store styles, without disclosing account state.
+async function visibleStyles(req:AuthenticatedRequest,profiles:PlayerProfile[]){
+  const rows=profiles.map(fields);
+  const players=rows.filter(p=>Object.values(p.equippedCosmetics).some(id=>storeStyles.some(c=>c.id===id))).map(p=>p.playerId);
+  if(!players.length)return rows;
+  const owned:Record<string,string[]>=await ownedStyles(req,players).catch(()=>({}));
+  for(const row of rows){
+    for(const slot of ['title','frame'] as const){
+      const value=row.equippedCosmetics[slot];
+      if(value&&storeStyles.some(c=>c.id===value)&&!owned[row.playerId]?.includes(value))
+        row.equippedCosmetics[slot]=null;
+    }
+  }
+  return rows;
+}
 function profileRead(data: Partial<PlayerProfile>) {
   return successResponse(data);
 }
@@ -79,7 +104,7 @@ profileRoutes.get('/api/profiles/me', authenticateRequest, async (request: Authe
     return profileRead({ playerId: userId, displayName: username, bio: '', isPublic: false, featuredBadgeIds: [], equippedCosmetics:{title:null,frame:null} });
   }
   if (!response.ok) return errorResponse('Failed to read profile', response.status);
-  return profileRead(fields(await response.json<PlayerProfile>()));
+  return profileRead((await visibleStyles(request,[await response.json<PlayerProfile>()]))[0]!);
 });
 
 profileRoutes.put('/api/profiles/me', authenticateRequest, async (request: AuthenticatedRequest) => {
@@ -105,7 +130,7 @@ profileRoutes.put('/api/profiles/me', authenticateRequest, async (request: Authe
     body: JSON.stringify(data)
   });
   if (!response.ok) return errorResponse('Failed to save profile', response.status);
-  return successResponse(fields(await response.json<PlayerProfile>()));
+  return successResponse((await visibleStyles(request,[await response.json<PlayerProfile>()]))[0]!);
 });
 
 profileRoutes.delete('/api/profiles/me', authenticateRequest, async (request: AuthenticatedRequest) => {
@@ -127,10 +152,10 @@ profileRoutes.get('/api/profiles', async (request: AuthenticatedRequest) => {
   const response = await profileStore(request).fetch('http://internal/profiles');
   if (!response.ok) return errorResponse('Failed to read profiles', response.status);
   const profiles = await response.json<PlayerProfile[]>();
-  return successResponse(profiles.filter(p => p.isPublic === true && !p.deletedAt &&
+  return successResponse(await visibleStyles(request,profiles.filter(p => p.isPublic === true && !p.deletedAt &&
       p.displayName.toLowerCase().includes(search))
     .sort((a, b) => a.displayName.localeCompare(b.displayName) || a.playerId.localeCompare(b.playerId))
-    .slice(offset, offset + limit).map(fields));
+    .slice(offset, offset + limit)));
 });
 
 async function publicOnly(request: AuthenticatedRequest): Promise<Response | void> {
@@ -141,7 +166,7 @@ async function publicOnly(request: AuthenticatedRequest): Promise<Response | voi
   if (!response.ok) return errorResponse('Profile unavailable', response.status);
   const profile = await response.json<PlayerProfile>();
   if (profile.isPublic !== true || profile.deletedAt) return errorResponse('Profile not found', 404, 'PROFILE_NOT_FOUND');
-  request.publicProfile = fields(profile);
+  request.publicProfile = (await visibleStyles(request,[profile]))[0]!;
 }
 
 profileRoutes.get('/api/profiles/:playerId', publicOnly, (request: IRequest) => profileRead(request.publicProfile));
@@ -352,15 +377,18 @@ profileRoutes.put('/api/profiles/me/cosmetics',authenticateRequest,async(req:Aut
   const selected=parsed.data;
   for(const slot of ['title','frame'] as const){
     const id=selected[slot];
-    if(id!==null && !cosmetics.some(c=>c.id===id && c.slot===slot))
+    if(id!==null && ![...cosmetics,...storeStyles].some(c=>c.id===id && c.slot===slot))
       return errorResponse('Unknown cosmetic for this slot',400,'INVALID_COSMETICS',slot);
   }
   try {
-    // Ownership is permanent. Validate both slots before replacing either one.
+    // Validate both slots against the correct source before replacing either one.
     const ids=Object.values(selected).filter(id=>id!==null);
     if(ids.length){
-      const {inventory}=await myChallenges(req);
-      if(ids.some(id=>!inventory.some(c=>c.id===id)))
+      const player=req.user!.userId;
+      const challenge=ids.filter(id=>cosmetics.some(c=>c.id===id));
+      const inventory=challenge.length?(await myChallenges(req)).inventory:[];
+      const styles=challenge.length===ids.length?[]:(await ownedStyles(req,[player]))[player]??[];
+      if(ids.some(id=>!inventory.some(c=>c.id===id)&&!styles.includes(id)))
         return errorResponse('Earn this cosmetic before equipping it',409,'COSMETIC_LOCKED');
     }
     const res=await profileStore(req).fetch('https://internal/cosmetics/'+req.user!.userId,{

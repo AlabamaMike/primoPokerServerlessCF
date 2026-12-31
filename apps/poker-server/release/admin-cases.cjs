@@ -214,6 +214,7 @@ module.exports = async function adminCases(
       const recovery = await staff('operations/rehearsal',admin,{});
       assert.deepEqual(Object.keys(recovery).sort(),['directoryMs','walletMs']);
       for (const elapsed of Object.values(recovery)) assert(Number.isFinite(elapsed) && elapsed >= 0);
+      console.log('PASS scratch wallet membership and ticket expiry, repeated sweep and post-expiry receipt replay');
       console.log('PASS isolated wallet and directory restore, settlement replay and cleanup', JSON.stringify(recovery));
     }
     const notice={kind:'service',requestId:crypto.randomUUID(),playerId:b.id,message:'Controlled staging service notice'}
@@ -456,6 +457,7 @@ module.exports = async function adminCases(
     );
     await require('./league-cases.cjs')({origin,request,staff,roles,register,query,cron});
     await require('./acquisition-cases.cjs')({staff,roles,request,register,config,query,origin});
+    await require('./economy-cases.cjs')({origin,request,staff,roles,register});
     await require('./community-cases.cjs')({origin,request,register});
     await require('./integrity-cases.cjs')({staff,roles,register,request,config,cron,ops});
     await require('./club-cases.cjs')({origin,request,staff,roles,register});

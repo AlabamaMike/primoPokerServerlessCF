@@ -1,5 +1,7 @@
 # Staff console
 
+[Phase 8E reward points](phase-8e.md) covers the catalog, premium cosmetics, ticket entry, refunds and administrator controls.
+
 [Phase 8C acquisition](phase-8c.md) covers referral links, campaign setup, onboarding rewards and ledger reconciliation.
 
 [Phase 8B game fairness](phase-8b.md) covers live hand receipts, the independent verifier, disputes and staff investigation.

@@ -48,12 +48,23 @@ A successful claim returns `{campaignCode,status,amount,transactionId,paidAt}` i
 
 | HTTP | Code or action |
 | --- | --- |
-| 400 | `ATTRIBUTION_INVALID` at registration. Highlight `error.field` when supplied (`referralCode` or `campaignCode`). If both inputs fail validation or the combination is unavailable, show a form-level message. Let the player correct or remove the code. Invalid shapes, unavailable or exhausted offers and self-referrals cannot silently become a rewarded signup. |
+| 400 | `ATTRIBUTION_INVALID` at registration. Highlight the returned `error.field`. Show a form-level message only if the response omits the field. Let the player correct or remove the code. |
 | 401 | Sign in to use private referral routes. |
 | 403 | `VERIFICATION_REQUIRED`. Verify the original mailbox. |
 | 409 | `PLAY_REQUIRED` or `REWARD_UNAVAILABLE`. Refresh the dashboard. Enrollment alone does not entitle the player to chips. |
 | 429 | Progress checks and qualification share a 30-per-minute player budget. Respect Retry-After. |
 | 503 | Respect maintenance and financial freeze responses. For `AWARD_PENDING`, refresh the receipt and retry the same empty claim. Never substitute a deposit. |
+
+### Registration error examples
+
+| Input | `error.field` |
+| --- | --- |
+| Both codes have valid formats but neither exists | `referralCode` |
+| A valid referral and an unknown campaign | `campaignCode` |
+| Only one code has a malformed value | The malformed field |
+| Both codes are malformed, or the sponsor has reached the campaign’s per-sponsor limit | Omitted |
+
+Registration checks syntax first. When both formats are valid, the server looks up the referral before checking the campaign. An error on the referral leaves the campaign unverified.
 
 ## Dedicated staff console
 

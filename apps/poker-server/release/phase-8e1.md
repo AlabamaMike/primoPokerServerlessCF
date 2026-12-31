@@ -25,7 +25,7 @@ Use `config.requiresPassword` for the password prompt and `config.isPrivate` for
 | --- | --- | --- |
 | Community membership revoked | `community_access_revoked`, then 4003 with reason `Community access revoked` | Clear protected state. Recheck access if only the close arrives. |
 | Viewer tries to reserve or join | `SPECTATOR_ONLY` with `success:false`, `error:"Watch only"` and `stateVersion` | Keep the viewer in spectator mode. |
-| Registration attribution | 400 `ATTRIBUTION_INVALID` | Highlight `error.field` when supplied. Use a form-level error for an ambiguous combination. |
+| Registration attribution | 400 `ATTRIBUTION_INVALID` | Two well-formed but unknown codes identify `referralCode`. Show a form-level error only when `error.field` is absent. See [registration examples](phase-8c.md#registration-error-examples). |
 | Tournament ticket | 409 `STORE_PAUSED`, `TICKET_UNAVAILABLE` or `TICKET_INELIGIBLE` | Disable ticket use, refresh inventory or select an eligible event, respectively. Never silently switch to chips. |
 | Claim a reward | 409 `REWARD_INVALID` or `REWARD_LOCKED` | Refresh an unknown ID from the catalog. For a known locked ID, show the unlock objective. |
 
@@ -34,6 +34,7 @@ Use `config.requiresPassword` for the password prompt and `config.isPrivate` for
 - [Community games](phase-8d.md) · Check viewer chat during an active hand and between hands. Verify club standings and REST synchronization separately.
 - [Attribution](phase-8c.md) · Test uppercase referral input and an invalid campaign paired with a valid referral.
 - [Economy](phase-8e.md) · Confirm a pause refuses new ticket holds while replay and settlement remain available. Check the balance, pending chips and inventory after refusals.
+- [Statistics](phase-6b.md#interpreting-the-numbers) · Both basic and advanced statistics include `handsWonPercent`. Keep this percentage separate from `winRate` in BB/100.
 - [Rankings](phase-7e.md) · Compare eligible settled hands per player. A late joiner can have fewer hands than the table.
 - [Notifications](phase-7f.md) · Disable `inApp.tables` and check new inbox IDs. A silent refresh is still expected.
 - [Fairness](phase-8b.md) · Preserve the original live commitment independently of hand history.

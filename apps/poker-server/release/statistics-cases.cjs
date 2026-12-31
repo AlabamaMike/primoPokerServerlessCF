@@ -26,6 +26,7 @@ module.exports = async function playerStatistics({ api, extraUser, spec }) {
     );
   }
   const empty = await read(b);
+  assert.equal(empty.summary.handsWonPercent, null);
   assert.equal(empty.summary.vpip, null);
   assert.equal(empty.summary.aggressionFactor, null);
   assert.equal(empty.trends.length, 30);
@@ -81,6 +82,7 @@ module.exports = async function playerStatistics({ api, extraUser, spec }) {
   const s = r.summary;
   assert.equal(s.handsPlayed, 1);
   assert.equal(s.trackedHands, 1);
+  assert.equal(s.handsWonPercent, 100);
   assert.equal(s.vpip, 100);
   assert.equal(s.pfr, 100);
   assert.equal(s.netChips, 54);
@@ -105,6 +107,7 @@ module.exports = async function playerStatistics({ api, extraUser, spec }) {
   assert.equal(r.trends.length, 7);
   assert.equal(r.trends.at(-1).cumulativeNetChips, 54);
   const other = await read(b, '?interval=week&days=90');
+  assert.equal(other.summary.handsWonPercent, 0);
   assert.equal(other.summary.vpip, 100);
   assert.equal(other.summary.pfr, 0);
   assert.equal(other.summary.aggressionFactor, 2);

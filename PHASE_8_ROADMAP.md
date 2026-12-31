@@ -1,11 +1,11 @@
 # Phase 8 backend roadmap — Public launch and growth
 
-[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8A is in progress.** The public rollout decision remains with the operator.
+[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8B is live. 8A remains in progress.** The public rollout decision remains with the operator.
 
 | Phase | Milestone | Priority | Status |
 | --- | --- | --- | --- |
 | [8A](#8a) | Launch operations and automated safeguards | Next | In progress |
-| [8B](#8b) | Game fairness and anti-cheating | High | In verification |
+| [8B](#8b) | Game fairness and anti-cheating | High | Complete |
 | [8C](#8c) | Player acquisition and referrals | High | Planned |
 | [8D](#8d) | Social gaming and community | Medium | Planned |
 | [8E](#8e) | Virtual economy and monetization | Medium | Planned |
@@ -39,7 +39,9 @@ Build on [Operations and recovery](apps/poker-server/release/phase-4c.md), [Laun
 
 ### Game fairness and anti-cheating
 
-[Verification and staff procedure](apps/poker-server/release/phase-8b.md)
+**Released** — Worker `a91efeca5039` passed staging before production on 2026-12-31 UTC. [PR #239](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/239) · [Verification and staff procedure](apps/poker-server/release/phase-8b.md) · [Release evidence](https://github.com/AlabamaMike/primoPokerServerlessCF/actions/runs/52871489523)
+
+The independent verifier checks visible cards against a saved live commitment and recomputes settlement. Six injected patterns were detected with zero flags across 1,000 simulated control hands. Staff reviewed and resolved a test dispute in staging. Both 10- and 25-table runs reconciled hand history, wallets and rewards, and the 200-socket test passed. Production retained 592 player identities, 14 clubs and one staff account. The public launch decision remains separate.
 
 Modernize shuffling and provide independent hand fairness verification that protects undealt and private cards. Expand collusion, chip-dumping, bot and multi-account detection. Give administrators risk scores, evidence and dispute investigation tools.
 

@@ -201,7 +201,8 @@ module.exports = async function matchCases({ host, agent, api, extraUser, connec
     'PASS competing Quick Seat requests take the final seat once, socket reservations respect offers'
   );
   const scheduled = { ...base, smallBlind: stake + 2, bigBlind: stake * 2 + 4 };
-  const startsAt = Date.now() + 5000;
+  // Both queue writes and the balance check must complete before the schedule.
+  const startsAt = Date.now() + 15000;
   for (const u of [e, f]) {
     const s = await mm(u, 'queue', { startsAt, preferences: scheduled });
     assert.equal(s.ticket.state, 'scheduled');

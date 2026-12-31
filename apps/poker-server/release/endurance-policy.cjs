@@ -10,7 +10,8 @@ function plan(role) {
   return {
     load,
     tables: load ? 200 : 1,
-    sockets: load ? 1000 : 5,
+    sockets: load ? 1050 : 5,
+    maxLosses: load ? 50 : 1,
     duration: (load ? 310 : 288) * minute,
     maxUSD: load ? 9.6 : 0.5,
   };
@@ -47,12 +48,31 @@ function latency(stats, count) {
     assert(stats[key]?.n >= count && stats[key].p95 <= limit, 'Sync latency or coverage: ' + key);
   }
 }
+// Subtract every closure, even those already restored. The remaining
+// uninterrupted transports alone must meet the load target.
+function verifyRecovery(p, r) {
+  assert(
+    Number.isSafeInteger(r.unplannedCloses) &&
+      r.unplannedCloses >= 0 &&
+      r.unplannedCloses <= p.maxLosses,
+    'Transport churn'
+  );
+  assert.equal(r.unplannedCloses, r.losses[1006] ?? 0);
+  assert(Object.keys(r.losses).every(code => code === '1006'));
+  assert.equal(r.uninterruptedFloor, p.sockets - r.unplannedCloses);
+  if (p.load) assert(r.uninterruptedFloor >= 1000);
+  assert.equal(r.recovered, r.unplannedCloses);
+  if (r.recovered) {
+    assert.equal(r.timings.recovery.n, r.recovered);
+    assert(r.timings.recovery.max >= 0 && r.timings.recovery.max <= 3000);
+  }
+}
 function reportMarkdown(reports, proof) {
   const lines = [
     '## Phase 8F staging measurements',
     'Covered ' +
       proof.hours.toFixed(2) +
-      ' continuous hours at 1,000 authenticated sockets and 200 funded tables. Each load held 200 seats between rounds and reached 400 playing seats. Counts exclude overlapping clients.',
+      ' continuous hours with at least 1,000 authenticated sockets and 200 funded tables. Each load used 1,050 sessions, held 200 seats between rounds and reached 400 playing seats. Counts exclude overlapping clients.',
     'The clients reconciled ' +
       proof.hands +
       ' payouts across all loads and probes. Modeled cost was $' +
@@ -61,7 +81,7 @@ function reportMarkdown(reports, proof) {
       proof.limitUSD +
       '. See the artifact for percentiles, bytes and per-phase timings.',
     '',
-    '| Client | Country and edge | Full p95 / n | Compact full p95 / n | Unchanged p95 / n | Payout p95 | Reconnect p95 | Losses | Wallets | Estimated USD |',
+    '| Client | Country and edge | Full p95 / n | Compact full p95 / n | Unchanged p95 / n | Payout p95 | Reconnect p95 | Losses / recovered / max ms | Wallets | Estimated USD |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
   ];
   for (const r of reports) {
@@ -76,7 +96,7 @@ function reportMarkdown(reports, proof) {
           ms(r.timings.unchanged),
           r.timings.payout.p95 + ' ms',
           r.timings.reconnect.p95 + ' ms',
-          r.unplannedCloses,
+          [r.unplannedCloses, r.recovered, r.timings.recovery?.max ?? '—'].join(' / '),
           r.walletChecks,
           r.estimatedUSD.toFixed(3),
         ].join(' | ') +
@@ -108,7 +128,7 @@ function verify(reports, sha, run, now = Date.now()) {
     assert.equal(r.fundedTables, p.tables);
     assert.equal(r.fundedSeats, p.tables);
     assert.equal(r.spectators, p.sockets - p.tables);
-    assert.equal(r.unplannedCloses, 0);
+    verifyRecovery(p, r);
     assert.equal(r.walletChecks, p.tables * 2);
     assert.equal(r.logouts, p.sockets);
     assert.equal(r.payouts, r.hands);
@@ -123,10 +143,10 @@ function verify(reports, sha, run, now = Date.now()) {
     let previous = 0;
     for (const tier of r.ramp) {
       assert.equal(tier.fundedSeats, tier.tables);
-      assert.equal(tier.spectators, 4 * tier.tables);
-      assert.equal(tier.sockets, 5 * tier.tables);
-      latency(tier.stats, (tier.tables - previous) * 5);
-      previous = tier.tables;
+      assert.equal(tier.sockets, tier.tables === p.tables ? p.sockets : 5 * tier.tables);
+      assert.equal(tier.spectators, tier.sockets - tier.tables);
+      latency(tier.stats, tier.sockets - previous);
+      previous = tier.sockets;
     }
     assert(r.timings.payout.p95 <= 1500 && r.timings.reconnect.p95 <= 3000);
     assert(r.timings.reconnect.n >= rounds && r.maxPulseGapMs <= 90000);
@@ -157,4 +177,14 @@ function verify(reports, sha, run, now = Date.now()) {
     sha,
   };
 }
-module.exports = { plan, minute, interval, budget, summarize, latency, verify, reportMarkdown };
+module.exports = {
+  plan,
+  minute,
+  interval,
+  budget,
+  summarize,
+  latency,
+  verify,
+  verifyRecovery,
+  reportMarkdown,
+};

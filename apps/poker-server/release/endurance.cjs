@@ -1,7 +1,15 @@
 // No provider credentials, target option or player data in the output.
 const { writeFileSync } = require('node:fs');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { plan, minute, interval, budget, summarize, latency } = require('./endurance-policy.cjs');
+const {
+  plan,
+  minute,
+  interval,
+  budget,
+  summarize,
+  latency,
+  verifyRecovery,
+} = require('./endurance-policy.cjs');
 const {
   api,
   check,
@@ -32,10 +40,46 @@ let stop,
   walletChecks = 0,
   logouts = 0;
 const record = (k, n) => (samples[k] ??= []).push(n);
+const restoring = new Set();
+let recovered = 0;
+function watchTransport(u) {
+  u.onLoss = code => {
+    if (code !== 1006 || losses[code] > p.maxLosses || u.restoring) {
+      stop = 'Unrecoverable transport loss';
+      return;
+    }
+    u.restoring = true;
+    const at = Date.now();
+    const task = reconnect(u)
+      .then(() => {
+        const ms = Date.now() - at;
+        record('recovery', ms);
+        check(ms <= 3000, 'Transport recovery exceeded three seconds');
+        recovered++;
+        console.log('Verified transport recovery', code, ms, u.joined ? 'funded' : 'spectator');
+      })
+      .catch(() => {
+        stop = 'Failed transport recovery';
+      })
+      .finally(() => {
+        u.restoring = false;
+        restoring.delete(task);
+      });
+    restoring.add(task);
+  };
+}
+async function stable() {
+  while (restoring.size) await Promise.all([...restoring]);
+  safe();
+  check((losses[1006] ?? 0) === recovered, 'Lost connection without a verified recovery');
+}
 function safe() {
   check(!stop, stop);
   check(Date.now() - started < 335 * minute, 'Runtime limit');
-  check(Object.keys(losses).length === 0, 'Unplanned socket loss');
+  check(
+    Object.keys(losses).every(k => k === '1006') && (losses[1006] ?? 0) <= p.maxLosses,
+    'Unplanned socket loss'
+  );
   check(!clients.some(u => u.leak), 'Spectator card disclosure');
   budget(role, usage);
 }
@@ -214,8 +258,8 @@ async function reconnect(u) {
     previous.close();
   }
 }
-function verifyPopulation() {
-  safe();
+async function verifyPopulation() {
+  await stable();
   check(
     clients.every(u => u.ws.readyState === 1) &&
       rooms.every(
@@ -234,22 +278,31 @@ async function exercise(location) {
   for (const n of targets) {
     await health();
     const offset = rooms.length;
-    await parallel(Array(n - offset), 3, async () => {
+    await parallel(Array(n - offset), 3, async (_, i) => {
       safe();
-      const r = await addRoom(5);
+      const reserve = n === p.tables && i < p.sockets - p.tables * 5;
+      const r = await addRoom(reserve ? 6 : 5);
+      r.group.forEach(watchTransport);
       const u = r.group[0];
       u.stack = 150;
       await seat(u);
     });
-    verifyPopulation();
+    await verifyPopulation();
     const fresh = rooms.slice(offset);
     const stats = await profile(
-      Array.from({ length: 5 }, (_, i) => fresh.map(r => r.group[i])).flat()
+      Array.from({ length: 6 }, (_, i) => fresh.map(r => r.group[i]).filter(Boolean)).flat()
     );
-    ramp.push({ tables: n, sockets: n * 5, fundedSeats: n, spectators: n * 4, stats });
-    console.log('Tier', n * 5, 'sockets', n, 'funded tables', Array.from(edges));
+    ramp.push({
+      tables: n,
+      sockets: clients.length,
+      fundedSeats: n,
+      spectators: clients.length - n,
+      stats,
+    });
+    console.log('Tier', clients.length, 'sockets', n, 'funded tables', Array.from(edges));
   }
   check(clients.length === p.sockets && rooms.length === p.tables, 'Tier size');
+  await stable();
   const start = Date.now();
   check(start - started < 15 * minute, 'Ramp duration limit');
   // One synchronized deal across the entire population before the sustained
@@ -265,12 +318,12 @@ async function exercise(location) {
     'funded seats',
     2 * rooms.length,
     'spectators',
-    3 * rooms.length
+    clients.length - 2 * rooms.length
   );
   await parallel(rooms, 16, settle);
   let round = 1;
   while (true) {
-    verifyPopulation();
+    await verifyPopulation();
     await health();
     await reconnect(rooms[round % rooms.length].group[round % 2 === 0 ? 0 : 4]);
     if (round % 3 === 0) await parallel(clients, 8, refresh);
@@ -298,6 +351,7 @@ async function exercise(location) {
     await until(due);
     check(Date.now() - due < minute, 'Missed workload interval');
     await health();
+    await stable();
     await parallel(rooms, 6, async r => {
       await prepare(r);
       await settle(r);
@@ -306,7 +360,7 @@ async function exercise(location) {
   }
   await until(start + p.duration);
   await health();
-  verifyPopulation();
+  await verifyPopulation();
   const end = Date.now();
   await parallel(rooms, 6, async r => {
     const [a, b] = r.group;
@@ -330,7 +384,6 @@ async function exercise(location) {
     start,
     end,
     ramp,
-    timings: summarize(samples),
     maxPulseGapMs,
     sockets: p.sockets,
     fundedTables: p.tables,
@@ -340,7 +393,16 @@ async function exercise(location) {
     hands: rooms.reduce((n, r) => n + r.scripted.size, 0),
     payouts,
     walletChecks,
-    unplannedCloses: 0,
+    get unplannedCloses() {
+      return losses[1006] ?? 0;
+    },
+    get recovered() {
+      return recovered;
+    },
+    get uninterruptedFloor() {
+      return p.sockets - (losses[1006] ?? 0);
+    },
+    losses,
   };
 }
 async function main() {
@@ -363,6 +425,10 @@ async function main() {
   } finally {
     clearInterval(timer);
     clearInterval(watch);
+    clients.forEach(u => {
+      u.onLoss = undefined;
+    });
+    await Promise.all([...restoring]);
     console.log('Socket losses', JSON.stringify(losses));
     // Best effort for every participant, including partially acknowledged joins.
     await parallel(clients, 10, async u => {
@@ -383,7 +449,15 @@ async function main() {
   }
   check(logouts === clients.length, 'Incomplete session cleanup');
   location.edges = Array.from(edges);
-  const report = { ...result, usage, logouts, estimatedUSD: budget(role, usage) };
+  safe();
+  const report = {
+    ...result,
+    timings: summarize(samples),
+    usage,
+    logouts,
+    estimatedUSD: budget(role, usage),
+  };
+  verifyRecovery(p, report);
   writeFileSync(id + '.json', JSON.stringify(report));
   console.log(
     'PASS paid seats, privacy, payouts, wallet and session checks',

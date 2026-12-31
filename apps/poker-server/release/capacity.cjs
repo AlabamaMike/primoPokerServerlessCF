@@ -130,7 +130,10 @@ async function connect(user, reconnect = false) {
   ws.once('upgrade', r => recordEdge(r.headers['cf-ray']));
   ws.on('error', () => {});
   ws.on('close', code => {
-    if (!ws.expectedClose && user.ws === ws) losses[code] = (losses[code] ?? 0) + 1;
+    if (!ws.expectedClose && user.ws === ws) {
+      losses[code] = (losses[code] ?? 0) + 1;
+      user.onLoss?.(code);
+    }
   });
   ws.on('message', raw => {
     if (raw.toString() === 'pong') { user.pong = Date.now(); return; }

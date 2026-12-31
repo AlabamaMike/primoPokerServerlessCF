@@ -287,6 +287,9 @@ export class WalletManagerDurableObject {
 
       let response: Response
       switch (path) {
+        case '/wallet/promotions':
+          if (request.method !== 'POST') return this.createErrorResponse('POST required',405)
+          return await this.promotion(request)
         case '/wallet/staff':
           if (request.method !== 'POST') return this.createErrorResponse('POST required', 405)
           return await this.staffWallet(request)
@@ -579,6 +582,55 @@ export class WalletManagerDurableObject {
 
   // Only internal, signed requests reach this handler. No reason, staff identity
   // or audit metadata is exposed through a player's public transaction history.
+  // Signed internal service only. The player ID is a permanent, single-use
+  // acquisition key across campaigns, independent of the history retention cap.
+  private async promotion(request:Request) {
+    type Totals={count:number;welcome:number;bonus:number}
+    const storage=this.durableObjectState.storage
+    const body=await request.json<{action:string;codes?:string[];player:string;sponsor:string|null;
+      campaign:string;welcome:number;bonus:number}>()
+    const valid=(code:string)=>typeof code==='string'&&/^[A-Z0-9][A-Z0-9_-]{3,23}$/.test(code)
+    const totalKey=(code:string)=>'promotion-total:'+code
+    if(body.action==='totals'&&Array.isArray(body.codes)&&body.codes.length<=50&&body.codes.every(valid)){
+      const totals=body.codes.length?await storage.get<Totals>(body.codes.map(totalKey)):new Map<string,Totals>()
+      return this.createSuccessResponse(Object.fromEntries(body.codes.map(code=>
+        [code,totals.get(totalKey(code))??{count:0,welcome:0,bonus:0}])))
+    }
+    const {player,sponsor,campaign,welcome,bonus}=body
+    const uuid=(v:string)=>typeof v==='string'&&/^[a-f0-9-]{36}$/i.test(v)
+    if(body.action!=='award'||!uuid(player)||!valid(campaign)||player===sponsor||
+      (sponsor!==null&&!uuid(sponsor))||(!sponsor&&bonus!==0)||
+      !Number.isSafeInteger(welcome)||welcome<1||welcome>2000||
+      !Number.isSafeInteger(bonus)||bonus<0||bonus>2000)
+      return this.createErrorResponse('Invalid award',400)
+    const key='promotion:'+player
+    const fingerprint=JSON.stringify([player,sponsor,campaign,welcome,bonus])
+    const previous=await storage.get<{fingerprint:string;data:object}>(key)
+    if(previous)return previous.fingerprint===fingerprint?this.createSuccessResponse(previous.data):
+      this.createErrorResponse('Award mismatch',409)
+    const totals=await storage.get<Totals>(totalKey(campaign))??{count:0,welcome:0,bonus:0}
+    // Initialize any missing wallets before changing either balance.
+    const recipient=await this.getOrCreateWallet(player)
+    const inviter=sponsor&&bonus?await this.getOrCreateWallet(sponsor):null
+    if(!Number.isSafeInteger(recipient.balance+welcome)||(inviter&&!Number.isSafeInteger(inviter.balance+bonus)))
+      return this.createErrorResponse('Invalid balance',409)
+    const paid=Date.now()
+    const credit=async(wallet:PlayerWallet,amount:number,kind:string)=>{
+      const id=crypto.randomUUID()
+      wallet.balance+=amount
+      wallet.lastUpdated=new Date(paid)
+      await this.recordTransaction({id,playerId:wallet.playerId,type:'adjustment',amount,
+        balance:wallet.balance,timestamp:paid,description:kind+' reward · '+campaign})
+      return id
+    }
+    const welcomeTx=await credit(recipient,welcome,'Welcome')
+    const bonusTx=inviter?await credit(inviter,bonus,'Referral'):null
+    const data={welcomeTx,bonusTx,paid}
+    await this.saveState({[key]:{fingerprint,data},[totalKey(campaign)]:{
+      count:totals.count+1,welcome:totals.welcome+welcome,bonus:totals.bonus+bonus}})
+    return this.createSuccessResponse(data)
+  }
+
   private async staffWallet(request: Request) {
     const { playerId, actor, action, amount, transactionId, id } = await request.json<{
       playerId: string; actor: string; action: string; amount?: number; transactionId?: string; id: string

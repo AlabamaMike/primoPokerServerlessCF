@@ -1,3 +1,4 @@
+import {referrals, type PromotionEnv} from './acquisition';
 import {rankingRoute} from './rankings';
 import {engagementRoute} from './engagement';
 import {matchRoute} from './match-api';
@@ -10,7 +11,7 @@ import { z } from 'zod';
 import { cases, success, failure } from './cases';
 import { digest } from './mfa';
 import { loginLimit } from './auth-limit';
-type Env = MailEnv & InboxEnv & { VERSION?:string; JWT_SECRET: string; GAME_TABLES: DurableObjectNamespace };
+type Env = MailEnv & InboxEnv & PromotionEnv & { VERSION?:string; JWT_SECRET: string; GAME_TABLES: DurableObjectNamespace };
 const random = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(24)), v => v.toString(16).padStart(2, '0')).join(
     ''
@@ -208,6 +209,7 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
   );
   if (!valid || !payload) return denied();
   const id = payload.userId;
+  if(path==='referrals'||path.startsWith('referrals/'))return referrals(req,env,id,path);
   if(path==='rankings'||path.startsWith('rankings/'))return rankingRoute(req,env,id,path);
   if(path==='engagement'||path.startsWith('engagement/'))return engagementRoute(req,env,id,path,ctx);
   if(path==='matchmaking'||path.startsWith('matchmaking/'))return matchRoute(req,env,id,path);

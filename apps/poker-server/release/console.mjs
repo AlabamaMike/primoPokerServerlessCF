@@ -91,7 +91,7 @@ async function show(account){
  $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
  for(const name of ['Tables','Players','Hands',
  ...(['admin','moderator'].includes(role)?['Cases']:[]),
- ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Analytics','Operations','Costs','Launch Review','Launch Controls']:[])])
+ ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Analytics','Acquisition','Operations','Costs','Launch Review','Launch Controls']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
 }
@@ -402,6 +402,54 @@ function launchReview(r){
  grid(out,['Time','Build','Policy','Decision','Reason'],r.history.map(h=>[when(h.created),h.version,h.policyRevision,h.decision,h.reason]))
 }
 
+function acquisitionView(r){
+ const out=$('rows');
+ out.replaceChildren(node('h2','Acquisition cohorts'));
+ const total=k=>r.cohorts.reduce((n,row)=>n+row[k],0);
+ const pct=n=>(n*100).toFixed(1)+'%';
+ cards(out,{'Signups · 30 UTC days':total('signups'),'Verified now':total('verified'),
+   'Qualified claims':total('qualified'),'Paid conversions':total('converted')});
+ out.append(node('p','Conversion is the share of signups paid a campaign reward. Each row groups players by signup date and source.'));
+ grid(out,['Date · UTC','Source','Campaign','Signups','Verified','Qualified','Paid','Conversion'],
+   r.cohorts.map(c=>[c.day,c.channel,c.campaign,c.signups,c.verified,c.qualified,c.converted,c.campaign?pct(c.conversion):'—']));
+ const section=node('section',''),inputs=node('div','');inputs.className='row';
+ section.append(node('h2','Campaign ledger'),node('p','The ledger compares posted wallet credits with acknowledged awards. Pending receipts are retried every ten minutes. Pausing blocks new signups with this code and new claims.'));
+ const field=(label,type,value)=>{
+   const w=node('label',label),i=node('input','');i.type=type;i.value=value??'';w.append(i);inputs.append(w);return i
+ };
+ const reason=field('Campaign change reason','text');
+ const save=async body=>{
+   if(reason.value.trim().length<3)throw Error('Enter a campaign change reason.');
+   if(!confirm('Apply this change to '+body.code+'?'))return;
+   await api('admin/acquisition',{...body,reason:reason.value.trim()});
+   if(tab==='Acquisition'){offset=0;await refresh()}
+ };
+ section.append(inputs);
+ grid(section,['Code','Title','Start','End','Welcome','Referral','Per sponsor','Reserved / cap','Paid','Wallet chips','Receipt check','State','Action'],r.campaigns.map(c=>{
+   const state=c.ends<=Date.now()?'Ended':c.paused?'Paused':c.reserved>=c.capacity?'Full':c.starts>Date.now()?'Scheduled':'Active';
+   return [c.code,c.title,when(c.starts),when(c.ends),c.welcome,c.bonus,c.perSponsor,c.reserved+' / '+c.capacity,c.paid,
+     c.ledger.welcome+c.ledger.bonus,c.reconciliation,state,state==='Ended'?'—':button(c.paused?'Resume':'Pause',()=>save({action:'pause',code:c.code,revision:c.revision,paused:!c.paused}))]
+ }));
+ if(r.offset)section.append(button('Previous campaigns',()=>{offset-=25;return refresh()}));
+ if(r.hasMore)section.append(button('More campaigns',()=>{offset+=25;return refresh()}));
+ out.append(section);
+ const form=node('section',''),fields=node('div','');fields.className='row';
+ form.append(node('h2','New campaign'),node('p','Set the reason above. Times are local. Leave the start blank for immediate enrollment. Codes, dates and awards cannot be edited after creation.'),fields);
+ const input=(label,type='text',value)=>{
+   const i=field(label,type,value);fields.append(i.parentElement);return i
+ };
+ const code=input('Campaign code'),title=input('Campaign title'),start=input('Starts','datetime-local'),end=input('Ends','datetime-local');
+ const welcome=input('Welcome chips','number',100),bonus=input('Referral chips','number',50),cap=input('Maximum awards','number',100),per=input('Per sponsor','number',5);
+ const maximum=node('p','');
+ const update=()=>{maximum.textContent='Maximum issuance · '+count((Number(welcome.value)+Number(bonus.value))*Number(cap.value))+' play chips'};
+ fields.oninput=update;update();
+ form.append(maximum,button('Create campaign',()=>{
+   if(!code.value.trim()||!title.value.trim()||!end.value)throw Error('Enter a campaign code, title and end time.');
+   return save({action:'create',code:code.value,title:title.value,starts:start.value?Date.parse(start.value):undefined,ends:Date.parse(end.value),
+     welcome:Number(welcome.value),bonus:Number(bonus.value),capacity:Number(cap.value),perSponsor:Number(per.value)})
+ }));out.append(form)
+}
+
 function launchView(r){
  const out=$('rows'),p=r.policy,version=r.status.revision;
  out.replaceChildren();
@@ -492,7 +540,7 @@ function launchView(r){
 }
 
 function openTab(name){
- $('search').disabled=$('pager').hidden=['Analytics','Operations','Costs','Security','Launch Review','Launch Controls'].includes(name);
+ $('search').disabled=$('pager').hidden=['Analytics','Acquisition','Operations','Costs','Security','Launch Review','Launch Controls'].includes(name);
  tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables'||$('search').disabled;
  $('search').placeholder=name==='Clubs'?'Club ID':name==='Players'?'Username or player ID':name==='Cases'?'Case or player ID':['Integrity','Ledger','Audit'].includes(name)?'Player ID':'Hand, player or table ID';
  $('title').textContent=name==='Tables'?'Tables and tournaments':name==='Hands'?'Hand history':name==='Audit'?'Audit log':name;
@@ -506,6 +554,11 @@ let loading=false;
 async function refresh(){
  const ticket=++seq;loading=true;
  try{
+ if(tab==='Acquisition'){
+   const r=await api('admin/acquisition?offset='+offset);
+   if(ticket===seq&&role==='admin')acquisitionView(r);
+   return
+ }
  if(tab==='Analytics'){
    const r=await api('admin/analytics'+analyticsQuery);
    if(ticket!==seq||role!=='admin')return;

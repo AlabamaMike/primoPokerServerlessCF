@@ -32,6 +32,20 @@ class MigrationTest(unittest.TestCase):
         """)
         self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
 
+    def test_acquisition_migration_replays_without_touching_players_or_receipts(self):
+        self.upgrade()
+        db = self.db
+        db.execute("INSERT INTO promo_campaigns VALUES('CODE','Campaign',1,2,100,25,5,1,0,1,1,'audit')")
+        db.execute("INSERT INTO referral_codes VALUES('a','share','owner',1)")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO acquisitions VALUES('a','a','CODE','owner',1)")
+        db.execute("INSERT INTO acquisitions VALUES('b','a','CODE','new',1)")
+        db.execute("INSERT INTO promo_awards VALUES('b','new','CODE','a',100,25,1,2,'first','second')")
+        db.executescript((MIGRATIONS / '0027_acquisition.sql').read_text())
+        self.assertEqual(db.execute("SELECT welcome_tx,bonus_tx FROM promo_awards").fetchall(), [('first','second')])
+        self.assertEqual(db.execute('SELECT count(*) FROM players').fetchone(), (2,))
+        self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
     def test_launch_review_retry_preserves_evidence_and_players(self):
         self.upgrade()
         db = self.db

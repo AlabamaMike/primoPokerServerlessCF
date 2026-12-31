@@ -180,6 +180,7 @@ export class WalletSecurityManager {
       '/wallet/cash-out',
       '/wallet/legacy-release',
       '/wallet/staff',
+      '/wallet/promotions',
       '/wallet/table-funds'
     ]
 

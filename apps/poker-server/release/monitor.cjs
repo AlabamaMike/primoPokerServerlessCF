@@ -24,6 +24,9 @@ async function checkSecurity(environment) {
     check(player, '/api/cases/hand-dispute', 401),
     check(staff, '/api/wallet', 404),
     check(staff, '/api/admin/launch-review', 401),
+    check(staff, '/api/admin/acquisition', 401),
+    check(player, '/api/admin/acquisition', 404),
+    check(staff, '/api/referrals', 404),
     check(player, '/api/admin/launch-review', 404),
     check(player, '/api/admin/operations/rehearsal', 404),
   ]);
@@ -68,6 +71,7 @@ async function probe(base, environment) {
     read('notifications', 401),
     read('players/me/hands', 401),
     read('wallet/balance', 401),
+    read('referrals',401),
     read('admin/players', 404),
   ]);
   assert(['open','invite','closed'].includes(policy.registration));

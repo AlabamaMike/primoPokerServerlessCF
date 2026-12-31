@@ -1,4 +1,4 @@
-const { readFileSync } = require('node:fs');
+const { readFileSync, writeFileSync, appendFileSync, readdirSync } = require('node:fs');
 const { createHash } = require('node:crypto');
 const { spawn, fork } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -238,26 +238,84 @@ async function release() {
     throw Error(
       'New releases require CLOUDFLARE_D1_API_TOKEN for isolated staff tests and D1 migrations. No changes made.'
     );
+  const promote = process.argv[2] === '--promote';
+  const run = process.env.GITHUB_RUN_ID;
+  const observerVersion = async staging => {
+    const path =
+      base + '/workers/scripts/primo-poker-observer' + (staging ? '-staging' : '') + '/deployments';
+    const versions = (await request({ method: 'GET', path })).result.deployments[0].versions;
+    if (versions.length !== 1 || versions[0].percentage !== 100)
+      throw Error('Unexpected observer traffic split');
+    return versions[0].version_id;
+  };
+  const fingerprint = async () =>
+    createHash('sha256')
+      .update(
+        JSON.stringify([
+          run,
+          process.env.GITHUB_SHA,
+          sha,
+          consoleSHA,
+          observerSHA,
+          await current(true),
+          await current(true, true),
+          await observerVersion(true),
+          await current(false),
+          await current(false, true),
+          await observerVersion(false),
+        ])
+      )
+      .digest('hex');
+  let endurance;
+  if (promote) {
+    const lock = JSON.parse(readFileSync('reports/lock.json', 'utf8'));
+    if (!run || alreadyLive || lock.fingerprint !== (await fingerprint()) || !(await matches(true)))
+      throw Error('Release or active versions changed during the soak');
+    const reports = readdirSync('reports')
+      .filter(f => /^(load|probe)-[0-9]+\.json$/.test(f))
+      .map(f => JSON.parse(readFileSync('reports/' + f, 'utf8')));
+    endurance = require('./endurance-policy.cjs').verify(reports, sha, run);
+    if (!Number.isSafeInteger(lock.created) || reports.some(r => r.start < lock.created))
+      throw Error('Out-of-order endurance evidence');
+    console.log('PASS continuous staging coverage', endurance);
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      require('./endurance-policy.cjs').reportMarkdown(reports, endurance)
+    );
+  }
   let finishCalendar, stageQuery;
   const recordProof = async (query, proof) => {
-    const [row]=await query(`INSERT INTO launch_proofs(id,version,verified,run,evidence)
-      VALUES(?,?,?,?,?) RETURNING id`,[proof.id,sha.slice(0,12),proof.verified,
-      process.env.GITHUB_RUN_ID || 'manual',JSON.stringify(proof.evidence)]);
-    if(row?.id!==proof.id)throw Error('Release proof was not recorded');
-    console.log('PASS launch evidence saved for',sha.slice(0,12));
+    const [row] = await query(
+      `INSERT INTO launch_proofs(id,version,verified,run,evidence)
+      VALUES(?,?,?,?,?) RETURNING id`,
+      [
+        proof.id,
+        sha.slice(0, 12),
+        proof.verified,
+        process.env.GITHUB_RUN_ID || 'manual',
+        JSON.stringify(proof.evidence),
+      ]
+    );
+    if (row?.id !== proof.id) throw Error('Release proof was not recorded');
+    console.log('PASS launch evidence saved for', sha.slice(0, 12));
   };
-  if (!alreadyLive) {
+  if (promote) {
+    stageQuery = await operationsDB(request, base, true, stage);
+    await ready(true, sha);
+  } else if (!alreadyLive) {
     const query = await operationsDB(request, base, true, stage);
     stageQuery = query;
-    await require('./readiness.cjs').rehearsal(request,base);
+    await require('./readiness.cjs').rehearsal(request, base);
     await uploadObserver(request, base, true, observerJS, sha);
-    console.log(await stagingUpgrade(sha, stage, () => upload(request, base, true, js, sha, stage)));
+    console.log(
+      await stagingUpgrade(sha, stage, () => upload(request, base, true, js, sha, stage))
+    );
     await schedule(true);
     console.log(await uploadConsole(request, base, true, consoleJS, consoleSHA, consoleStage));
     await ready(true, sha);
     const staffVersion = await current(true, true);
     const version = await current(true);
-    finishCalendar=await require('./admin-cases.cjs')(url(true), query);
+    finishCalendar = await require('./admin-cases.cjs')(url(true), query);
     if (staffVersion !== (await current(true, true)) || version !== (await current(true)))
       throw Error('Staging changed during staff tests');
   } else {
@@ -267,7 +325,7 @@ async function release() {
   const testedConsole = await current(true, true);
   const tested = await current(true);
   if (!(await matches(true))) throw Error('Unexpected staging artifact');
-  await require('./monitor.cjs')(url(true),'staging');
+  await require('./monitor.cjs')(url(true), 'staging');
   await runProbe(['staging.cjs', 'stage'], 480000);
   await runProbe(['browser-refusals.cjs'], 90000);
   if (testedConsole !== (await current(true, true)) || tested !== (await current(true)))
@@ -277,23 +335,61 @@ async function release() {
     throw Error('Staging changed after verification');
   if (!(await matches(true))) throw Error('Staging settings changed');
   if (!alreadyLive) {
-    await runProbe(['capacity.cjs', 'active', '12', '10', '--launch'], 360000);
-    await runProbe(['capacity.cjs', 'active', '12', '25', '--launch'], 360000);
-    await runProbe(['capacity.cjs', '200'], 360000);
-    await finishCalendar();
+    if (!promote) {
+      await runProbe(['capacity.cjs', 'active', '12', '10', '--launch'], 360000);
+      await runProbe(['capacity.cjs', 'active', '12', '25', '--launch'], 360000);
+      await runProbe(['capacity.cjs', '200'], 360000);
+      await finishCalendar();
+    }
     if (
       testedConsole !== (await current(true, true)) ||
       tested !== (await current(true)) ||
       !(await matches(true))
     )
       throw Error('Staging changed during active load test');
-    const proof={id:crypto.randomUUID(),verified:Date.now(),evidence:{
-      backend:sha,console:consoleSHA,observer:observerSHA,activeTables:[10,25],rounds:12,mixedSockets:200,
-      checks:['D1 restore','staff isolation','browser','gameplay','wallet','tournaments','reconnect','capacity']
-    }};
-    await recordProof(stageQuery,proof);
+    if (!promote) {
+      const inspect = await operationsDB(request, base, false, prod, true);
+      const prior = await inspect(
+        "SELECT 1 FROM launch_proofs WHERE json_extract(evidence,'$.endurance.hours')>=24 LIMIT 1"
+      );
+      if (!prior.length) {
+        if (!run || !process.env.GITHUB_OUTPUT)
+          throw Error('Initial production upgrade requires the endurance workflow');
+        writeFileSync(
+          'lock.json',
+          JSON.stringify({ created: Date.now(), fingerprint: await fingerprint() })
+        );
+        appendFileSync(process.env.GITHUB_OUTPUT, 'endurance=true\n');
+        console.log('Staging acceptance passed. Production held for 24-hour verification.');
+        return;
+      }
+    }
+    const proof = {
+      id: crypto.randomUUID(),
+      verified: Date.now(),
+      evidence: {
+        endurance,
+        backend: sha,
+        console: consoleSHA,
+        observer: observerSHA,
+        activeTables: [10, 25],
+        rounds: 12,
+        mixedSockets: 200,
+        checks: [
+          'D1 restore',
+          'staff isolation',
+          'browser',
+          'gameplay',
+          'wallet',
+          'tournaments',
+          'reconnect',
+          'capacity',
+        ],
+      },
+    };
+    await recordProof(stageQuery, proof);
     const query = await operationsDB(request, base, false, prod);
-    const guard = await require('./readiness.cjs').promotionGuard(request,base,prod,query);
+    const guard = await require('./readiness.cjs').promotionGuard(request, base, prod, query);
     const { previousBuild } = guard;
     const observer = 'primo-poker-observer';
     const before = (
@@ -328,7 +424,7 @@ async function release() {
         await ready(false, sha);
         await require('./monitor.cjs')(url(false), 'production');
         await guard.verify();
-        await recordProof(query,proof);
+        await recordProof(query, proof);
       },
       async () =>
         previousBuild !== 'e3d69ecefb10' ||

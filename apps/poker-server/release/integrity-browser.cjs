@@ -57,6 +57,14 @@ module.exports = async function consoleCheck(ops, account, player, ticket) {
       page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))]);
     console.log('PASS Chromium live health, visibility refresh and aggregate daily download');
 
+    await click('Costs');
+    await page.getByRole('heading',{name:'Hosting contribution per active player'}).waitFor();
+    await page.getByText('Contribution / player',{exact:true}).waitFor();
+    await page.getByText('Budget, invoice and rate settings',{exact:true}).click();
+    await page.getByLabel('Attributable poker net revenue USD').waitFor();
+    assert(!(await page.locator('#rows').innerText()).includes(player));
+    console.log('PASS Chromium per-player cost and attribution controls');
+
     await click('Economy');
     await page.getByRole('heading',{name:'Reward points and inventory'}).waitFor();
     await page.getByText(/Inventory reconciliation · matched/).waitFor();

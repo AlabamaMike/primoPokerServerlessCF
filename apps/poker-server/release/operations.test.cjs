@@ -582,3 +582,21 @@ test('staff mail verifies ownership, isolates players, retries only definite ref
  assert.equal(letters.length,3);
  assert.equal(db.prepare('SELECT count(*) n FROM ops_dispatch').get().n,0);
 });
+
+test('hosting contribution uses attributed revenue and distinguishes missing, zero and negative', () => {
+  const { playerEconomics } = load('../src/costs.ts');
+  const report = (netRevenueUSD, invoice = null, n = 10) =>
+    playerEconomics(n, 8, { ...policy, netRevenueUSD, invoice });
+  assert.equal(report(null).contributionUSD,null);
+  assert.equal(report(0).marginPercent,null);
+  assert.equal(report(0).contributionUSD,-8);
+  assert.equal(report(-1).marginPercent,null);
+  assert.equal(report(100, 25).contributionPerPlayerUSD,7.5);
+  assert.equal(report(100, 25).marginPercent,75);
+  assert.equal(report(100, 0).basis,'invoice_share');
+  assert.equal(report(100,null,0).hostingPerPlayerUSD,null);
+  assert.equal(report(100,null,null).revenuePerPlayerUSD,null);
+  assert.equal(playerEconomics(2,null,{...policy,netRevenueUSD:10}).contributionUSD,null);
+  assert(!policySchema.safeParse({...policy,netRevenueUSD:1.005}).success);
+  assert(policySchema.safeParse({...policy,netRevenueUSD:-1.23}).success);
+});

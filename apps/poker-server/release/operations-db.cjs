@@ -1,7 +1,7 @@
 // Use the verified binding for each target. Only the deployment process has
 // D1 management access. A rejected query halts the release.
 const { readFileSync } = require('node:fs');
-module.exports = async function operationsDB(request, base, stage, expectedVersion) {
+module.exports = async function operationsDB(request, base, stage, expectedVersion, inspectOnly = false) {
   const script = staging =>
     base + '/workers/scripts/primo-poker-server' + (staging ? '-staging' : '');
   const get = async path => (await request({ method: 'GET', path })).result;
@@ -30,6 +30,9 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
       throw Error('D1 operation failed');
     return response.result.at(-1).results;
   };
+  // Read the previous successful release before deciding whether to run the
+  // initial 24-hour gate. Never apply production migrations at this point.
+  if (inspectOnly) return query;
   const sequence = [
     '0010_game_players_fk.sql',
     '0011_operations.sql',

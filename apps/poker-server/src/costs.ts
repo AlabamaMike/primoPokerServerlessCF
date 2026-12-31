@@ -37,6 +37,7 @@ export const policySchema = z
     budget: value.nullable(),
     fee: value,
     invoice: value.nullable(),
+    netRevenueUSD: z.number().finite().min(-1e9).max(1e9).multipleOf(0.01).nullable().optional(),
     spike: z.number().min(1.1).max(100),
     silenceHours: z.number().int().min(1).max(48),
     notifications: z
@@ -135,6 +136,23 @@ export function price(project: Counts, account: Counts, p: Policy, scale = 1) {
 const sum = <T>(a: T[], f: (v: T) => number) => a.reduce((n, v) => n + f(v), 0);
 const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
 const dayMs = 86400000;
+// Revenue must belong to the same UTC month and project. Points, chip
+// transfers and Cloudflare invoices never provide a revenue figure.
+export function playerEconomics(active: number | null, allocated: number | null, policy: Policy) {
+  const hosting = policy.invoice ?? allocated;
+  const net = policy.netRevenueUSD ?? null;
+  const contribution = net !== null && hosting !== null ? net - hosting : null;
+  const perPlayer = (n: number | null) => active && n !== null ? n / active : null;
+  return {
+    activePlayers: active,
+    basis: policy.invoice !== null ? 'invoice_share' : allocated !== null ? 'estimate' : 'unavailable',
+    hostingUSD: hosting, hostingPerPlayerUSD: perPlayer(hosting),
+    netRevenueUSD: net, revenuePerPlayerUSD: perPlayer(net),
+    contributionUSD: contribution, contributionPerPlayerUSD: perPlayer(contribution),
+    marginPercent: net !== null && net > 0 && contribution !== null ? contribution * 100 / net : null,
+  };
+}
+
 export function costReport(
   now: number,
   p: Policy,
@@ -328,6 +346,7 @@ export function costReport(
     topCpu,
     topCosts,
     activePlayers,
+    playerEconomics: playerEconomics(activePlayers, measured ? base.allocated : null, p),
     weeks: [...weeks.values()],
     queries,
     policy: p,

@@ -127,10 +127,10 @@ function reportTable(out,name,fields,rows){
 }
 function settings(out,policy){
  const box=node('details','');box.append(node('summary','Budget, invoice and rate settings'));
- box.append(node('p','USD per million units or per GB-month. Overrides use [included units, price]. Rates and alert thresholds carry forward from the selected UTC month. Invoices apply only to that month.'));
+ box.append(node('p','USD per million units or per GB-month. Overrides use [included units, price]. Rates and alert thresholds carry forward from the selected UTC month. Invoices and poker net revenue after refunds apply only to that month. Leave revenue blank when attribution is unknown. Never enter chips or points.'));
  const form=node('form','');
- for(const [key,title] of Object.entries({budget:'Monthly budget USD',fee:'Assigned fixed fee USD',invoice:'Closed month invoice share USD',spike:'Volume spike multiplier',silenceHours:'Silence threshold in hours'})){
-   const l=node('label',title),input=node('input','');input.type='number';input.name=key;input.step='any';input.min='0';input.value=policy[key]??'';input.placeholder='Unset';l.append(input);form.append(l)
+ for(const [key,title] of Object.entries({budget:'Monthly budget USD',fee:'Assigned fixed fee USD',invoice:'Closed month invoice share USD',netRevenueUSD:'Attributable poker net revenue USD',spike:'Volume spike multiplier',silenceHours:'Silence threshold in hours'})){
+   const l=node('label',title),input=node('input','');input.type='number';input.name=key;input.step=key==='netRevenueUSD'?'0.01':'any';if(key!=='netRevenueUSD')input.min='0';input.value=policy[key]??'';input.placeholder='Unset';l.append(input);form.append(l)
  }
  const channels=node('fieldset','');channels.append(node('legend','Notify via the hourly GitHub health workflow'));
  for(const key of ['service','games','wallet','budget','telemetry','recovery']){
@@ -319,6 +319,12 @@ function operations(out,r){
    cards(out,{'Allocated estimate':money(c.base.allocated),'Marginal usage':money(c.base.marginal),'Monthly forecast':money(c.forecast),'Budget':money(c.policy.budget),'Fixed share':money(c.base.fee),'Invoice share':money(c.policy.invoice),'Estimate minus invoice':money(c.invoiceVariance),'Observed days':c.observedDays});
    out.append(node('p','Partial USD estimates · '+(c.policy.overrides&&Object.keys(c.policy.overrides).length?'Custom overrides applied':'Standard paid assumptions')+'. Last provider sync '+when(c.lastProvider)+'. Baseline '+c.activityDays+' active days'+(c.hasTournamentWindow?'':' · no completed tournament window')+'.'),
     node('p','Unmeasured · '+(c.unmeasured.join(', ')||'none')+'. Sampled traces fill request and CPU gaps. Unavailable shared usage assumes zero competing demand.'));
+   const e=c.playerEconomics;
+   if(e){
+     out.append(node('h2','Hosting contribution per active player'),
+       node('p','Distinct players dealt a hand in this UTC month. Costs use '+({invoice_share:'the assigned invoice share',estimate:'the allocated estimate',unavailable:'unavailable inputs'}[e.basis])+'. Contribution subtracts hosting only. Missing revenue stays unknown.'));
+     cards(out,{'Active players':e.activePlayers??'—','Hosting / player':money(e.hostingPerPlayerUSD),'Net revenue / player':money(e.revenuePerPlayerUSD),'Contribution / player':money(e.contributionPerPlayerUSD),'Total contribution':money(e.contributionUSD),'Margin':e.marginPercent==null?'—':e.marginPercent.toFixed(2)+'%'});
+   }
    settings(out,c.policy);
    reportTable(out,'Largest variable costs',['Resource','Allocated USD','Marginal USD'],(c.topCosts||[]).map(x=>[x.metric,x.allocation,x.cost]));
    if(!c.topCosts?.length)out.append(node('p','No measured variable overages for this period.'));

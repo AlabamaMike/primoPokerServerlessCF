@@ -10,6 +10,11 @@ env:
   NODE_VERSION: '24'
   HUSKY: '0'
 
+# Keep a single release across the staging, soak and promotion jobs.
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'poker-worker-release' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   # Job 1: Install dependencies and build packages
   setup-and-build:
@@ -146,9 +151,8 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.setup-and-build.outputs.backend-changed == 'true'
     runs-on: ubuntu-latest
     environment: production
-    concurrency:
-      group: poker-worker-release
-      cancel-in-progress: false
+    outputs:
+      endurance: ${{ steps.stage.outputs.endurance }}
     timeout-minutes: 30
     defaults:
       run:
@@ -167,7 +171,125 @@ jobs:
         run: |
           echo "${{ needs.release.outputs.digest }}  dist/backend.mjs" | sha256sum -c -
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-      - run: node deploy.cjs
+      - id: stage
+        run: node deploy.cjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - if: steps.stage.outputs.endurance == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: endurance-lock
+          path: apps/poker-server/release/lock.json
+          if-no-files-found: error
+          overwrite: true
+
+  # Hosted runners stop after six hours. The independent low-rate client in
+  # each window starts the next load while the prior one is still running.
+  load-1:
+    needs: [release, deploy-backend]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    uses: ./.github/workflows/endurance.yml
+    with:
+      client: load-1
+      digest: ${{ needs.release.outputs.digest }}
+
+  probe-1:
+    needs: [release, deploy-backend]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    uses: ./.github/workflows/endurance.yml
+    with:
+      client: probe-1
+      digest: ${{ needs.release.outputs.digest }}
+
+  load-2:
+    needs: [release, deploy-backend, probe-1]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    uses: ./.github/workflows/endurance.yml
+    with:
+      client: load-2
+      digest: ${{ needs.release.outputs.digest }}
+
+  probe-2:
+    needs: [release, deploy-backend, probe-1]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    uses: ./.github/workflows/endurance.yml
+    with:
+      client: probe-2
+      digest: ${{ needs.release.outputs.digest }}
+
+  load-3:
+    needs: [release, deploy-backend, probe-2]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    uses: ./.github/workflows/endurance.yml
+    with:
+      client: load-3
+      digest: ${{ needs.release.outputs.digest }}
+
+  probe-3:
+    needs: [release, deploy-backend, probe-2]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    uses: ./.github/workflows/endurance.yml
+    with:
+      client: probe-3
+      digest: ${{ needs.release.outputs.digest }}
+
+  load-4:
+    needs: [release, deploy-backend, probe-3]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    uses: ./.github/workflows/endurance.yml
+    with:
+      client: load-4
+      digest: ${{ needs.release.outputs.digest }}
+
+  probe-4:
+    needs: [release, deploy-backend, probe-3]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    uses: ./.github/workflows/endurance.yml
+    with:
+      client: probe-4
+      digest: ${{ needs.release.outputs.digest }}
+
+  load-5:
+    needs: [release, deploy-backend, probe-4]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    uses: ./.github/workflows/endurance.yml
+    with:
+      client: load-5
+      digest: ${{ needs.release.outputs.digest }}
+
+  promote:
+    name: Verify continuous coverage and promote the tested artifact
+    needs: [release, deploy-backend, load-1, probe-1, load-2, probe-2, load-3, probe-3, load-4, probe-4, load-5]
+    if: needs.deploy-backend.outputs.endurance == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/poker-server/release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --workspaces=false --omit=dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-worker
+          path: apps/poker-server/release/dist
+      - name: Verify artifact and current main
+        run: |
+          echo "${{ needs.release.outputs.digest }}  dist/backend.mjs" | sha256sum -c -
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: endurance-*
+          path: apps/poker-server/release/reports
+          merge-multiple: true
+      - run: node deploy.cjs --promote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}

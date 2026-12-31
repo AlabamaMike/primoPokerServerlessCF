@@ -763,6 +763,7 @@ export class GameTableDurableObject {
         hand: tableNumber ? (t.tournament!.recorded = (t.tournament!.recorded ?? 0) + 1) : t.handNumber,
         detail: {
           ...(tableNumber ? { tableNumber, round: t.handNumber } : {}),
+          ...(this.publicCash() && {publicCash:true}),
           ...(g.dealCommitment && {dealCommitment:g.dealCommitment}),
           tableName: t.config.name,
           durationMs: Math.max(0,time - new Date(g.timestamp).getTime()) || 0,

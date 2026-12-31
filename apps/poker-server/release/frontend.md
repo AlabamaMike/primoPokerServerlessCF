@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 8B game fairness](phase-8b.md) covers live hand receipts, the independent verifier, disputes and staff investigation.
+
 [Phase 7F public launch preparation](phase-7f.md) covers the launch review and nine frontend observations, including seat arrival, consent and lobby filtering.
 
 [Phase 7E competitive rankings and seasons](phase-7e.md) covers cash and tournament ratings, privacy, qualification and final standings.

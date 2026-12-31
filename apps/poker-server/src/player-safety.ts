@@ -3,7 +3,7 @@ import {engagementRoute} from './engagement';
 import {matchRoute} from './match-api';
 import { disconnectSessions } from '@primo-poker/persistence';
 import { clubRoute } from './clubs';
-import { signal, inboxRoute, type InboxEnv } from './inbox';
+import { lobby, signal, inboxRoute, type InboxEnv } from './inbox';
 import { type MailEnv, send, notify } from './mail';
 import { AuthenticationManager, PasswordManager, PasswordSchema } from '@primo-poker/security';
 import { z } from 'zod';
@@ -214,6 +214,33 @@ export async function playerSafety(req: Request, env: Env, ctx: ExecutionContext
   if(path==='feedback')return post?cases(db,req,id,undefined,false,undefined,env.VERSION??'local'):failure(405,'Method not allowed');
   if(path==='clubs'||path.startsWith('clubs/'))return clubRoute(req,env,id,ctx);
   if (/^notifications(\/|$)/.test(path)) return inboxRoute(req, env, id, ctx);
+  if (path === 'cases/hand-dispute') {
+    if (!post) return failure(405, 'Method not allowed');
+    const input = z.object({
+      gameId: z.string().uuid(),
+      commitment: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+      message: z.string().trim().min(3).max(1200),
+    }).strict().safeParse(await read());
+    if (!input.success)
+      return failure(400, 'Invalid hand dispute', 'INVALID_DISPUTE', String(input.error.issues[0]?.path[0] ?? 'body'));
+    const {gameId, commitment, message} = input.data;
+    const result = await lobby(env).fetch('https://internal/replay', {
+      method: 'POST', body: JSON.stringify({game:gameId, player:id}),
+    });
+    if (result.status === 429) return result;
+    if (result.status === 404) return failure(404, 'Hand not found', 'HAND_NOT_FOUND');
+    if (!result.ok) return failure(503, 'Hand history unavailable');
+    const {hand} = await result.json<{hand:{dealCommitment?:string}}>();
+    const comparison = !commitment || !hand.dealCommitment ? 'comparison unavailable'
+      : commitment === hand.dealCommitment ? 'matching commitment' : 'reported mismatch';
+    return cases(db, new Request(new URL('/api/cases', req.url), {
+      method: 'POST',
+      body: JSON.stringify({
+        kind: 'support', game: gameId, subject: 'Hand dispute · ' + comparison,
+        message: 'Player-supplied commitment ' + (commitment ?? 'unavailable') + '\n' + message,
+      }),
+    }), id);
+  }
   if (/^cases(\/[^/]+)?$/.test(path)) return cases(db, req, id);
   if (!post && path === 'account/sessions') {
     const sessions = await db

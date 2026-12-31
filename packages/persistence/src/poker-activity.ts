@@ -172,7 +172,8 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
     if (!row) return Response.json({}, {status:404})
     const hand = JSON.parse(row.data)
     for (const action of hand.actions ?? []) delete action.decisionMs
-    return Response.json({ hand, envelope: row.envelopes && JSON.parse(row.envelopes)[player] })
+    const sealed = row.envelopes && JSON.parse(row.envelopes)
+    return Response.json({ hand, envelope: sealed?.[player], digests: sealed?._proof })
   }
   // Keep the exact lookup on the (player,game) key. An optional OR here
   // makes SQLite walk every newer deal before finding an old hand.

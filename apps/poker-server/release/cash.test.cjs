@@ -6,6 +6,9 @@ const { outputFiles } = require('esbuild').buildSync({
   stdin: {
     contents: `
     export * from './cash-engine'
+    export * from './deal-proof'
+    export {DeckManager} from '@primo-poker/core'
+    export {replay} from '../../api/src/hand-replay'
     export {initializeActivity, activityQuery} from './poker-activity'
     export {strength,cardId} from '../../api/src/equity'
     export * from './sit-and-go'
@@ -32,6 +35,7 @@ const { outputFiles } = require('esbuild').buildSync({
 const engine = { exports: {} };
 new Function('module', 'require', outputFiles[0].text)(engine, require);
 require('./cash-cases.cjs')(test, engine);
+require('./fairness-cases.cjs')(test, engine.exports);
 test('settlement agrees with exhaustive five-card scoring',()=>{
   const result=require('./showdown-audit.cjs')(engine.exports,Number(process.env.AUDIT_SAMPLES || 20));
   if(process.env.AUDIT_SAMPLES) console.table(result);

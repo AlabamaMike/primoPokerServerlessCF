@@ -124,6 +124,7 @@ async function connect(user, reconnect = false) {
   ws.on('message', raw => {
     if (raw.toString() === 'pong') return;
     const m = JSON.parse(raw);
+    if (active && m.type === 'hand_complete') room.completed.add(m.payload.gameId);
     if (m.type === 'hole_cards' && !user.seated) user.leak = true;
   });
   const { payload } = await expect(user, 'connection_established');
@@ -169,7 +170,7 @@ async function addRoom() {
     bigBlind: 2,
     timeBank: 90,
   });
-  const room = { id: table.tableId, group };
+  const room = { id: table.tableId, group, scripted: new Set(), completed: new Set() };
   rooms.push(room);
   await parallel(group, 4, async u => {
     u.room = room;
@@ -205,6 +206,11 @@ async function exercise(room) {
     payload: { action: 'fold', expectedGameId: p.tableState.gameState.gameId },
   });
   collect('foldToPayout', start);
+  if (active) {
+    check(payload.gameId === p.tableState.gameState.gameId && !room.scripted.has(payload.gameId),
+      'Scripted deal missing or repeated');
+    room.scripted.add(payload.gameId);
+  }
   const winner = active ? actor : pair.find(u => u !== actor);
   check(payload.refunds?.length === 1 && payload.refunds[0].playerId === winner.id &&
     payload.refunds[0].amount === (active ? 5 : 1), 'Uncalled chips');
@@ -280,20 +286,38 @@ async function main() {
         (Date.now() - start) / 1000,
         JSON.stringify(timings)
       );
-      // Each disposable account was dealt exactly one hand per round.
-      // Check permanent ownership and avoid assuming that no UTC reset ran.
+      // When a leave takes longer than the inter-hand pause, the seats can
+      // be dealt another hand. Require socket, history and rewards to agree.
+      // Every scripted hand still has to settle exactly once.
       if (count >= 10) {
         await parallel(clients, 5, async user => {
+          const room = user.room;
+          const {history, pagination} = await api('players/me/hands?limit=50&tableId=' + room.id, user);
+          const ids = new Set(history.map(h => h.gameId));
+          check(!pagination.hasMore && history.length === ids.size && ids.size === room.completed.size &&
+            [...room.completed].every(id => ids.has(id)), 'History differs from socket settlements');
+          check(room.scripted.size === count && [...room.scripted].every(id => ids.has(id)),
+            'Missing scripted hand in history');
+          for (const h of history) {
+            check(h.players.length === 2 && room.group.every(u => h.players.some(p => p.id === u.id)) &&
+              h.players.reduce((total, p) => total + p.paid - p.award, 0) === 0, 'Unbalanced hand history');
+            if (room.scripted.has(h.gameId)) continue;
+            const [a] = h.actions;
+            check(h.actions.length === 1 && a.automatic && a.action === 'fold' && a.phase === 'pre_flop' &&
+              a.playerId === room.group[0].id && [2, 3].includes(h.pot), 'Unexpected extra hand');
+          }
           const board = await api('players/me/challenges', user);
           const weekly = board.objectives.find(o => o.id === 'weekly-hands');
           const seasonal = board.objectives.find(o => o.id === 'season-hands');
           check(board.inventory.filter(c => c.id === 'regular').length === 1, 'Missing daily title');
           if (weekly.startsAt <= start) {
-            check(weekly.current === count && weekly.remaining === 0, 'Weekly credit mismatch');
+            check(weekly.current === ids.size && weekly.remaining === 0, 'Weekly credit mismatch ' + weekly.current + ' expected ' + ids.size);
             check(board.inventory.filter(c => c.id === 'tidal').length === 1, 'Weekly reward mismatch');
           }
-          if (seasonal.startsAt <= start) check(seasonal.current === count, 'Seasonal credit mismatch');
+          if (seasonal.startsAt <= start) check(seasonal.current === ids.size, 'Seasonal credit mismatch');
         });
+        console.log('PASS exact socket and history reconciliation, scripted hands', count * tables,
+          'additional forced exit folds', rooms.reduce((n, room) => n + room.completed.size - count, 0));
         console.log('PASS challenge totals and unique cosmetic rewards across', clients.length, 'funded seats');
       }
       return;

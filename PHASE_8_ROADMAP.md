@@ -1,15 +1,15 @@
 # Phase 8 backend roadmap — Public launch and growth
 
-[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8B through 8E are live. 8A remains in progress.** The public rollout decision remains with the operator.
+[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8A through 8E are live. 8F is next.** The public rollout decision remains with the operator.
 
 | Phase | Milestone | Priority | Status |
 | --- | --- | --- | --- |
-| [8A](#8a) | Launch operations and automated safeguards | Next | In verification |
+| [8A](#8a) | Launch operations and automated safeguards | High | Complete |
 | [8B](#8b) | Game fairness and anti-cheating | High | Complete |
 | [8C](#8c) | Player acquisition and referrals | High | Complete |
 | [8D](#8d) | Social gaming and community | Medium | Complete |
 | [8E](#8e) | Virtual economy and monetization | Medium | Complete |
-| [8F](#8f) | High-concurrency scaling and cost optimization | High | Planned |
+| [8F](#8f) | High-concurrency scaling and cost optimization | High | Next |
 
 ## Delivery and launch decisions
 
@@ -20,6 +20,10 @@
 ## 8A
 
 ### Launch operations and automated safeguards
+
+**Released** — Worker `1901ab7987f0` passed staging before production on 2026-12-31 UTC. [PR #238](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/238) · [Administrator guide](apps/poker-server/release/phase-8a.md) · [Release evidence](https://github.com/AlabamaMike/primoPokerServerlessCF/actions/runs/52972491305)
+
+Migration `0029_staff_delivery.sql` added opt-in staff contacts and a delivery queue. An isolated mail sink verified ownership, retries, daily deduplication, incident suppression and recovery. A disposable staging wallet rejected new funding, allowed refunds and settlement, and required a healthy recheck and audited administrator release. Live Health passed Chromium checks. Both admission races honored the last available slot. Production retained 592 player IDs, 14 clubs and the staff account. Administrator MFA and verification of a dedicated staff mailbox remain operator tasks.
 
 Build on [Operations and recovery](apps/poker-server/release/phase-4c.md), [Launch Controls](apps/poker-server/release/phase-7a.md) and the [Cloudflare cost reports](apps/poker-server/release/phase-4b.md).
 
@@ -32,8 +36,6 @@ Build on [Operations and recovery](apps/poker-server/release/phase-4c.md), [Laun
 | Release regression detection | Compare similar workloads with the preceding verified build. Show sample coverage and detect increased errors and slow requests. Exercise low-volume and rollback cases. |
 | Cloudflare spending | Show forecast against the configured budget, distinguish estimates from invoices and flag approaching or exceeded limits. |
 | Daily administrator summary | Summarize the previous UTC day, incident history, peaks, usage and data gaps. Verify one delivery per intended recipient per day, including retries. |
-
-See [the administrator guide](apps/poker-server/release/phase-8a.md) for staff email verification, live health, automatic containment and audited release.
 
 ## 8B
 
@@ -88,6 +90,8 @@ Plan a cosmetic marketplace, premium memberships, tournament tickets, promotiona
 ## 8F
 
 ### High-concurrency scaling and cost optimization
+
+**Follow-up from 8A** — Profile full-state synchronization latency before increasing capacity. The staged 200-socket run conserved chips and closed cleanly, but full sync p95 reached 9,058 ms across 300 requests. Compact sync p95 was 641 ms. A repeat from a separate client on the same staging build measured 602 ms full and 584 ms compact, with no unplanned disconnects in either run. Measure both separately and record client location and sample coverage.
 
 | Measure | Verified Phase 7 baseline | Phase 8 target |
 | --- | --- | --- |

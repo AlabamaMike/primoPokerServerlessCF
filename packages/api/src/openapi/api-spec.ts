@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { OpenAPIGenerator, createApiResponseSchema, createPaginatedResponseSchema } from './generator';
 import { 
-  SeasonSchema, TournamentTemplateSchema,
+  SeasonSchema, TournamentTemplateSchema, GroupSchema, GroupInviteSchema, GroupReplySchema, NightSchema, CompetitionSchema, GameRevisionSchema, MoveNightSchema,
   CreatePlayerNoteSchema,
   PlayerSchema, 
   TableConfigSchema,
@@ -947,6 +947,29 @@ export function generateOpenAPISpec(): string {
     responses:{200:{description:'Ranked players and pagination'},400:{description:'INVALID_QUERY'},429:statisticsLimit}
   });
   const clubProfile = z.object({name:z.string().min(3).max(50),description:z.string().max(500).optional()});
+  for (const section of ['', '/groups/{id}', '/games/{id}']) {
+    generator.addEndpoint('/api/community'+section,'get',{
+      operationId:'communityRead'+section.replace(/[^a-z]/g,''),tags:['Community'],
+      summary:section?'Read a private group or game':'List friend groups, invitations, poker nights and club competitions',
+      parameters:section?[param('id')]:[query('offset',z.number().int().min(0).max(100000))],
+      responses:{200:{description:'Authorized community data'},404:{description:'Community item unavailable'}}
+    });
+  }
+  for(const [section,schema] of Object.entries({
+    groups:GroupSchema,nights:NightSchema,competitions:CompetitionSchema,
+    'groups/{id}/invite':GroupInviteSchema,'groups/{id}/accept':GroupReplySchema,
+    'groups/{id}/decline':GroupReplySchema,'groups/{id}/revoke':GroupReplySchema,
+    'groups/{id}/leave':GroupReplySchema,'groups/{id}/archive':z.object({}),
+    'games/{id}/approve':GameRevisionSchema,'games/{id}/decline':GameRevisionSchema,
+    'games/{id}/cancel':GameRevisionSchema,'games/{id}/move':MoveNightSchema,'games/{id}/open':z.object({})
+  })){
+    generator.addEndpoint('/api/community/'+section,'post',{
+      operationId:'communityWrite'+section.replace(/[^a-z]/g,''),tags:['Community'],
+      summary:'Community '+section.replace('/{id}/',' '),parameters:section.includes('{id}')?[param('id')]:[],
+      requestBody:{schema},responses:{200:{description:'Community action accepted'},400:{description:'Invalid fields'},
+        403:{description:'Insufficient permissions'},404:{description:'Unavailable'},409:{description:'Refresh before retrying'}}
+    });
+  }
   const clubPlayer = z.object({playerId:z.string().uuid()});
   const clubText = z.object({message:z.string().min(3).max(1000)});
   const clubActions = {

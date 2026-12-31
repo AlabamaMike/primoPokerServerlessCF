@@ -7,7 +7,7 @@
 | [8A](#8a) | Launch operations and automated safeguards | Next | In progress |
 | [8B](#8b) | Game fairness and anti-cheating | High | Complete |
 | [8C](#8c) | Player acquisition and referrals | High | Complete |
-| [8D](#8d) | Social gaming and community | Medium | Planned |
+| [8D](#8d) | Social gaming and community | Medium | In verification |
 | [8E](#8e) | Virtual economy and monetization | Medium | Planned |
 | [8F](#8f) | High-concurrency scaling and cost optimization | High | Planned |
 
@@ -62,6 +62,8 @@ Provide personal links and referral codes, abuse-resistant referral rewards, pro
 ## 8D
 
 ### Social gaming and community
+
+[Community game integration guide](apps/poker-server/release/phase-8d.md)
 
 Add private home games, recurring poker nights, friend groups, group invitations, club competitions, inter-club tournaments and enhanced spectator experiences.
 

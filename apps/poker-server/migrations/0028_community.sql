@@ -22,7 +22,8 @@ CREATE INDEX IF NOT EXISTS game_circle ON community_games(circle,state,starts);
 CREATE INDEX IF NOT EXISTS game_home ON community_games(home,state,starts);
 CREATE INDEX IF NOT EXISTS game_away ON community_games(away,state,starts);
 CREATE INDEX IF NOT EXISTS game_author ON community_games(organizer,created);
-CREATE VIEW IF NOT EXISTS community_access AS
+DROP VIEW IF EXISTS community_access;
+CREATE VIEW community_access AS
  SELECT g.id room,m.player,m.role,NULL side FROM community_games g
  JOIN friend_groups f ON f.id=g.circle JOIN group_people m ON m.circle=f.id
  WHERE f.archived IS NULL AND m.accepted IS NOT NULL AND NOT EXISTS(

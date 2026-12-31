@@ -1,13 +1,13 @@
 # Phase 8 backend roadmap — Public launch and growth
 
-[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8B and 8C are live. 8A remains in progress.** The public rollout decision remains with the operator.
+[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8B, 8C and 8D are live. 8A remains in progress.** The public rollout decision remains with the operator.
 
 | Phase | Milestone | Priority | Status |
 | --- | --- | --- | --- |
 | [8A](#8a) | Launch operations and automated safeguards | Next | In progress |
 | [8B](#8b) | Game fairness and anti-cheating | High | Complete |
 | [8C](#8c) | Player acquisition and referrals | High | Complete |
-| [8D](#8d) | Social gaming and community | Medium | In verification |
+| [8D](#8d) | Social gaming and community | Medium | Complete |
 | [8E](#8e) | Virtual economy and monetization | Medium | Planned |
 | [8F](#8f) | High-concurrency scaling and cost optimization | High | Planned |
 
@@ -63,7 +63,9 @@ Provide personal links and referral codes, abuse-resistant referral rewards, pro
 
 ### Social gaming and community
 
-[Community game integration guide](apps/poker-server/release/phase-8d.md)
+**Released** — Worker `7b601cd2b024` passed staging before production on 2026-12-31 UTC. [PR #241](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/241) · [Community game integration guide](apps/poker-server/release/phase-8d.md) · [Release evidence](https://github.com/AlabamaMike/primoPokerServerlessCF/actions/runs/52934212871)
+
+Staging verified revoked invitations and blocks, private spectator reconnects, daylight-saving transitions, individual schedule changes, independent club approval, balanced seats, refunds and a 40-chip inter-club payout. Load tests reconciled 420 scripted hands and passed at 200 authenticated sockets. Production retained 592 player IDs, 14 clubs and one staff account. No test games or groups were created in production.
 
 Add private home games, recurring poker nights, friend groups, group invitations, club competitions, inter-club tournaments and enhanced spectator experiences.
 

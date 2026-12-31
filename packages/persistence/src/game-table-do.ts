@@ -1,3 +1,4 @@
+import { communityRoster, publishCommunity, reserveCommunity, standings, type CommunityRoom } from './community-room'
 import {fitsTable,type MatchRequest,type MatchSeat} from './match-admission'
 import { seatHour, type SeatHour } from './seat-telemetry'
 import {admitSeat, launchError, readLaunch, type LaunchFeature} from './launch'
@@ -71,6 +72,7 @@ export interface GameTablePlayer extends Omit<Player, 'isDealer'> {
 export interface GameTableState {
   seatHour?:SeatHour
   replayCards?: Record<string, Record<string, string>>
+  community?: CommunityRoom
   clubId?: string
   clubClosed?: boolean
   seasonId?:string
@@ -137,6 +139,7 @@ export class GameTableDurableObject {
   }
 
   private sampledUsage?:GameTableState['clubUsage']
+  private sides=new Map<string,string>()
   private roster = new Map<string,string>()
   private manager(id:string){
     const role=this.roster.get(id)
@@ -168,6 +171,7 @@ export class GameTableDurableObject {
         body: JSON.stringify({ room: t.tableId, online, event, summary, telemetry:t.seatHour, results: t.results ?? [] }),
       })
       if (!response.ok) throw Error('Activity unavailable')
+      if(t.community)await publishCommunity(this.env.DB!,t,summary)
       if(t.clubId){
         const players=await publishClub(this.env.DB!,t,summary)
         if(players.length)await ns.get(ns.idFromName('main-lobby')).fetch('https://internal/inbox/push',{
@@ -259,15 +263,25 @@ export class GameTableDurableObject {
       t.indexedSeats=true
       await this.save()
     }
+    if(t.community){
+      const {roles,sides}=await communityRoster(this.env.DB!,t.tableId,t.community)
+      this.roster=roles
+      this.sides=sides
+      // A change of allegiance before the deal requires a fresh funded registration.
+      if(t.tournament?.status==='registering')for(const id of t.players.keys())
+        if(sides.get(id)!==t.community.teams[id])this.roster.delete(id)
+    }
     if(t.clubId){
       this.roster=await clubRoster(this.env.DB!,t.clubId)
       // Keep read-only inputs until the next normal save, without waking idle rooms.
       this.sampledUsage ??= t.clubUsage!
       t.clubUsage=this.sampledUsage
       t.clubUsage.inputs++
+    }
+    if(t.clubId||t.community){
       for(const ws of this.durableObjectState.getWebSockets()){
         const info=ws.deserializeAttachment() as Identity
-        if(ws.readyState===1 && !this.roster.has(info.playerId)){this.send(ws,'club_access_revoked',{clubId:t.clubId});ws.close(4003,'Club access revoked')}
+        if(ws.readyState===1 && !this.roster.has(info.playerId)){this.send(ws,t.community?'community_access_revoked':'club_access_revoked',{clubId:t.clubId,tableId:t.tableId});ws.close(4003,'Club access revoked')}
       }
     }
     t.lobbyRevision ??= 0
@@ -286,7 +300,7 @@ export class GameTableDurableObject {
       await this.completeFunds()
       await this.changed()
     }
-    if(t.clubId)await this.reconcileClub()
+    if(t.clubId||t.community)await this.reconcileClub()
     // Recover if eviction followed the final action or the last entry hold,
     // before changed() scheduled the next deal or recorded the result.
     if (this.needsRoundRecovery() ||
@@ -565,7 +579,10 @@ export class GameTableDurableObject {
   ) {
     const t = this.state,
       c = t.config
-    if(t.clubId&&!this.roster.has(id))return failure('Club membership required',403)
+    if((t.clubId||t.community)&&!this.roster.has(id))return failure('Membership required',403)
+    if(t.community&&this.roster.get(id)==='viewer')return failure('Watch only',403,'SPECTATOR_ONLY')
+    if(t.community?.away&&ordered(t).filter(p=>t.community!.teams[p.id]===this.sides.get(id)).length>=c.maxPlayers/2)
+      return failure('Team full',409,'TEAM_FULL')
     if(t.drain)return failure('Table is settling for maintenance',503,'MAINTENANCE')
     if (registering !== !!t.tournament) return failure('Use tournament registration for tournament seats', 409)
     if (t.tournament && (t.tournament.status !== 'registering' || t.tournament.paused || Date.now() >= t.tournament.expiresAt)) return failure('Registration closed', 409)
@@ -601,6 +618,7 @@ export class GameTableDurableObject {
     if(blocked)return blocked
     const gate=await this.matchGate(id,match?.key)
     if(gate)return gate
+    if(t.community?.home)t.community.teams[id]=this.sides.get(id)!
     const holdId = crypto.randomUUID()
     const socketIds = this.sockets().filter(x => x.info.playerId === id).map(x => x.info.socketId)
     const socketId = socketIds[0]
@@ -749,6 +767,11 @@ export class GameTableDurableObject {
     const t = this.state, g = board.game
     if (g?.phase === GamePhase.FINISHED && g.winners && !g.announced) {
       g.announced = true
+      if(t.community){
+        t.community.recent.unshift({gameId:g.gameId,tableNumber:tableNumber??1,
+          winners:g.winners.map(({playerId,amount})=>({playerId,amount}))})
+        t.community.recent.length=Math.min(t.community.recent.length,5)
+      }
       const time = Date.now()
       const totals = (t.totals ??= { hands: 0, chips: 0, flopPlayers: 0, recent: [] })
       totals.hands++
@@ -768,7 +791,7 @@ export class GameTableDurableObject {
           tableName: t.config.name,
           durationMs: Math.max(0,time - new Date(g.timestamp).getTime()) || 0,
           ...(g.blindPosts && {blindPosts:g.blindPosts}),
-          clubId:t.clubId, gameId: g.gameId, gameType: t.config.gameType,
+          ...(t.community?{communityId:t.tableId}:{}),clubId:t.clubId, gameId: g.gameId, gameType: t.config.gameType,
           format: t.tournament ? 'tournament' : 'cash',
           dealerId: g.dealerId, smallBlindId: g.smallBlindId, bigBlindId: g.bigBlindId,
           smallBlind: t.config.smallBlind,
@@ -839,7 +862,7 @@ export class GameTableDurableObject {
       await this.publishListing()
       this.broadcast('table_state_update', this.view())
     }
-    if(t.tournament?.finishedAt && t.clubId) for(const {ws} of this.sockets())ws.close(1000,'Club event ended')
+    if(t.tournament?.finishedAt && (t.clubId||t.community)) for(const {ws} of this.sockets())ws.close(1000,'Club event ended')
   }
 
   // A single durable alarm drives the hand clock, reconnect grace and wallet retries.
@@ -1097,9 +1120,10 @@ export class GameTableDurableObject {
       }
       const exists = await this.load()
       if (path === '/create' || path === '/create-tournament') {
+        const revision=request.headers.get('X-Community-Revision')
         const season=request.headers.get('X-League-Season')
         if (exists) {
-          if(season && this.state.seasonId===season){
+          if((season && this.state.seasonId===season)||(revision && this.state.community && this.roster.has(request.headers.get('X-Creator-ID')!))){
             this.lastOnline=undefined
             await this.publishActivity()
             return Response.json({id:this.state.tableId})
@@ -1143,6 +1167,17 @@ export class GameTableDurableObject {
           return failure(
             'Use whole-chip no-limit or pot-limit Hold’em or Omaha High cash games without antes'
           )
+        let community:CommunityRoom|undefined
+        if(revision){
+          if(!creatorId||clubId||season)return failure('Invalid community game',400)
+          const access=await reserveCommunity(this.env.DB!,config.id,creatorId,Number(revision),event)
+          if(!access)return failure('Game changed or unavailable',409)
+          config.isPrivate=true
+          community={...access,teams:{},recent:[]}
+          const {roles,sides}=await communityRoster(this.env.DB!,config.id,community)
+          this.roster=roles
+          this.sides=sides
+        }
         if(clubId!==undefined){
           const hosted=season && event && settings.startsAt && creatorId
             ? await reserveLeagueRoom(this.env.DB!,clubId,config.id,season,creatorId,settings.startsAt)
@@ -1155,7 +1190,7 @@ export class GameTableDurableObject {
         }
         config.timeBank = Math.min(120, config.timeBank || 30)
         this.state = {
-          config,indexedSeats:true,
+          config,indexedSeats:true,...(community?{community}:{}),
           ...(season?{seasonId:season}:{}),
           ...(clubId?{clubId,clubUsage:{inputs:1,saves:0,socketMessages:0,alarms:0}}:{}),
           tableId: config.id,
@@ -1206,7 +1241,7 @@ export class GameTableDurableObject {
       const username = request.headers.get('X-Username')!
       const room=this.state
       if(path.startsWith('/match/') && request.method==='POST')return this.matchRoute(path,request,id)
-      if(room.clubId){
+      if(room.clubId||room.community){
         if(path==='/club/refresh')return Response.json({ok:true})
         if(room.clubClosed||!this.roster.has(id))return failure('Table not found',404)
         if(room.tournament?.finishedAt && request.headers.get('Upgrade')==='websocket')return Response.json(
@@ -1228,7 +1263,7 @@ export class GameTableDurableObject {
         const t = this.state
         const event = t.tournament
         if (!event) return failure('Tournament not found', 404)
-        const canManage=t.clubId?this.manager(id):event.creatorId===id
+        const canManage=t.clubId||t.community?this.manager(id):event.creatorId===id
         const denied=()=>t.clubId?failure('Club owner or manager required',403,'CLUB_FORBIDDEN'):
           failure('Only the creator can manage registration',403,'TOURNAMENT_FORBIDDEN')
         if (path === '/tournament') return Response.json({...tournamentView(t),canManage})
@@ -1275,7 +1310,7 @@ export class GameTableDurableObject {
           else if (path === '/tournament/pause') event.paused = true
           else if (path === '/tournament/resume') event.paused = false
           else if (path === '/tournament/start') {
-            if (event.startsAt || t.players.size < (event.minPlayers ?? 2)) return failure('Cannot start yet', 409)
+            if (event.startsAt || t.community?.away || t.players.size < (event.minPlayers ?? 2)) return failure('Cannot start yet', 409)
             startTournament(t)
           } else return failure('Unknown operation', 404)
           await this.changed()
@@ -1342,6 +1377,7 @@ export class GameTableDurableObject {
     const t = boardState(this.state, b), g = t.game, players = this.players(t)
     return {
       tableId: t.tableId, clubId:t.clubId,
+      ...(t.community?{communityId:t.tableId}:{}),
       ...(t.tournament ? { tournament: tournamentView(this.state), tableNumber: b?.number ?? 1 } : {}),
       config: { ...t.config, password: undefined },
       players,
@@ -1383,7 +1419,7 @@ export class GameTableDurableObject {
   }
 
   private authorized(info: Identity) {
-    if(this.state.clubId && !this.roster.has(info.playerId))return false
+    if((this.state.clubId||this.state.community) && !this.roster.has(info.playerId))return false
     const p = this.state.players.get(info.playerId)
     return p
       ? p.socketId === info.socketId || !!p.socketIds?.includes(info.socketId)
@@ -1436,7 +1472,7 @@ export class GameTableDurableObject {
     if(!p && tableNumber>(t.tournament?.boards?.length??1))
       return new Response(null,{status:400,headers:{'X-Poker-Error':'INVALID_TABLE_NUMBER'}})
     if (!p && !t.spectators.has(playerId)) {
-      if (!t.clubId && (t.config.isPrivate || t.config.password)) return failure('Join first', 403)
+      if (!t.clubId && !t.community && (t.config.isPrivate || t.config.password)) return failure('Join first', 403)
       t.spectators.set(playerId, { id: playerId, username, joinedAt: Date.now() })
     }
     const pair = new WebSocketPair()
@@ -1545,7 +1581,7 @@ export class GameTableDurableObject {
         if(await this.load()) this.send(ws,'error',{error:'Invalid JSON'})
         return
       }
-      const sync=event?.type==='request_state_sync'||event?.type==='sync_state'
+      const sync=event?.type==='request_state_sync'||event?.type==='sync_state'||event?.type==='spectator_briefing'
       if (sync) {
         info.syncs=(info.syncs??0)+1
         if(info.syncs>10)return rejectFrame(1008,'Sync rate exceeded')
@@ -1645,6 +1681,17 @@ export class GameTableDurableObject {
             }, t.tournament?.boards ? this.selection(info) : undefined)
           }
           return
+        case 'spectator_briefing': {
+          if(!t.community||t.players.has(id))return this.send(ws,'error',{code:'SPECTATOR_REQUIRED'})
+          // Never forward a player record, action log, hand object or deck.
+          return this.send(ws,'spectator_briefing',{tableId:t.tableId,tableNumber:this.selection(info),
+            recent:t.community.recent,standings:standings(t),
+            boards:(t.tournament?.boards?.length?t.tournament.boards:[undefined]).map(b=>{
+              const view=boardState(t,b)
+              return {tableNumber:b?.number??1,pot:view.game?.pot??0,phase:view.game?.phase,
+                seats:ordered(view).map(p=>({id:p.id,username:p.username,chips:p.chips,seat:p.position?.seat}))}
+            })})
+        }
         case 'spectate_table':
           if (t.players.has(id)) return this.send(ws, 'error', { error: 'Stand up first' })
           if(data.tableNumber!==undefined){
@@ -1659,6 +1706,7 @@ export class GameTableDurableObject {
           if (!t.players.has(id)) ws.close(1000)
           return
         case 'reserve_seat': {
+          if(t.community&&this.roster.get(id)==='viewer')return this.send(ws,'error',{code:'SPECTATOR_ONLY'})
           const blocked=await this.blocked(id,undefined,true)
           if(blocked)return this.send(ws,'error',await blocked.json<object>())
           const seatIndex = data.seatIndex

@@ -32,6 +32,21 @@ class MigrationTest(unittest.TestCase):
         """)
         self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
 
+    def test_community_upgrade_preserves_invitations_and_blocks_exclude_members(self):
+        self.upgrade()
+        db = self.db
+        db.execute("INSERT INTO friend_groups VALUES('friends','a','Friday',1,NULL)")
+        db.execute("INSERT INTO group_people VALUES('friends','b','t','viewer',NULL)")
+        db.execute("INSERT INTO community_games(id,series,organizer,circle,settings,starts,zone,created,state) VALUES('night','s','a','friends','{}',1,'UTC',1,'scheduled')")
+        query = "SELECT player,role FROM community_access WHERE room='night'"
+        self.assertFalse(db.execute(query).fetchall())
+        db.execute("UPDATE group_people SET accepted=1 WHERE ticket='t'")
+        db.executescript((MIGRATIONS / '0028_community.sql').read_text())
+        self.assertEqual(db.execute(query).fetchall(), [('b','viewer')])
+        db.execute("INSERT INTO block_list(blocker_id,blocked_id) VALUES('b','a')")
+        self.assertFalse(db.execute(query).fetchall())
+        self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
     def test_acquisition_migration_replays_without_touching_players_or_receipts(self):
         self.upgrade()
         db = self.db

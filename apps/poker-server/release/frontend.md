@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 8D community games](phase-8d.md) covers invitation tickets, home games, time zones, club competitions and spectator briefings.
+
 [Phase 8C acquisition](phase-8c.md) covers referral links, campaign setup, onboarding rewards and ledger reconciliation.
 
 [Phase 8B game fairness](phase-8b.md) covers live hand receipts, the independent verifier, disputes and staff investigation.

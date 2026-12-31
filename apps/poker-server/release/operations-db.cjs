@@ -49,6 +49,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     '0025_engagement.sql',
     '0026_launch_review.sql',
     '0027_acquisition.sql',
+    '0028_community.sql',
   ];
   const rows = await query('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1');
   const last = sequence.indexOf(rows[0]?.name);
@@ -69,6 +70,7 @@ module.exports = async function operationsDB(request, base, stage, expectedVersi
     "engagement_preferences",
     "launch_proofs","launch_reviews",
     "promo_campaigns","referral_codes","acquisitions","promo_awards",
+    "friend_groups","group_people","community_games","community_access",
     'poker_clubs','club_members','club_audit','club_reports','club_rooms','club_limits',
     'club_templates','club_seasons','league_events',
     'ops_hour',

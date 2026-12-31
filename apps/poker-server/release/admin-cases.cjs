@@ -469,6 +469,7 @@ module.exports = async function adminCases(
       'PASS durable staff audit for sensitive reads, changes, denials and rejected wallet operations'
     );
     await require('./league-cases.cjs')({origin,request,staff,roles,register,query,cron});
+    await require('./acquisition-cases.cjs')({staff,roles,request,register,config,query,origin});
     await require('./integrity-cases.cjs')({staff,roles,register,request,config,cron,ops});
     await require('./club-cases.cjs')({origin,request,staff,roles,register});
     await require('./safety-cases.cjs')({request,staff,roles,register,query,accessKey:adminKey})

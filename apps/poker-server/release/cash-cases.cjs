@@ -244,7 +244,8 @@ module.exports = function register(test, engine) {
   function memoryObject() {
     const db = new Map();
     const storage = {
-      get: async key => structuredClone(db.get(key)),
+      get: async key => structuredClone(Array.isArray(key)
+        ? new Map(key.filter(k => db.has(k)).map(k => [k,db.get(k)])) : db.get(key)),
       list: async ({ prefix, startAfter = '', limit }) => structuredClone(new Map(
         [...db].filter(([key]) => key.startsWith(prefix) && key > startAfter).sort().slice(0, limit)
       )),
@@ -258,6 +259,37 @@ module.exports = function register(test, engine) {
     };
     return { storage, blockConcurrencyWhile: fn => fn(), getWebSockets: () => [] };
   }
+  test('both promotion legs survive wallet restarts as one signed, permanent receipt',async()=>{
+    const { WalletManagerDurableObject, sendWallet }=engine.exports;
+    const state=memoryObject(),env={WALLET_HMAC_SECRET:crypto.randomUUID()};
+    const wallet=()=>new WalletManagerDurableObject(state,env);
+    const input={action:'award',player:crypto.randomUUID(),sponsor:crypto.randomUUID(),campaign:'SPRING',welcome:500,bonus:100};
+    const request=data=>new Request('https://wallet/wallet/promotions',{method:'POST',body:JSON.stringify(data)});
+    const send=data=>sendWallet(wallet(),request(data),env);
+    assert.equal((await wallet().fetch(request(input))).status,401);
+    for(const invalid of [{sponsor:input.player},{welcome:0.5},{bonus:2001},{sponsor:null},{campaign:'?'}])
+      assert.equal((await send({...input,...invalid})).status,400);
+    const first=await (await send(input)).json();
+    assert(first.data.welcomeTx&&first.data.bonusTx);
+    assert.deepEqual(await (await send(input)).json(),first);
+    assert.equal((await send({...input,campaign:'FALL'})).status,409);
+    for(const [id,amount,tx] of [[input.player,500,first.data.welcomeTx],[input.sponsor,100,first.data.bonusTx]]){
+      const ledger=await state.storage.get('wallet:v2:account:'+id);
+      assert.equal(ledger.wallet.balance,10000+amount);
+      assert.equal(ledger.transactions.length,2);
+      assert.equal(ledger.transactions.at(-1).id,tx);
+    }
+    const totals=(await (await send({action:'totals',codes:['SPRING','FALL']})).json()).data;
+    assert.deepEqual({...totals.SPRING},{count:1,welcome:500,bonus:100});
+    assert.deepEqual({...totals.FALL},{count:0,welcome:0,bonus:0});
+    assert.equal((await send({action:'totals',codes:Array(51).fill('BAD')})).status,400);
+    assert.equal((await send({action:'totals',codes:['!']})).status,400);
+    assert.equal((await wallet().fetch(new Request('https://wallet/wallet/promotions'))).status,405);
+    for(const invalid of [{player:0},{sponsor:'no'},{campaign:null},{bonus:-1},{welcome:2001},{welcome:0},{bonus:1.5}])
+      assert.equal((await send({...input,...invalid})).status,400);
+    const direct=await (await send({...input,player:crypto.randomUUID(),sponsor:null,bonus:0})).json();
+    assert(direct.data.welcomeTx&&!direct.data.bonusTx);
+  });
   test('staff wallet receipts survive a restart and preserve rejected debits', async () => {
     const { WalletManagerDurableObject, sendWallet } = engine.exports;
     const state = memoryObject(), env = { WALLET_HMAC_SECRET: crypto.randomUUID() };

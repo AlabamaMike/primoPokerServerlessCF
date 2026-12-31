@@ -55,6 +55,14 @@ module.exports = async function consoleCheck(ops, account, player, ticket) {
       page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))]);
     console.log('PASS Chromium live health, visibility refresh and aggregate daily download');
 
+    await click('Acquisition');
+    await page.getByRole('heading',{name:'Acquisition cohorts'}).waitFor();
+    await page.getByRole('heading',{name:'Campaign ledger'}).waitFor();
+    await page.getByText('matched',{exact:true}).first().waitFor();
+    await click('Create campaign');
+    await page.getByText('Enter a campaign code, title and end time.',{exact:true}).waitFor();
+    assert(!(await page.locator('#rows').innerText()).includes(player));
+    console.log('PASS Chromium acquisition cohorts, ledger and campaign validation');
     await click('Cases');
     await page.locator('#search').fill(ticket);
     await Promise.all([page.waitForResponse(r=>r.url().includes('/cases?')&&r.url().includes(ticket)),click('Refresh')]);

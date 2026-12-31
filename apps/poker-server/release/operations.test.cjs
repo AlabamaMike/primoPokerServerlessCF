@@ -401,7 +401,7 @@ function mailModule(path) {
     write: false,
     format: 'cjs',
     platform: 'node',
-    alias: { '@primo-poker/persistence': '../../../packages/persistence/src/session-notices.ts', zod: require.resolve('zod/v3') },
+    alias: { '@primo-poker/persistence': './promotion-dependencies.ts', zod: require.resolve('zod/v3') },
     external: ['@primo-poker/security', 'cloudflare:email'],
   }).outputFiles[0];
   const target = { exports: {} };

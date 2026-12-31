@@ -159,10 +159,31 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
       now-day,now-5*60000,now-10*60000,now-3600000).toArray()[0]!
     return Response.json({ ...counts, checkedAt: now, status: counts.staleTournaments ? 'degraded' : 'healthy' })
   }
-  const { player, game, limit, offset, status,format,gameType,tableId } = await req.json<{
-    player: string; game?: string; limit: number; offset: number; status?: string; format?:string; gameType?:string; tableId?:string
+  const { player, game, limit, offset, status,format,gameType,tableId,sponsor,joined } = await req.json<{
+    player: string; game?: string; sponsor?:string;joined?:number; limit: number; offset: number; status?: string; format?:string; gameType?:string; tableId?:string
   }>()
   const now = Date.now()
+  if (path === '/qualification' && player && joined) {
+    const limited=checkReadLimit(sql,'promo:'+player,now)
+    if(limited)return limited
+    const opponents = new Set<string>()
+    let hands=0
+    // Only recorded hands since enrollment count, never client telemetry.
+    const rows=sql.exec<{data:string}>(`SELECT h.data FROM dealt d JOIN hands h ON h.game=d.game
+      WHERE d.player=? AND d.played>=? ORDER BY d.played DESC,d.game DESC LIMIT 100`,player,joined)
+    for (const row of rows) {
+      const h=JSON.parse(row.data) as {publicCash?:boolean;format:string;clubId?:string;truncated?:boolean;
+        players:{id:string}[];actions:{playerId:string;automatic:boolean;chips:number}[]}
+      if(!h.publicCash||h.format!=='cash'||h.clubId||h.truncated||h.players.some(p=>p.id===sponsor))continue
+      if(!h.actions.some(a=>a.playerId===player&&!a.automatic&&a.chips>0))continue
+      const others=h.actions.filter(a=>a.playerId!==player&&!a.automatic&&a.chips>0)
+      if(!others.length)continue
+      hands++
+      for(const a of others)opponents.add(a.playerId)
+      if(hands>=5&&opponents.size>=2)break
+    }
+    return Response.json({hands,opponents:opponents.size})
+  }
   if (path === '/replay' && game && player) {
     const limited = checkReadLimit(sql,player,now)
     if (limited) return limited

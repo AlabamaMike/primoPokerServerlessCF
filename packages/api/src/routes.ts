@@ -1,4 +1,4 @@
-import { disconnectSessions, launchDigest, readLaunch, launchError } from '@primo-poker/persistence';
+import { signupAttribution, disconnectSessions, launchDigest, readLaunch, launchError } from '@primo-poker/persistence';
 import { fillMissingNames, type EventNames } from './activity-names';
 import { z } from 'zod';
 import { directory } from './routes/player-directory';
@@ -206,7 +206,7 @@ export class PokerAPIRoutes {
     
     logger.info('Register request received', { method: request.method, url: request.url });
     try {
-      const body = await request.json() as { username: string; email: string; password: string; inviteCode?:string };
+      const body = await request.json() as { username: string; email: string; password: string; campaignCode?:string; referralCode?:string; inviteCode?:string };
       const name = UsernameSchema.safeParse(body?.username);
       const email = EmailSchema.safeParse(body?.email);
       if (!name.success) return this.errorResponse(name.error.issues[0]!.message, 400);
@@ -230,6 +230,8 @@ export class PokerAPIRoutes {
         if((body.inviteCode!=null && typeof body.inviteCode!=='string') || (policy.registration==='invite' && !validFormat))
           return this.errorResponse('Invalid or unavailable invitation',403,'INVITE_INVALID');
         const digest=validFormat?await launchDigest(body.inviteCode!):null;
+        const attribution=await signupAttribution(db,body);
+        if(!attribution)return this.errorResponse('Invalid or unavailable acquisition code',400,'ATTRIBUTION_INVALID');
         // Hash the password
         const { hash: passwordHash, salt: passwordSalt } = await PasswordManager.hashPassword(body.password);
 
@@ -245,10 +247,10 @@ export class PokerAPIRoutes {
           WHEN ? IS NOT NULL AND (SELECT COUNT(*) FROM players WHERE created_at>=date('now'))>=? THEN 'REGISTRATION_LIMIT'
           WHEN ? IS NOT NULL AND NOT EXISTS(SELECT 1 FROM launch_invites i WHERE digest=?
             AND revoked IS NULL AND expires>? AND (SELECT COUNT(*) FROM launch_redemptions WHERE invite=i.id)<max_uses)
-            THEN 'INVITE_INVALID' ELSE 'OK' END decision`;
+            THEN 'INVITE_INVALID' ${attribution.gate} ELSE 'OK' END decision`;
         const m=policy.maintenance, checkedAt=Date.now();
         const params=[status.revision,m?.start??null,m?.start??null,m?.end??null,
-          policy.registrationsPerDay,policy.registrationsPerDay,policy.registration==='invite'?digest:null,digest,checkedAt];
+          policy.registrationsPerDay,policy.registrationsPerDay,policy.registration==='invite'?digest:null,digest,checkedAt,...attribution.values(checkedAt)];
         const stmt = db.prepare(`
           INSERT INTO players (id, username, email, password_hash, password_salt, chip_count, status, is_dealer, time_bank, created_at, updated_at)
           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -273,12 +275,13 @@ export class PokerAPIRoutes {
           body.username,
           body.email,...params
         );
-        const [decision,inserted]=await db.batch([db.prepare(gate).bind(...params),insert,
+        const [decision,inserted]=await db.batch([db.prepare(gate).bind(...params),insert,...attribution.write(playerId,checkedAt),
           ...(digest?[db.prepare(`INSERT INTO launch_redemptions(player,invite,redeemed)
           SELECT ?,i.id,? FROM launch_invites i WHERE i.digest=? AND EXISTS(SELECT 1 FROM players WHERE id=?)
             AND i.revoked IS NULL AND i.expires>? AND (SELECT COUNT(*) FROM launch_redemptions WHERE invite=i.id)<i.max_uses`)
             .bind(playerId,checkedAt,digest,playerId,checkedAt)]:[])]);
         const code=String((decision!.results[0] as {decision:string}).decision);
+        if(code==='ATTRIBUTION_INVALID')return this.errorResponse('Invalid or unavailable acquisition code',400,code);
         if(code==='STATUS_CHANGED')return this.errorResponse('Refresh service status and retry',409,code);
         if(code==='MAINTENANCE')return this.errorResponse('Maintenance in progress',503,code);
         if(code==='REGISTRATION_LIMIT')return this.errorResponse('Daily registration limit reached',409,code);

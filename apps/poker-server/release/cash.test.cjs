@@ -7,6 +7,9 @@ const { outputFiles } = require('esbuild').buildSync({
     contents: `
     export * from './cash-engine'
     export * from './deal-proof'
+    export * from './acquisition'
+    export * from '../../../apps/poker-server/src/acquisition'
+    export {initialLaunch} from './launch'
     export {DeckManager} from '@primo-poker/core'
     export {replay} from '../../api/src/hand-replay'
     export {initializeActivity, activityQuery} from './poker-activity'
@@ -24,8 +27,8 @@ const { outputFiles } = require('esbuild').buildSync({
   format: 'cjs',
   bundle: true,
   write: false,
-  alias: {zod:require.resolve('zod/v3'), ...Object.fromEntries(
-    ['core', 'logging', 'types', 'shared', 'persistence', 'security', 'profiles', 'api'].map(k => [
+  alias: {'@primo-poker/persistence':path.resolve(__dirname, 'promotion-dependencies.ts'),zod:require.resolve('zod/v3'), ...Object.fromEntries(
+    ['core', 'logging', 'types', 'shared', 'security', 'profiles', 'api'].map(k => [
       '@primo-poker/' + k,
       path.join(root, 'packages', k, 'src'),
     ])
@@ -36,6 +39,7 @@ const engine = { exports: {} };
 new Function('module', 'require', outputFiles[0].text)(engine, require);
 require('./cash-cases.cjs')(test, engine);
 require('./fairness-cases.cjs')(test, engine.exports);
+require('./promotion-cases.cjs')(test,engine.exports);
 test('settlement agrees with exhaustive five-card scoring',()=>{
   const result=require('./showdown-audit.cjs')(engine.exports,Number(process.env.AUDIT_SAMPLES || 20));
   if(process.env.AUDIT_SAMPLES) console.table(result);

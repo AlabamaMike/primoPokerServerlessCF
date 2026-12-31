@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | [8A](#8a) | Launch operations and automated safeguards | Next | In progress |
 | [8B](#8b) | Game fairness and anti-cheating | High | Complete |
-| [8C](#8c) | Player acquisition and referrals | High | Planned |
+| [8C](#8c) | Player acquisition and referrals | High | In verification |
 | [8D](#8d) | Social gaming and community | Medium | Planned |
 | [8E](#8e) | Virtual economy and monetization | Medium | Planned |
 | [8F](#8f) | High-concurrency scaling and cost optimization | High | Planned |
@@ -50,6 +50,8 @@ Modernize shuffling and provide independent hand fairness verification that prot
 ## 8C
 
 ### Player acquisition and referrals
+
+[Player integration and staff guide](apps/poker-server/release/phase-8c.md)
 
 Provide personal links and referral codes, abuse-resistant referral rewards, promotional campaigns, new-player onboarding rewards and acquisition and conversion analytics.
 

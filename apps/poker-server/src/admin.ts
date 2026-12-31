@@ -1,4 +1,5 @@
 import { liveHealth } from './ops-health';
+import {campaignAdmin} from './acquisition';
 import { launchReview } from './launch-review';
 import {analytics,range,isoDay} from './analytics';
 import {launchAdmin} from './launch-admin';
@@ -118,6 +119,7 @@ async function handle(request: Request, env: StaffEnv): Promise<Response> {
     await log(action, target, 'denied').run();
     return fail(403, 'Insufficient permission or protected target');
   };
+  if(path==='acquisition')return role==='admin'?campaignAdmin(request,env,log):denied(path,'');
   if(path==='analytics'){
     if(role!=='admin')return denied(path,'');
     if(!get)return fail(405,'Read only');

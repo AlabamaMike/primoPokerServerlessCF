@@ -64,6 +64,8 @@ export function generateOpenAPISpec(): string {
     security: false,
     requestBody: {
       schema: z.object({
+        referralCode:z.string().regex(/^[a-f0-9]{20}$/i).optional().describe('Personal attribution only. Include campaignCode for rewards.'),
+        campaignCode:z.string().regex(/^[a-z0-9][a-z0-9_-]{3,23}$/i).optional().describe('Active campaign. Unavailable codes return 400 ATTRIBUTION_INVALID.'),
         inviteCode:z.string().nullable().optional().describe('Required in invite mode (32 lowercase hex characters). Open registration ignores missing and unavailable codes. Only a valid code is redeemed.'),
         username: z.string().min(3).max(20).regex(/^[a-zA-Z0-9_-]+$/),
         email: z.string().email(),
@@ -567,6 +569,29 @@ export function generateOpenAPISpec(): string {
   const param = (name: string) => ({name, in: 'path' as const, schema: z.string()});
   const ok = (description: string, data: z.ZodSchema) => ({
     200: {description, schema: createApiResponseSchema(data)}
+  });
+  const award=z.object({campaignCode:z.string(),status:z.enum(['pending','paid']),amount:z.number(),
+    transactionId:z.string().nullable(),paidAt:z.number().nullable()});
+  const promoErrors={400:{description:'Invalid input'},401:{description:'Player login required'},
+    403:{description:'VERIFICATION_REQUIRED'},409:{description:'REWARD_UNAVAILABLE or PLAY_REQUIRED'},
+    429:{description:'Qualification read budget reached'},503:{description:'AWARD_PENDING, maintenance, financial freeze or unavailable'}};
+  generator.addEndpoint('/api/referrals','get',{operationId:'referrals',summary:'Personal links, campaigns, qualifying play and rewards',tags:['Account'],
+    description:'Resolve links against the player web origin. Send the codes with registration. A personal code alone tracks referrals without granting chips.',
+    responses:{...promoErrors,...ok('Private referral dashboard',z.object({
+      referralCode:z.string().nullable(),link:z.string().nullable(),
+      stats:z.object({signups:z.number(),conversions:z.number(),earned:z.number()}),
+      conditions:z.object({hands:z.number(),opponents:z.number(),window:z.number()}),
+      enrollment:z.object({campaignCode:z.string().nullable(),referred:z.boolean(),verified:z.boolean(),
+        progress:z.object({hands:z.number(),opponents:z.number(),qualified:z.boolean()}).nullable()}).nullable(),
+      award:award.nullable(),campaigns:z.array(z.object({code:z.string(),title:z.string(),starts:z.number(),ends:z.number(),
+        welcome:z.number(),bonus:z.number(),perSponsor:z.number(),referralLimitReached:z.boolean(),link:z.string()}))
+    }))}});
+  for(const route of ['code','claim'] as const)generator.addEndpoint('/api/referrals/'+route,'post',{
+    operationId:route==='code'?'issueReferralCode':'claimCampaignReward',tags:['Account'],
+    summary:route==='code'?'Issue or retrieve a personal code after verification':'Claim once after verification and qualifying play',
+    description:'Send {}. Safe to repeat. Award amounts and recipients are determined by the server.',
+    requestBody:{schema:z.object({}).strict()},responses:{...promoErrors,...ok('Receipt',route==='code'?
+      z.object({referralCode:z.string(),link:z.string()}):award)}
   });
   const seasonKey=z.string().regex(/^\d{4}-Q[1-4]$/);
   const rankedSeason=z.object({id:seasonKey,startsAt:z.number(),scoringStartsAt:z.number(),endsAt:z.number(),locksAt:z.number(),state:z.enum(['active','settling','final'])});

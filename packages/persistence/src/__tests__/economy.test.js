@@ -164,7 +164,17 @@ test('signed wallet restarts preserve entry, cancellation and payout exactly onc
   await op({ amount: 50 }, 409);
   await op({ playerId: 'other' }, 409);
   await op({});
-  await op({});
+  const toggle = async (enabled, revision) => {
+    const result = await send('economy', { ...policy, enabled, revision, idempotencyKey: 'policy-' + revision });
+    expect(result.ok).toBe(true);
+  };
+  await toggle(false, 1);
+  await op({}); // replay of the original hold stays valid
+  for (const id of [ticketId, crypto.randomUUID()]) {
+    const rejected = await send('table-funds', { ...seat, ticketId: id, holdId: 'new' });
+    expect(rejected.status).toBe(409);
+    expect((await rejected.json()).code).toBe('STORE_PAUSED');
+  }
   await op({ ticketId: undefined }, 409);
   expect(await balance()).toBe(10000);
   const cancel = { kind: 'settle', cancelEntry: true, ticketId: undefined };
@@ -172,6 +182,7 @@ test('signed wallet restarts preserve entry, cancellation and payout exactly onc
   await op(cancel);
   await op(cancel);
   expect(await balance()).toBe(10000);
+  await toggle(true, 2);
   await op({ holdId: 'two' });
   const finish = { holdId: 'two', kind: 'settle', ticketId: undefined, amount: 200 };
   await op(finish);

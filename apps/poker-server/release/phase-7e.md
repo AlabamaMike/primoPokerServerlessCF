@@ -49,6 +49,8 @@ Season IDs follow `YYYY-Q1` through `YYYY-Q4`. Each `active` quarter includes it
 
 At the boundary the new season starts with fresh scores and visibility choices. The previous season enters `settling` for 48 hours so late receipts can reach their original quarter. At `locksAt` scoring closes. The hourly job or first standings read then freezes the eligible published places. All tied winners share the championship. Later privacy changes can leave gaps without promoting another player. The catalog retains the current and up to seven earlier quarters.
 
+Count settled eligible hands for each player. A player seated after the deal starts with the next hand. For example, if two players join during hand one, the four players can have 11, 11, 10 and 10 hands after eleven deals. Compare each player’s own history before interpreting a difference.
+
 ## Errors and operations
 
 | HTTP | Code | Client action |
@@ -59,6 +61,6 @@ At the boundary the new season starts with fresh scores and visibility choices. 
 | 409 | PUBLIC_PROFILE_REQUIRED | Explain visibility and let the player choose whether to change profile privacy. |
 | 409 | SEASON_CLOSED | Publication is closed. Withdrawal is still available. |
 | 429 | RATE_LIMIT_EXCEEDED | Honor Retry-After. The routes share 30 valid requests per player per fixed minute. |
-| 503 | Service unavailable | Back off and refresh. Do not show stale private names. |
+| 503 | No stable code. Use the HTTP status. | Back off and refresh. Do not show stale private names. |
 
 The existing lobby Durable Object maintains the scores in its SQLite storage. No new D1 migration, Worker binding, secret or timer is needed. Preserve the lobby on rollback. An older Worker will not score games played during rollback. Verify under a controlled clock before changing season boundaries or scoring rules.

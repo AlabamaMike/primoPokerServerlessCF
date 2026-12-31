@@ -13,7 +13,7 @@ The backend supports attribution immediately. An administrator must create a cam
 | Registration field | Meaning |
 | --- | --- |
 | `inviteCode` | Existing [launch access](phase-7a.md) rule. A referral cannot bypass invite-only registration. |
-| `referralCode` | Twenty hexadecimal characters. Identifies the sponsor. Without a campaign this records attribution only. |
+| `referralCode` | Twenty hexadecimal characters. Registration trims whitespace and lowercases the code. Share the lowercase form. Identifies the sponsor. Without a campaign this records attribution only. |
 | `campaignCode` | A 4–24 character code. Starts with a letter or digit and permits letters, digits, underscores and hyphens. Case insensitive. Without a referral only the welcome amount applies. |
 
 ```js
@@ -48,7 +48,7 @@ A successful claim returns `{campaignCode,status,amount,transactionId,paidAt}` i
 
 | HTTP | Code or action |
 | --- | --- |
-| 400 | `ATTRIBUTION_INVALID` at registration. Show a correction or removal option. Invalid shapes, unavailable or exhausted offers and self-referrals cannot silently become a rewarded signup. |
+| 400 | `ATTRIBUTION_INVALID` at registration. Highlight `error.field` when supplied (`referralCode` or `campaignCode`). If both inputs fail validation or the combination is unavailable, show a form-level message. Let the player correct or remove the code. Invalid shapes, unavailable or exhausted offers and self-referrals cannot silently become a rewarded signup. |
 | 401 | Sign in to use private referral routes. |
 | 403 | `VERIFICATION_REQUIRED`. Verify the original mailbox. |
 | 409 | `PLAY_REQUIRED` or `REWARD_UNAVAILABLE`. Refresh the dashboard. Enrollment alone does not entitle the player to chips. |

@@ -106,6 +106,18 @@ test('FIFO survives restarts, respects reservations, expires exactly once and fr
   assert.equal(restarted.expired(now + 1800002).length, 2);
   assert.equal(restarted.next(now + 1800002), null);
 });
+test('seat status distinguishes no destination, missing room and failed table reads', async () => {
+  const { pool, insert, calls } = setup();
+  const status = async tableId => (await (await pool.request('me', 'status', { tableId })).json()).data;
+  assert.equal((await status()).currentSeat, null);
+  assert.equal((await status('missing')).currentSeat.state, 'absent');
+  assert.equal(calls.length, 0);
+  insert('room');
+  const result = await status('room');
+  assert.equal(result.currentSeat.state, 'unknown');
+  assert.equal(result.consolidation.enabled, null);
+  assert.deepEqual(calls, [['room', '/match/status']]);
+});
 test('compatible candidate ordering ignores own seats, incompatible stakes, full and tournament listings', () => {
   const { pool, insert, enqueue } = setup();
   insert('own', { members: [{ id: 'a' }] });

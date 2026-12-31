@@ -18,8 +18,8 @@ module.exports = function (
       }),
     };
     const body = { email: 'first.last+test@gmail.com', referralCode: 'a'.repeat(20) };
-    assert.equal(await signupAttribution(db, body), null);
-    assert.equal(await signupAttribution(db, { email: body.email, campaignCode: '!' }), null);
+    assert.equal((await signupAttribution(db, body)).field, 'referralCode');
+    assert.equal((await signupAttribution(db, { email: body.email, campaignCode: '!' })).field, 'campaignCode');
     assert.equal((await signupAttribution(db, { email: body.email })).gate, '');
   });
   test('a concurrent posting is pending and ledger differences are visible', () => {

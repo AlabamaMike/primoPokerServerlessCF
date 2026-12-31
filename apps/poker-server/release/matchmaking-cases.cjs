@@ -233,6 +233,10 @@ module.exports = async function matchCases({ host, agent, api, extraUser, connec
   const destination = await create(merge),
     source = await create(merge);
   await join(destination, g);
+  const readSeat = async (u, id) => (await api('matchmaking?tableId=' + id, u.token)).currentSeat;
+  const idleSeat = await readSeat(g, destination);
+  assert.equal(idleSeat.state, 'seated');
+  assert(idleSeat.expiresAt > Date.now() + 90000);
   await join(source, h);
   // An existing viewer at the destination must not count as arrival.
   const observer = { token: h.token };
@@ -241,6 +245,15 @@ module.exports = async function matchCases({ host, agent, api, extraUser, connec
   await connect(h, source);
   try {
     await wait(h, 'table_state_update');
+    h.socket.close();
+    await eventually(async () => {
+      const { currentSeat, serverTime } = await api('matchmaking?tableId=' + source, h.token);
+      return currentSeat.state === 'disconnected' && currentSeat.expiresAt > serverTime &&
+        currentSeat.expiresAt <= serverTime + 31000;
+    }, 'missing disconnect grace');
+    await connect(h, source);
+    await wait(h, 'table_state_update');
+    assert.equal((await readSeat(h, source)).expiresAt, null);
     await mm(g, 'consolidation', { tableId: source, enabled: true }, 409);
     const consent = async u =>
       (await api('matchmaking?tableId=' + source, u.token)).consolidation.enabled;
@@ -253,6 +266,12 @@ module.exports = async function matchCases({ host, agent, api, extraUser, connec
       moved = (await mm(h)).lastMatch;
       return moved?.state === 'seated';
     }, 'opt-in consolidation incomplete');
+    const pending = (await mm(h)).currentSeat;
+    assert.equal(pending.state, 'awaiting_arrival');
+    assert.equal(pending.seatIndex, moved.seatIndex);
+    assert.equal(pending.tableId, destination);
+    assert(pending.expiresAt > Date.now());
+    assert.equal((await readSeat(h, source)).state, 'absent');
     assert.equal(moved.sourceTableId, source);
     assert.equal(moved.tableId, destination);
     assert.equal((await api('tables/' + source, h.token)).playerCount, 0);
@@ -275,6 +294,9 @@ module.exports = async function matchCases({ host, agent, api, extraUser, connec
     await connect(h, destination);
     await wait(h, 'hole_cards');
     assert((await api('tables/' + destination, h.token)).isActive);
+    assert.deepEqual((await mm(h)).currentSeat, {
+      tableId: destination, state: 'seated', seatIndex: moved.seatIndex, expiresAt: null,
+    });
     await balance(h, 6000);
     await leave(destination, h);
     await leave(destination, g);
@@ -286,11 +308,39 @@ module.exports = async function matchCases({ host, agent, api, extraUser, connec
     observer.socket.close();
     h.socket.close();
   }
+  // Miss a second move and let the arrival clock run alongside the offer expiry test.
+  const late = await extraUser();
+  await join(destination, g);
+  await join(source, late);
+  await connect(late, source);
+  let receipt;
+  try {
+    await wait(late, 'table_state_update');
+    await mm(late, 'consolidation', { tableId: source, enabled: true });
+    await eventually(async () => {
+      const status = await mm(late);
+      receipt = status.lastMatch;
+      return status.currentSeat?.state === 'awaiting_arrival';
+    }, 'missing arrival deadline');
+    assert.equal(receipt.state, 'seated');
+    assert.equal(receipt.tableId, destination);
+    await leave(destination, g);
+    await conserved(g, h);
+  } finally {
+    late.socket.close();
+  }
   const before = await wallet(c);
   const expiry = (await mm(c, 'queue', { tableId: first, preferences: { buyIn: 4000 } })).ticket;
   assert.equal(expiry.state, 'offered');
   return async () => {
     await pause(Math.max(0, expiry.expiresAt - Date.now() + 1500));
+    const expired = await mm(late);
+    assert.deepEqual(expired.lastMatch, receipt);
+    assert.deepEqual(expired.currentSeat, {
+      tableId: destination, state: 'absent', seatIndex: null, expiresAt: null,
+    });
+    await conserved(late);
+    console.log('PASS missed arrival releases wallet and live seat without rewriting receipt');
     assert.equal((await mm(c)).ticket, null);
     await mm(c, 'accept', { ticketId: expiry.ticketId }, 409);
     const after = await wallet(c);

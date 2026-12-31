@@ -29,11 +29,10 @@ export async function signupAttribution(
     typeof body.campaignCode === 'string' ? body.campaignCode.trim().toUpperCase() : null;
   const code =
     typeof body.referralCode === 'string' ? body.referralCode.trim().toLowerCase() : null;
-  if (
-    (body.campaignCode !== undefined && (!campaign || !campaignPattern.test(campaign))) ||
-    (body.referralCode !== undefined && (!code || !referralPattern.test(code)))
-  )
-    return null;
+  const badCampaign = body.campaignCode !== undefined && (!campaign || !campaignPattern.test(campaign));
+  const badReferral = body.referralCode !== undefined && (!code || !referralPattern.test(code));
+  if (badCampaign || badReferral)
+    return { invalid: true, field: badCampaign && badReferral ? undefined : badCampaign ? 'campaignCode' : 'referralCode' };
   if (!campaign && !code) return { gate: '', values: () => [], write: () => [] };
   const mailbox = await mailboxKey(body.email);
   let sponsor: string | null = null,
@@ -46,19 +45,20 @@ export async function signupAttribution(
       .bind(code)
       .first<{ owner: string; mailbox: string; email: string }>();
     if (!owner || mailbox === owner.mailbox || (await mailboxKey(owner.email)) !== owner.mailbox)
-      return null;
+      return { invalid: true, field: 'referralCode' };
     sponsor = owner.owner;
     email = owner.email;
   }
   const gate = `WHEN ? IS NOT NULL AND NOT EXISTS(SELECT 1 FROM promo_campaigns c WHERE c.code=? AND c.paused=0
-    AND c.starts<=? AND c.ends>? AND (SELECT count(*) FROM promo_awards w WHERE w.campaign=c.code)<c.capacity
-    AND (? IS NULL OR (SELECT count(*) FROM promo_awards w WHERE w.campaign=c.code AND w.sponsor=?)<c.per_sponsor)) THEN 'ATTRIBUTION_INVALID'
+    AND c.starts<=? AND c.ends>? AND (SELECT count(*) FROM promo_awards w WHERE w.campaign=c.code)<c.capacity) THEN 'CAMPAIGN_INVALID'
+    WHEN ? IS NOT NULL AND EXISTS(SELECT 1 FROM promo_campaigns c WHERE c.code=?
+      AND (SELECT count(*) FROM promo_awards w WHERE w.campaign=c.code AND w.sponsor=?)>=c.per_sponsor) THEN 'ATTRIBUTION_INVALID'
     WHEN ? IS NOT NULL AND NOT EXISTS(SELECT 1 FROM referral_codes c JOIN players p ON p.id=c.owner
       JOIN player_security s ON s.player=p.id AND s.verified_email=p.email
-      WHERE c.code=? AND p.email=? AND ${permitted('c.owner')}) THEN 'ATTRIBUTION_INVALID'`;
+      WHERE c.code=? AND p.email=? AND ${permitted('c.owner')}) THEN 'REFERRAL_INVALID'`;
   return {
     gate,
-    values: (now: number) => [campaign, campaign, now, now, sponsor, sponsor, code, code, email],
+    values: (now: number) => [campaign, campaign, now, now, sponsor, campaign, sponsor, code, code, email],
     write: (id: string, now: number) => [
       db
         .prepare(

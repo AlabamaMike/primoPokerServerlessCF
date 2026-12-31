@@ -51,6 +51,28 @@ Status contains `serverTime`, `preferences`, `ticket` and `lastMatch`. The latte
 
 Listen for `matchmaking_changed` on the notification socket and refresh status. Inbox kinds are `seat_offered`, `offer_expired` and `table_move`, with the table ID in `ref`. Table notification preferences and quiet hours apply. Refresh periodically while waiting and recheck after an alert, since a ticket may already have expired. A silent refresh conveys no permission to fund a seat.
 
+With `inApp.tables: false`, the server suppresses new stored offers. Existing inbox items remain. Handle a silent `matchmaking_changed` frame with `kind: "refresh"` by reading status again.
+
+## Check the live seat
+
+`GET /api/matchmaking` reports `currentSeat` for the latest match destination, or null without a destination. Pass `?tableId=<uuid>` to inspect one specific public cash table, including an ordinary join. This read is private to the requesting player. Mutations can omit the live fields. Refresh after a change.
+
+```json
+{"tableId":"18ddba96-701f-4ca8-9c71-e2b437a39e7b","state":"awaiting_arrival","seatIndex":0,"expiresAt":1893456030000}
+```
+
+| `currentSeat.state` | What to do |
+| --- | --- |
+| `awaiting_arrival` | Open a new destination socket before the 30-second deadline. A prior spectator socket cannot confirm arrival. |
+| `seated` | Resume the zero-based seat. A REST-only seat has an idle deadline of 120 seconds, renewed on manual action. Connecting clears it. |
+| `disconnected` | Reconnect within 30 seconds after the last table socket disconnects. |
+| `absent` | No active funded seat here. Refresh the table and wallet. A repeat leave can return 409. |
+| `unknown` | A live read failed. Refresh before offering another buy-in or changing consent. |
+
+`expiresAt` is a Unix millisecond deadline or null when no timer applies. Use `serverTime` for countdowns. Seat index and deadline are null for absent or unknown seats. A specific table query also returns `consolidation.enabled`. An ordinary join starts false. Null means no active seat or no reliable read. Check `currentSeat.state` first.
+
+`lastMatch` records the original result for retry safety. It can remain `seated` after a missed move has released the seat and returned the stack. Never buy in based on that receipt alone. A reservation increases `wallet.frozen` while the raw wallet balance still includes those chips. Use `GET /api/wallet/balance` for spendable `balance` and `pending`.
+
 ## Optional consolidation
 
 Keep consent off by default. `autoConsolidate` applies to new matched seats. Use `/consolidation` to change consent on a current funded seat. Only a lone connected player between hands with no seat reservations can move. After roughly ten seconds the service looks for an occupied table with the same game, betting structure, blinds, seat count, buy-in range and time bank. It rechecks consent, session, stack and hold before releasing the original seat. The destination uses that stack only after settlement succeeds.

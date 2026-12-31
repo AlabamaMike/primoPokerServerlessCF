@@ -16,7 +16,10 @@ module.exports = async function communityCases({ origin, request, register }) {
     );
     sockets.push(ws);
     ws.frames = [];
-    ws.closed = new Promise(ok => ws.once('close', ok));
+    ws.closed = new Promise(ok => ws.once('close', (code, reason) => {
+      ws.closeReason = reason.toString();
+      ok(code);
+    }));
     ws.on('message', raw => ws.frames.push(JSON.parse(raw)));
     return new Promise((ok, no) => {
       ws.once('open', () => (status === 101 ? ok(ws) : no(Error('Unexpected access'))));
@@ -115,19 +118,38 @@ module.exports = async function communityCases({ origin, request, register }) {
   try {
     const viewer = await watch(id, c);
     viewer.send(JSON.stringify({ type: 'reserve_seat', payload: { seatIndex: 1 } }));
+    viewer.send(JSON.stringify({ type: 'join_table', payload: { buyIn: 100 } }));
     const other = await watch(id, d);
     for (const u of [a, b]) await request(table + '/join', u, { buyIn: 100 });
     const state = await request(table, a);
     assert(state.isActive);
+    assert.equal(state.config.isPrivate, true);
+    assert.equal(state.config.requiresPassword, false);
+    assert(!('password' in state.config));
+    const chat = message => viewer.send(JSON.stringify({ type: 'chat_message', payload: { message } }));
+    chat('hello during');
     assert.equal((await briefing(viewer)).boards[0].seats.length, 2);
-    assert(viewer.frames.some(m => m.payload?.code === 'SPECTATOR_ONLY'));
+    const rejected = viewer.frames.filter(m => m.payload?.code === 'SPECTATOR_ONLY');
+    assert.equal(rejected.length, 2);
+    for (const { payload } of rejected) {
+      assert.equal(payload.success, false);
+      assert.equal(payload.error, 'Watch only');
+      assert(Number.isInteger(payload.stateVersion));
+    }
+    assert(viewer.frames.some(m => m.payload?.code === 'SPECTATOR_CHAT_DISABLED'));
     await request(table + '/action', state.activePlayerId === a.id ? a : b, { action: 'fold' });
+    chat('hello between');
+    for (let i = 0; i < 30 && !other.frames.some(f => f.type === 'chat_message'); i++)
+      await sleep(100);
+    assert.deepEqual(other.frames.filter(f => f.type === 'chat_message').map(f => f.payload.message), ['hello between']);
     viewer.close();
     await Promise.race([viewer.closed, sleep(3000)]);
     const again = await watch(id, c);
     assert.equal((await briefing(again)).recent.length, 1);
     await api(group + '/revoke', a, ticket(guests, c));
     assert.equal(await Promise.race([again.closed, sleep(35000, 0, { ref: false })]), 4003);
+    assert(again.frames.some(f => f.type === 'community_access_revoked'));
+    assert.equal(again.closeReason, 'Community access revoked');
     await request(table, c, null, 404);
     await request('blocks', d, { blockedId: a.id });
     for (let i = 0; i < 60 && !other.frames.some(f => f.type === 'community_access_revoked'); i++)

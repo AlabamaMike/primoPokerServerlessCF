@@ -59,6 +59,16 @@ module.exports = async function acquisition({
     'ATTRIBUTION_INVALID'
   );
   assert.equal((await signup({ referralCode: 'f'.repeat(20) }, 400)).code, 'ATTRIBUTION_INVALID');
+  for (const [input, field] of [
+    [{ referralCode: '!' }, 'referralCode'],
+    [{ campaignCode: '!' }, 'campaignCode'],
+    [{ referralCode, campaignCode: 'UNKNOWN' + crypto.randomUUID().slice(0, 8) }, 'campaignCode'],
+    [{ referralCode: '!', campaignCode: '!' }, undefined],
+  ]) {
+    const error = await signup(input, 400);
+    assert.equal(error.code, 'ATTRIBUTION_INVALID');
+    assert.equal(error.field, field);
+  }
   const code = 'TEST' + crypto.randomUUID().slice(0, 8).toUpperCase();
   const create = {
     action: 'create',
@@ -86,7 +96,7 @@ module.exports = async function acquisition({
   assert(offer);
   const params = Object.fromEntries(new URL(offer.link, origin).searchParams);
   assert.deepEqual(params, { campaignCode: code, referralCode });
-  const newcomer = await signup(params);
+  const newcomer = await signup({ ...params, referralCode: referralCode.toUpperCase() });
   const direct = await signup({ campaignCode: code.toLowerCase() });
   assert.equal((await view(direct)).enrollment.referred, false);
   const claim = (u, status = 200) => request('referrals/claim', u, {}, status);

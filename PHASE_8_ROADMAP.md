@@ -1,6 +1,6 @@
 # Phase 8 backend roadmap — Public launch and growth
 
-[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8B, 8C and 8D are live. 8A remains in progress.** The public rollout decision remains with the operator.
+[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8B through 8E are live. 8A remains in progress.** The public rollout decision remains with the operator.
 
 | Phase | Milestone | Priority | Status |
 | --- | --- | --- | --- |
@@ -8,7 +8,7 @@
 | [8B](#8b) | Game fairness and anti-cheating | High | Complete |
 | [8C](#8c) | Player acquisition and referrals | High | Complete |
 | [8D](#8d) | Social gaming and community | Medium | Complete |
-| [8E](#8e) | Virtual economy and monetization | Medium | In verification |
+| [8E](#8e) | Virtual economy and monetization | Medium | Complete |
 | [8F](#8f) | High-concurrency scaling and cost optimization | High | Planned |
 
 ## Delivery and launch decisions
@@ -75,7 +75,11 @@ Add private home games, recurring poker nights, friend groups, group invitations
 
 ### Virtual economy and monetization
 
-[Integration and controls](apps/poker-server/release/phase-8e.md)
+**Released** — Worker `a7df43d41f70` passed staging before production on 2026-12-31 UTC. [PR #242](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/242) · [Integration and controls](apps/poker-server/release/phase-8e.md) · [Release evidence](https://github.com/AlabamaMike/primoPokerServerlessCF/actions/runs/52950095617)
+
+Staging reconciled concurrent reward claims, grants, refunds, expiration, ticket holds, cancellations and settlement. An independently verified tournament hand between a premium player and a ticket holder paid the full 200-chip prize pool. Load tests reconciled 420 scripted hands and passed at 200 authenticated sockets. Production retained all 592 player IDs, 14 clubs and the staff account.
+
+**Commercial gate** — Point redemption and new ticket use remain paused until an administrator records a terms review. Membership confers cosmetic benefits only. Checkout is disabled and the service accepts no real money.
 
 Plan a cosmetic marketplace, premium memberships, tournament tickets, promotional currency and rewards, plus revenue and virtual economy reporting. Keep purchases independent of competitive advantages. Preserve the play-money model.
 

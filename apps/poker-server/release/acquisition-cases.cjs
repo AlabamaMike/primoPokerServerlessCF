@@ -63,6 +63,7 @@ module.exports = async function acquisition({
     [{ referralCode: '!' }, 'referralCode'],
     [{ campaignCode: '!' }, 'campaignCode'],
     [{ referralCode, campaignCode: 'UNKNOWN' + crypto.randomUUID().slice(0, 8) }, 'campaignCode'],
+    [{ referralCode: randomBytes(10).toString('hex'), campaignCode: 'UNKNOWN' + randomBytes(4).toString('hex') }, 'referralCode'],
     [{ referralCode: '!', campaignCode: '!' }, undefined],
   ]) {
     const error = await signup(input, 400);

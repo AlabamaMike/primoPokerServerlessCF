@@ -30,7 +30,7 @@ For example, after one hand with two bets, one raise, one call and no folds afte
 ```json
 {
   "summary": {
-    "handsPlayed": 1, "trackedHands": 1, "handsWon": 1,
+    "handsPlayed": 1, "trackedHands": 1, "handsWon": 1, "handsWonPercent": 100,
     "netChips": 54, "netBigBlinds": 27, "bigBlindsPer100": 2700,
     "vpipHands": 1, "vpip": 100, "pfrHands": 1, "pfr": 100,
     "bets": 2, "raises": 1, "calls": 1, "folds": 0,
@@ -46,7 +46,8 @@ Show percentages on a 0–100 scale. Use a dash for `null` when the denominator 
 
 | Field | Definition |
 | --- | --- |
-| `handsPlayed`, `handsWon`, `handsWonPercent` | Settled hands, hands receiving any pot share, and percentage of settled hands won. Split pots count as a win for each recipient. |
+| `handsPlayed`, `handsWon` | Settled hands and hands receiving any pot share. Split pots count as a win for each recipient. |
+| `handsWonPercent` | Both basic and advanced statistics return `100 × handsWon / handsPlayed`. Four wins in eleven hands give 36.36. With zero hands, the advanced summary returns `null` and a basic statistics row returns `0`. |
 | `netChips`, `netBigBlinds`, `bigBlindsPer100` | Awards minus settled contributions, the sum of each hand's net divided by its own big blind, and that sum times 100 divided by hands played. Uncalled returns are excluded. Tournament results measure playing chips only. Entry fees and prizes belong to separate reports. |
 | `trackedHands` | Hands with a complete action log. Truncated logs contribute only to settlement and position totals. Compare with `handsPlayed` when showing coverage. |
 | `vpipHands`, `vpip` | Hands with a voluntary preflop payment and their percentage of tracked hands. Posting a blind or checking for free does not qualify. |

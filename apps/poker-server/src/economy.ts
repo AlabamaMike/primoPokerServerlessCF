@@ -82,6 +82,8 @@ export async function playerEconomy(req: Request, env: PromotionEnv, player: str
   if (path === 'economy/earn') {
     const result = EarnSchema.safeParse(raw);
     if (!result.success) return invalid();
+    if (!cosmetics.some(c => c.id === result.data.rewardId))
+      return failure(409, 'Invalid reward', 'REWARD_INVALID');
     const res = await lobby(env).fetch('https://internal/progression', {
       method: 'POST',
       body: JSON.stringify({ player }),

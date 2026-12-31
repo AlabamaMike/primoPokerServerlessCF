@@ -274,7 +274,11 @@ async function discovery(a, b, table) {
   assert(!listings.some(t => t.id === hidden.tableId));
   assert.equal((await api('tables?tableId=' + id))[0].id, id);
   await api('tables/' + crypto.randomUUID(), b.token, null, 404);
-  assert(!JSON.stringify(await api('tables/' + hidden.tableId)).includes(secret));
+  const protectedTable = await api('tables/' + hidden.tableId);
+  assert.equal(protectedTable.config.requiresPassword, true);
+  assert.equal(hidden.config.requiresPassword, true);
+  assert.equal((await api('tables/' + id)).config.requiresPassword, false);
+  assert(!JSON.stringify([hidden, protectedTable]).includes(secret));
   assert.equal(
     (await api('tables/' + hidden.tableId + '/join', b.token, { buyIn: 100 }, 403)).message,
     'Invalid table password'

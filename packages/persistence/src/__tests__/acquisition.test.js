@@ -44,7 +44,7 @@ test('registration decisions recheck sponsor, schedule, quota and mailbox aliase
       { campaignCode: '!' },
       { referralCode, email: 'f.irstlast+extra@googlemail.com' },
     ])
-      expect(await signupAttribution(db, { email, ...bad })).toBeNull();
+      expect(await signupAttribution(db, { email, ...bad })).toEqual({invalid:true, field:'campaignCode' in bad ? 'campaignCode' : 'referralCode'});
     const ref = await signupAttribution(db, {
       email,
       referralCode: referralCode.toUpperCase(),
@@ -54,8 +54,8 @@ test('registration decisions recheck sponsor, schedule, quota and mailbox aliase
       sql
         .prepare('SELECT CASE ' + input.gate + " ELSE 'OK' END decision")
         .get(...input.values(when)).decision;
-    expect(decide(ref, 99)).toBe('ATTRIBUTION_INVALID');
-    expect(decide(ref, 200)).toBe('ATTRIBUTION_INVALID');
+    expect(decide(ref, 99)).toBe('CAMPAIGN_INVALID');
+    expect(decide(ref, 200)).toBe('CAMPAIGN_INVALID');
     expect(decide(ref, 100)).toBe('OK');
     expect(ref.write('absent', 100)[0].run().changes).toBe(0);
     expect(ref.write('new', 100)[0].run().changes).toBe(1);
@@ -71,12 +71,12 @@ test('registration decisions recheck sponsor, schedule, quota and mailbox aliase
     const plain = await signupAttribution(db, { email, referralCode });
     expect(decide(plain, 150)).toBe('OK');
     sql.exec("INSERT INTO account_restrictions VALUES('owner','BAN','ACTIVE',NULL)");
-    expect(decide(plain, 150)).toBe('ATTRIBUTION_INVALID');
+    expect(decide(plain, 150)).toBe('REFERRAL_INVALID');
     sql.exec(
       "DELETE FROM account_restrictions;UPDATE players SET email='changed@test.invalid' WHERE id='owner'"
     );
-    expect(decide(plain, 150)).toBe('ATTRIBUTION_INVALID');
-    expect(await signupAttribution(db, { email, referralCode })).toBeNull();
+    expect(decide(plain, 150)).toBe('REFERRAL_INVALID');
+    expect(await signupAttribution(db, { email, referralCode })).toEqual({invalid:true,field:'referralCode'});
   } finally {
     sql.close();
   }

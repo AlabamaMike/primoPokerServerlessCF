@@ -252,11 +252,12 @@ export class Economy {
     return { a, add, events, expire, writes };
   }
   async ticket(cmd: Ticket) {
+    if (cmd.action === 'hold' && !(await this.policy()).enabled) return 'STORE_PAUSED' as const;
     const { a, add, expire, writes } = await this.prepare(cmd.player);
     const order = a.items.find(o => o.id === cmd.orderId);
     if (!order || order.sku !== 'entry-100' || cmd.amount !== 100) return null;
     if (cmd.action === 'hold') {
-      if (order.hold || !(await this.policy()).enabled) return null;
+      if (order.hold) return null;
       order.hold = cmd.hold;
     } else {
       if (order.hold !== cmd.hold) return null;

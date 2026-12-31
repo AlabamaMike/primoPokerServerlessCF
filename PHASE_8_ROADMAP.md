@@ -1,6 +1,6 @@
 # Phase 8 backend roadmap — Public launch and growth
 
-[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8A through 8E are live. 8F is next.** The public rollout decision remains with the operator.
+[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8A through 8E are live. 8E.1 stabilizes integration before 8F.** The public rollout decision remains with the operator.
 
 | Phase | Milestone | Priority | Status |
 | --- | --- | --- | --- |
@@ -9,6 +9,7 @@
 | [8C](#8c) | Player acquisition and referrals | High | Complete |
 | [8D](#8d) | Social gaming and community | Medium | Complete |
 | [8E](#8e) | Virtual economy and monetization | Medium | Complete |
+| [8E.1](#8e1) | Frontend integration stabilization | High | In verification |
 | [8F](#8f) | High-concurrency scaling and cost optimization | High | Next |
 
 ## Delivery and launch decisions
@@ -86,6 +87,14 @@ Staging reconciled concurrent reward claims, grants, refunds, expiration, ticket
 Plan a cosmetic marketplace, premium memberships, tournament tickets, promotional currency and rewards, plus revenue and virtual economy reporting. Keep purchases independent of competitive advantages. Preserve the play-money model.
 
 **Acceptance** — reconcile grants, spends, refunds and expirations under retries. Verify paid status cannot change cards, odds, ranking rules or competitive decisions. Review commercial terms before enabling purchases.
+
+## 8E.1
+
+### Frontend integration stabilization
+
+[Integration guide](apps/poker-server/release/phase-8e1.md) · Verify community eviction, viewer denials, signup field errors, reward claims and ticket refusals. Preserve match receipts across cash-outs, report live seat deadlines separately and distinguish membership from password protection.
+
+**Acceptance** — Exercise both timely and missed arrivals, wallet conservation, pause and replay behavior, and REST and socket responses before advancing to 8F.
 
 ## 8F
 

@@ -232,7 +232,8 @@ export class PokerAPIRoutes {
           return this.errorResponse('Invalid or unavailable invitation',403,'INVITE_INVALID');
         const digest=validFormat?await launchDigest(body.inviteCode!):null;
         const attribution=await signupAttribution(db,body);
-        if(!attribution)return this.errorResponse('Invalid or unavailable acquisition code',400,'ATTRIBUTION_INVALID');
+        const invalidAttribution=(field?:string)=>this.errorResponse('Invalid or unavailable acquisition code',400,'ATTRIBUTION_INVALID',field);
+        if('invalid' in attribution)return invalidAttribution(attribution.field);
         // Hash the password
         const { hash: passwordHash, salt: passwordSalt } = await PasswordManager.hashPassword(body.password);
 
@@ -282,7 +283,9 @@ export class PokerAPIRoutes {
             AND i.revoked IS NULL AND i.expires>? AND (SELECT COUNT(*) FROM launch_redemptions WHERE invite=i.id)<i.max_uses`)
             .bind(playerId,checkedAt,digest,playerId,checkedAt)]:[])]);
         const code=String((decision!.results[0] as {decision:string}).decision);
-        if(code==='ATTRIBUTION_INVALID')return this.errorResponse('Invalid or unavailable acquisition code',400,code);
+        if(code==='CAMPAIGN_INVALID')return invalidAttribution('campaignCode');
+        if(code==='REFERRAL_INVALID')return invalidAttribution('referralCode');
+        if(code==='ATTRIBUTION_INVALID')return invalidAttribution();
         if(code==='STATUS_CHANGED')return this.errorResponse('Refresh service status and retry',409,code);
         if(code==='MAINTENANCE')return this.errorResponse('Maintenance in progress',503,code);
         if(code==='REGISTRATION_LIMIT')return this.errorResponse('Daily registration limit reached',409,code);

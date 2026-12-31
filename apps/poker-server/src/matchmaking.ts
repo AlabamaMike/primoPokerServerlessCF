@@ -19,6 +19,12 @@ import {
 } from './match-pool';
 
 type Env = { GAME_TABLES: DurableObjectNamespace; DB: D1Database };
+type SeatStatus = {
+  enabled: boolean | null;
+  state: 'seated' | 'awaiting_arrival' | 'disconnected' | 'absent' | 'unknown';
+  seatIndex: number | null;
+  expiresAt: number | null;
+};
 type Input = {
   idempotencyKey?: string;
   ticketId?: string;
@@ -195,9 +201,28 @@ export class Matchmaker extends MatchPool {
   private changed(player: string) {
     this.tools.defer(this.tools.refresh(player));
   }
-  private snapshot(player: string, consolidation?: { tableId: string; enabled: boolean | null }) {
-    const ticket = this.ticket(player),
-      job = this.latest(player);
+  private async seatStatus(player: string, tableId: string): Promise<SeatStatus> {
+    const empty = { enabled: null, seatIndex: null, expiresAt: null };
+    if (!this.sql.exec('SELECT 1 FROM listings WHERE id=?', tableId).toArray().length)
+      return { ...empty, state: 'absent' };
+    try {
+      const res = await this.dispatch(tableId, 'match/status', player, {});
+      if (res.ok) {
+        const seat = await res.json<SeatStatus>();
+        // A table running the previous build may only report consent.
+        if (seat.state) return seat;
+        return { ...empty, enabled: seat.enabled, state: 'unknown' };
+      }
+    } catch {
+      // An interrupted table read must not invalidate the historical receipt.
+    }
+    return { ...empty, state: 'unknown' };
+  }
+  private async snapshot(player: string, status?: { tableId?: string }) {
+    const job = this.latest(player);
+    const tableId = status && (status.tableId ?? job?.room);
+    const seat = tableId ? await this.seatStatus(player, tableId) : null;
+    const ticket = this.ticket(player);
     let current = null;
     if (ticket) {
       const state = ticket.room ? 'offered' : ticket.due > Date.now() ? 'scheduled' : 'waiting';
@@ -223,7 +248,8 @@ export class Matchmaker extends MatchPool {
       };
     }
     return success({
-      consolidation,
+      consolidation: status?.tableId ? { tableId, enabled: seat?.enabled ?? null } : undefined,
+      currentSeat: status ? (seat ? { tableId, state: seat.state, seatIndex: seat.seatIndex, expiresAt: seat.expiresAt } : null) : undefined,
       preferences: this.prefs(player),
       ticket: current,
       lastMatch: job ? publicJob(job) : null,
@@ -312,16 +338,7 @@ export class Matchmaker extends MatchPool {
     this.clean(now);
     this.pump(now);
     try {
-      if (action === 'status') {
-        if (!body.tableId) return this.snapshot(player);
-        const tableId = body.tableId;
-        const listed = this.sql.exec('SELECT 1 FROM listings WHERE id=?', tableId).toArray().length;
-        if (!listed) return this.snapshot(player, {tableId, enabled:null});
-        const res = await this.dispatch(tableId, 'match/status', player, {});
-        if (!res.ok) return unavailable();
-        const {enabled} = await res.json<{enabled:boolean|null}>();
-        return this.snapshot(player, {tableId,enabled});
-      }
+      if (action === 'status') return this.snapshot(player, body);
       const prefs = this.prefs(player);
       const terms = {
         ...prefs,

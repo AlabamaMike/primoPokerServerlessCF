@@ -48,7 +48,6 @@ Show percentages on a 0–100 scale. Use a dash for `null` when the denominator 
 | --- | --- |
 | `handsPlayed`, `handsWon`, `handsWonPercent` | Settled hands, hands receiving any pot share, and percentage of settled hands won. Split pots count as a win for each recipient. |
 | `netChips`, `netBigBlinds`, `bigBlindsPer100` | Awards minus settled contributions, the sum of each hand's net divided by its own big blind, and that sum times 100 divided by hands played. Uncalled returns are excluded. Tournament results measure playing chips only. Entry fees and prizes belong to separate reports. |
-| `handsWonPercent` | Percentage of all played hands won, including pot shares. |
 | `trackedHands` | Hands with a complete action log. Truncated logs contribute only to settlement and position totals. Compare with `handsPlayed` when showing coverage. |
 | `vpipHands`, `vpip` | Hands with a voluntary preflop payment and their percentage of tracked hands. Posting a blind or checking for free does not qualify. |
 | `pfrHands`, `pfr` | Hands with at least one preflop raise and their percentage of tracked hands. Multiple raises in a hand count once. |

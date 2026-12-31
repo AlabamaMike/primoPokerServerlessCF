@@ -68,7 +68,7 @@ Equity estimates the share of a single equally contested showdown. It does not p
 | --- | --- |
 | 400 | `INVALID_REPLAY_QUERY` means a malformed UUID, a query on replay, or an absent, duplicated, malformed or unexpected equity parameter. `INVALID_DECISION` means the index is missing from the hand or belongs to an opponent or automatic action. |
 | 401 | Restore the signed-in player session. |
-| 404 | `HAND_NOT_FOUND` means the hand is in progress, expired, unavailable or belongs to another player. This lookup counts toward the limit. History publication after hand completion can take a moment. |
+| 404 | `HAND_NOT_FOUND` means the hand is in progress, expired, unavailable or belongs to another player. This lookup counts toward the limit. Try the first read on hand completion. A new hand may be available immediately, but publication is asynchronous. Retry a recent known hand with backoff. |
 | 422 | `CARDS_UNAVAILABLE` disables equity. Playback still works. |
 | 429 | `RATE_LIMIT_EXCEEDED` applies to both routes. Wait at least the number of seconds in `Retry-After` before trying either route again. |
 | 503 | Retry later. |

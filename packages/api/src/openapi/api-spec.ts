@@ -59,7 +59,7 @@ export function generateOpenAPISpec(): string {
   generator.addEndpoint('/api/auth/register', 'post', {
     operationId: 'register',
     summary: 'Register a new user',
-    description: 'Create a new user account with username, email, and password',
+    description: 'Create a new user account. ATTRIBUTION_INVALID identifies referralCode or campaignCode in error.field when one field can be identified.',
     tags: ['Authentication'],
     security: false,
     requestBody: {
@@ -255,6 +255,7 @@ export function generateOpenAPISpec(): string {
     }
   });
 
+  const visibleTableConfig = TableConfigSchema.omit({password:true}).extend({requiresPassword:z.boolean()});
   generator.addEndpoint('/api/tables', 'post', {
     operationId: 'createTable',
     summary: 'Create a new table',
@@ -269,7 +270,7 @@ export function generateOpenAPISpec(): string {
         description: 'Table created successfully',
         schema: createApiResponseSchema(z.object({
           tableId: z.string(),
-          config: TableConfigSchema,
+          config: visibleTableConfig,
           isActive: z.boolean(),
           playerCount: z.number()
         }))
@@ -284,7 +285,7 @@ export function generateOpenAPISpec(): string {
   generator.addEndpoint('/api/tables/{tableId}', 'get', {
     operationId: 'getTable',
     summary: 'Get table details',
-    description: 'Get detailed information about a specific table',
+    description: 'Use config.requiresPassword for password prompts. Private membership games use clubId or communityId.',
     tags: ['Tables'],
     security: false,
     parameters: [
@@ -302,7 +303,7 @@ export function generateOpenAPISpec(): string {
         description: 'Table details',
         schema: createApiResponseSchema(z.object({
           tableId: z.string(),
-          config: TableConfigSchema,
+          config: visibleTableConfig,
           gameState: GameStateSchema.optional(),
           players: z.array(PlayerSchema),
           isActive: z.boolean()
@@ -581,7 +582,7 @@ export function generateOpenAPISpec(): string {
     generator.addEndpoint('/api/economy/'+action,'post',{operationId:'economy_'+action,summary:'Reward points · '+action,tags:['Economy'],
       description:'No real-money checkout. Replay a claim by reward ID or an order operation with the original UUID.',
       requestBody:{schema},responses:{200:{description:'Original receipt including balance and order ID when applicable'},
-        400:{description:'Invalid request'},409:{description:'Unavailable, changed price, duplicate or paused'},
+        400:{description:'INVALID_ECONOMY_INPUT'},409:{description:action==='earn'?'REWARD_INVALID or REWARD_LOCKED':'Unavailable, changed price, duplicate or paused'},
         429:{description:'Observe Retry-After'},503:{description:'Retry with original input'}}});
   }
   generator.addEndpoint('/api/referrals','get',{operationId:'referrals',summary:'Personal links, campaigns, qualifying play and rewards',tags:['Account'],
@@ -680,7 +681,11 @@ export function generateOpenAPISpec(): string {
     429:{description:'RATE_LIMIT_EXCEEDED with Retry-After'},503:{description:'MAINTENANCE, FINANCIAL_FREEZE or service unavailable'}};
   generator.addEndpoint('/api/matchmaking','get',{
     parameters:[query('tableId',z.string().uuid())],operationId:'getMatchmaking',tags:['Matchmaking'],summary:'Read saved cash preferences, current ticket and last seat receipt',
-    responses:{...ok('Private player matchmaking state',matchState),...matchErrors}
+    description:'currentSeat reads your public cash seat at tableId or the last match destination. lastMatch is a historical receipt.',
+    responses:{...ok('Private player matchmaking state',matchState.extend({
+      currentSeat:z.object({tableId:z.string().uuid(),state:z.enum(['seated','awaiting_arrival','disconnected','absent','unknown']),
+        seatIndex:z.number().int().nullable(),expiresAt:z.number().nullable()}).nullable()
+    })),...matchErrors}
   });
   const matchActions:[string,string,string,z.ZodSchema,z.ZodSchema][]=[
     ['preferences','saveMatchPreferences','Patch saved cash preferences',matchTerms.partial(),matchState],
@@ -1053,7 +1058,7 @@ export function generateOpenAPISpec(): string {
   for (const operation of ['register','unregister','cancel','waitlist','pause','resume','remove','start']) {
     generator.addEndpoint('/api/tournaments/{id}/'+operation,'post',{
       operationId:operation+'Tournament',summary:operation+' during registration',parameters:[param('id')],
-      ...(operation==='register'?{requestBody:{schema:EntryTicketSchema,required:false},description:'Optional ticketId for a public 100-chip tournament. No chip fallback.'}:{}),
+      ...(operation==='register'?{requestBody:{schema:EntryTicketSchema,required:false},description:'Optional ticketId for a public 100-chip tournament. No chip fallback. Invalid UUIDs return 400 INVALID_ENTRY. Ticket conflicts return 409 STORE_PAUSED, TICKET_INELIGIBLE or TICKET_UNAVAILABLE.'}:{}),
       ...(operation === 'remove' ? {requestBody:{schema:z.object({playerId:z.string().uuid()})}} : {}),
       responses:{200:{description:'Updated tournament'},403:{description:'TOURNAMENT_FORBIDDEN for public events or CLUB_FORBIDDEN for club games'},409:{description:'Registration conflict'}}
     });

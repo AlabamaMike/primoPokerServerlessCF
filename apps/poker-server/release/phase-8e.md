@@ -34,15 +34,19 @@ Keep a single UUID and the same payload across retries, including after a lost r
 
 Read `error.code` and `error.message`. Invalid requests return 400. On 401 refresh authentication. On 429 wait for `Retry-After`. Default economy limits are 60 account reads and 10 changes per minute per player. Launch restrictions may also suspend changes.
 
+Malformed economy requests return 400 `INVALID_ECONOMY_INPUT`. A malformed tournament ticket ID returns 400 `INVALID_ENTRY`. For eligible entries the server checks the store policy before looking up the ticket. A pause leaves existing holds and settlement intact.
+
 | Conflict (409) | Client action |
 | --- | --- |
 | STORE_PAUSED | Disable redemption and ticket entry |
 | OFFER_CHANGED | Refresh and ask for price confirmation |
 | ECONOMY_KEY_USED | Reconcile the original operation before starting a new one |
 | ALREADY_OWNED, INVENTORY_FULL, INSUFFICIENT_POINTS | Refresh inventory and point balance |
-| REWARD_LOCKED, REWARD_INVALID | Refresh challenge unlocks |
+| REWARD_LOCKED | The catalog ID exists. Show the challenge needed to unlock it. |
+| REWARD_INVALID | Refresh the catalog and remove the unknown ID from the claim. |
 | REFUND_UNAVAILABLE | Check item state and deadline |
-| TICKET_INELIGIBLE or a rejected hold | Refresh the event and ticket list |
+| TICKET_INELIGIBLE | Choose a public 100-chip event. |
+| TICKET_UNAVAILABLE | Refresh inventory. Missing, expired, already held and other players’ tickets share one response. Never substitute a chip buy-in. |
 
 ## Administrator operations
 

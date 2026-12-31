@@ -49,7 +49,7 @@ module.exports = async function economyCases({ origin, request, staff, roles, re
   assert.equal((await account(a)).points, 500);
   assert.equal((await chips(a)).balance, 10000);
   const allow = policy(rev, true);
-  const live = await change(allow);
+  let live = await change(allow);
   assert.deepEqual(await change(allow), live);
   await change(policy(rev, false), 409);
   try {
@@ -108,18 +108,29 @@ module.exports = async function economyCases({ origin, request, staff, roles, re
         })
       ).id;
     const wrong = await event(50);
-    await request(wrong + '/register', c, entry, 409);
+    assert.equal((await request(wrong + '/register', c, entry, 409)).code, 'TICKET_INELIGIBLE');
     await request(wrong + '/cancel', b, {});
     const first = await event(100);
     const next = await event(100);
-    await request(first + '/register', c, { ticketId: 'invalid' }, 400);
-    await request(first + '/register', b, entry, 409);
+    assert.equal((await request(first + '/register', c, { ticketId: 'invalid' }, 400)).code, 'INVALID_ENTRY');
+    const missing = { ticketId: key() };
+    const refused = async (user, body, code) =>
+      assert.equal((await request(first + '/register', user, body, 409)).code, code);
+    live = await change(policy(live.revision, false));
+    await refused(c, entry, 'STORE_PAUSED');
+    await refused(c, missing, 'STORE_PAUSED');
+    assert.equal((await account(c)).items[0].held, false);
+    live = await change(policy(live.revision, true));
+    await refused(c, missing, 'TICKET_UNAVAILABLE');
+    await refused(b, entry, 'TICKET_UNAVAILABLE');
+    assert.equal((await chips(c)).balance, 10000);
+    assert.equal((await chips(c)).pending, 0);
     assert.equal((await chips(b)).pending, 0);
     await request(first + '/register', c, entry);
     assert.equal((await chips(c)).balance, 10000);
     assert.equal((await chips(c)).pending, 100);
     assert((await account(c)).items[0].held);
-    await request(next + '/register', c, entry, 409);
+    assert.equal((await request(next + '/register', c, entry, 409)).code, 'TICKET_UNAVAILABLE');
     await refund(c, entry.ticketId, key(), 409);
     await request(first + '/unregister', c, {});
     assert.equal((await chips(c)).balance, 10000);

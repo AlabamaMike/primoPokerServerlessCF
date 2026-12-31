@@ -76,15 +76,21 @@ The example uses the default table settings. Omaha and pot-limit are supported. 
 4. `entrantDetails[].teamId` records the club represented. A change of side before the start releases that registration. After the deal, teams are fixed and membership loss revokes viewing and control without erasing a funded stack.
 5. At completion, `standings` reports each club's entrant count, points and total individual prizes. Each player scores field size plus one minus finishing place. Ties share the same place. Equal totals are tied. Points carry no chip value. The normal tournament engine settles the prize pool once to individual wallets.
 
+Group leave and revoke responses report `data.synchronized` over REST only. A false value means the membership change was saved but some open rooms still need to refresh. Refresh the dashboard. No socket frame carries this flag.
+
 ## Spectator integration
 
 Use the [existing table socket](frontend.md) after authenticating. Keep the table ID and selected board for reconnects. Use `spectate_table` with `payload.tableNumber` to switch boards. Request a fresh `request_state_sync` after reconnecting.
 
-An unseated community viewer can also send `{"type":"spectator_briefing","payload":{}}`. The reply has the same type. Its payload contains the selected table number, boards with public stacks, seats, phase and pot, tournament standings when applicable and up to five recent hands with winner IDs and amounts. It omits cards and the action log. This frame shares the existing sync budget. Live showdown rules remain unchanged. Spectator chat is disabled during play. On `community_access_revoked` or close code `4003`, clear cached state and refresh membership before reconnecting.
+An unseated community viewer can also send `{"type":"spectator_briefing","payload":{}}`. The reply has the same type. Its payload contains the selected table number, boards with public stacks, seats, phase and pot, per-club `standings` rows with `{clubId, entrants, points, prizes}` without player names, and up to five recent hands with winner IDs and amounts. It omits cards and the action log. This frame shares the existing sync budget. Live showdown rules remain unchanged.
+Use `communityId` to select member access. The table reports `config.isPrivate: true` and `config.requiresPassword: false`. Hide the password prompt. A watch-only member receives an `error` frame for either `reserve_seat` or `join_table` with `{success:false, error:"Watch only", code:"SPECTATOR_ONLY", stateVersion}`.
+
+Spectator chat returns `SPECTATOR_CHAT_DISABLED` during an active cash hand or a running tournament. Messages between cash hands are allowed subject to ordinary moderation. On `community_access_revoked`, discard the cached game. The socket closes with 4003 and reason `Community access revoked`. Clubs retain `Club access revoked`. If the final frame is lost, recheck the session and membership before reconnecting.
 
 ## Errors and operations
 
 - HTTP 400 indicates invalid input. Check `error.field`. HTTP 401 requires a fresh session. HTTP 403 indicates insufficient permissions. A private resource may return 404 to an outsider.
+- Registration returns 409 `TEAM_FULL` when a side is full. A malformed ticket UUID returns 400 `INVALID_ENTRY`. Community games are ineligible for tickets.
 - HTTP 409 indicates a stale revision, expired invitation, unavailable game, limit or ineligible batch. Refresh the dashboard before retrying. Use `{}` for commands without fields. Respect existing maintenance, feature, capacity and rate limits.
 - Inbox hints follow social, tables and tournament preferences. The dashboard is authoritative. Do not depend on an inbox item for access.
 - Migration `0028_community.sql` adds three tables and a membership view. It creates no game or wallet movement. Keep these records during rollback. Drain community games before running a Worker that predates their access checks. Consult the [recovery runbook](phase-6f.md).

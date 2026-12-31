@@ -281,7 +281,7 @@ export class GameTableDurableObject {
     if(t.clubId||t.community){
       for(const ws of this.durableObjectState.getWebSockets()){
         const info=ws.deserializeAttachment() as Identity
-        if(ws.readyState===1 && !this.roster.has(info.playerId)){this.send(ws,t.community?'community_access_revoked':'club_access_revoked',{clubId:t.clubId,tableId:t.tableId});ws.close(4003,'Club access revoked')}
+        if(ws.readyState===1 && !this.roster.has(info.playerId)){this.send(ws,t.community?'community_access_revoked':'club_access_revoked',{clubId:t.clubId,tableId:t.tableId});ws.close(4003,t.community?'Community access revoked':'Club access revoked')}
       }
     }
     t.lobbyRevision ??= 0
@@ -525,7 +525,13 @@ export class GameTableDurableObject {
     if(!this.publicCash()||!id)return failure('Table unavailable',404,'NO_MATCH')
     const data=await req.json<MatchRequest & {hold:string;enabled:boolean;username:string;tableId:string;seatIndex:number}>()
     if(path==='/match/status'){
-      return Response.json({enabled:p?.holdId && !p.leaving ? !!p.autoConsolidate : null})
+      if(!p?.holdId || p.leaving) return Response.json({enabled:null,state:'absent',seatIndex:null,expiresAt:null})
+      return Response.json({
+        enabled:!!p.autoConsolidate,
+        state:p.awaitingArrival?'awaiting_arrival':p.disconnectAt?'disconnected':'seated',
+        seatIndex:p.position!.seat,
+        expiresAt:p.disconnectAt ?? p.idleUntil ?? null
+      })
     }
     if(path==='/match/consent'){
       if(!p?.holdId||p.leaving)return failure('No active cash seat',409,'SEAT_CHANGED')
@@ -1220,7 +1226,7 @@ export class GameTableDurableObject {
         return Response.json({
           success: true,
           tableId: config.id,
-          config: { ...config, password: undefined },
+          config: { ...config, password: undefined, requiresPassword: !!config.password },
           createdAt: this.state.createdAt,
           createdBy: request.headers.get('X-Creator-Username'),
         })
@@ -1385,7 +1391,7 @@ export class GameTableDurableObject {
       tableId: t.tableId, clubId:t.clubId,
       ...(t.community?{communityId:t.tableId}:{}),
       ...(t.tournament ? { tournament: tournamentView(this.state), tableNumber: b?.number ?? 1 } : {}),
-      config: { ...t.config, password: undefined },
+      config: { ...t.config, password: undefined, requiresPassword: !!t.config.password },
       players,
       playerCount: players.length,
       spectatorCount: t.spectators.size,
@@ -1712,7 +1718,7 @@ export class GameTableDurableObject {
           if (!t.players.has(id)) ws.close(1000)
           return
         case 'reserve_seat': {
-          if(t.community&&this.roster.get(id)==='viewer')return this.send(ws,'error',{code:'SPECTATOR_ONLY'})
+          if(t.community&&this.roster.get(id)==='viewer')return this.send(ws,'error',{success:false,error:'Watch only',code:'SPECTATOR_ONLY'})
           const blocked=await this.blocked(id,undefined,true)
           if(blocked)return this.send(ws,'error',await blocked.json<object>())
           const seatIndex = data.seatIndex

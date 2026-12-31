@@ -758,7 +758,8 @@ export class WalletManagerDurableObject {
         return this.createErrorResponse('Ticket requires a matching tournament',409)
       const changes=await new Economy(this.durableObjectState.storage,now).ticket({
         action:kind==='reserve'?'hold':cancelEntry?'release':'use',player:playerId,orderId:sponsored,hold:holdId,amount:fee})
-      if(!changes)return this.createErrorResponse('Ticket unavailable',409)
+      if(changes==='STORE_PAUSED')return Response.json({success:false,error:'Point redemption is paused',code:changes},{status:409})
+      if(!changes)return Response.json({success:false,error:'Ticket unavailable',code:'TICKET_UNAVAILABLE'},{status:409})
       economyWrites=changes
     }
     const funding=async(delta:number)=>{

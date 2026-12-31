@@ -1,5 +1,7 @@
 # Primo Poker frontend integration
 
+[Phase 8E.1 integration changes](phase-8e1.md) covers live seat checks, password prompts, viewer permissions and stable registration and reward errors.
+
 [Phase 8D community games](phase-8d.md) covers invitation tickets, home games, time zones, club competitions and spectator briefings.
 
 [Phase 8E reward points](phase-8e.md) covers the catalog, premium cosmetics, ticket entry, refunds and administrator controls.
@@ -44,6 +46,8 @@ Use JSON and read successful responses from `data`. Send `Authorization: Bearer 
 Usernames are 3–20 characters and allow letters, digits, underscores and hyphens. Reserved names are unavailable. Account names and emails are unique without regard to case. Invalid fields return 400 and conflicts return 409. Registration and the signed-in player response include `createdAt`. Login returns the same 401 for an unknown account and a wrong password.
 
 ## Table discovery
+
+Show a password prompt only when `config.requiresPassword` is true in a create response, table read or table socket snapshot. Private visibility alone does not require a password. For `communityId` and `clubId` rooms check membership. The password itself is never returned.
 
 | Request | Client use |
 | --- | --- |
@@ -114,6 +118,8 @@ Send `all_in` to put in the remaining stack. A short `call` automatically uses t
 Read `gameState.pots` for the contribution layers and eligible player IDs. `hand_complete` includes `gameId`, `communityCards`, `pots[].awards` and aggregate `winners`. At a contested showdown `hand_complete.payload.showdown` lists `{playerId,cards}` for live hands. Folded cards remain private. A fold win has an empty showdown. `refunds` lists unmatched chips returned separately at showdown. With 90 left facing 310 send `call`. A raise of the exact remaining 90 also acts as a call. Skip action prompts for seats marked `waiting`. Odd chips go clockwise starting left of the button. Use the server's stack values and deduplicate events by game ID.
 
 Authenticated observers can watch public, unprotected tables. A busted seat becomes an observer and can still send `request_state_sync`. A second tab does not evict the first. The reconnect grace period starts after the last player socket closes.
+
+A cash seat funded through REST before the first socket has a 120-second idle deadline. Manual actions renew it. A connected seat has no idle deadline. Missed consolidation arrivals and last-socket disconnects have a separate 30-second grace period. Expiry can settle a seat automatically, so a subsequent leave may return 409. Check [current seat and wallet state](phase-7c.md#check-the-live-seat) before another buy-in.
 
 For a disconnect, reopen the socket within 30 seconds with the same account and table ID. Do not buy in again. The server sends a fresh state and that player's private cards. After grace, an active player folds and their uncommitted stack returns to the wallet. An all-in seat remains eligible through settlement. A REST-only seat with no socket expires after two minutes without a player action.
 

@@ -6,7 +6,7 @@ For each cash or tournament hand, save the first `dealCommitment` from the
 `game_started` payload or the initial `gameState` under that hand's `gameId`.
 Keep the original value on reconnect. Compare subsequent values, including
 `hand_complete`, with that original. Different tournament tables have distinct
-game IDs. A commitment is a 64-character lowercase hexadecimal string.
+game IDs. A history row can also contain `dealCommitment`. Never use that later value as the original receipt. Only the value observed before play can establish what was committed at the table. A commitment is a 64-character lowercase hexadecimal string.
 
 After settlement, fetch `GET /api/games/{gameId}/replay` with the player's
 bearer token. Use the standalone [verifier](verify-hand.mjs) in a secure browser
@@ -71,7 +71,7 @@ Send an authenticated `POST /api/cases/hand-dispute` on the player origin.
 Include the optional `commitment` saved before acting when available.
 Messages allow 3–1,200 characters after trimming. A successful response
 contains `data.id`, `revision` and `state`. Follow up through
-`/api/cases/{id}`. Invalid input returns 400 `INVALID_DISPUTE`. Missing,
+`/api/cases/{id}`. Invalid input returns 400 `INVALID_DISPUTE` with `error.field` identifying `message`, `commitment` or `gameId`. Missing,
 expired and nonparticipant hands all return 404 `HAND_NOT_FOUND`.
 Lookups share the 30-per-minute replay and equity budget, including misses.
 New cases share the 10-per-day support limit. Respect 429 and Retry-After.

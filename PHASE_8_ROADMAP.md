@@ -1,13 +1,13 @@
 # Phase 8 backend roadmap — Public launch and growth
 
-[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8B is live. 8A remains in progress.** The public rollout decision remains with the operator.
+[Phase 7](PHASE_7_ROADMAP.md) delivered launch preparation. Phase 8 focuses on safe operations, fair play, player growth and sustainable hosting costs. **8B and 8C are live. 8A remains in progress.** The public rollout decision remains with the operator.
 
 | Phase | Milestone | Priority | Status |
 | --- | --- | --- | --- |
 | [8A](#8a) | Launch operations and automated safeguards | Next | In progress |
 | [8B](#8b) | Game fairness and anti-cheating | High | Complete |
-| [8C](#8c) | Player acquisition and referrals | High | In verification |
-| [8D](#8d) | Social gaming and community | Medium | Planned |
+| [8C](#8c) | Player acquisition and referrals | High | Complete |
+| [8D](#8d) | Social gaming and community | Medium | In verification |
 | [8E](#8e) | Virtual economy and monetization | Medium | Planned |
 | [8F](#8f) | High-concurrency scaling and cost optimization | High | Planned |
 
@@ -51,7 +51,9 @@ Modernize shuffling and provide independent hand fairness verification that prot
 
 ### Player acquisition and referrals
 
-[Player integration and staff guide](apps/poker-server/release/phase-8c.md)
+**Released** — Worker `4fe740ed7e13` passed staging before production on 2026-12-31 UTC. [PR #240](https://github.com/AlabamaMike/primoPokerServerlessCF/pull/240) · [Player integration and staff guide](apps/poker-server/release/phase-8c.md) · [Release evidence](https://github.com/AlabamaMike/primoPokerServerlessCF/actions/runs/52884068100/attempts/3)
+
+The qualifying staging run reconciled two 120-chip welcome awards and a 30-chip referral bonus, including concurrent claims and a lost acknowledgement. The 10- and 25-table tests reconciled 420 hands, and the 200-socket test had no unexpected disconnects. Production retained all 592 player identities, 14 clubs and one staff account. No campaign was created in production. Personal links support attribution immediately. An administrator must configure an offer before players can earn promotional chips.
 
 Provide personal links and referral codes, abuse-resistant referral rewards, promotional campaigns, new-player onboarding rewards and acquisition and conversion analytics.
 
@@ -60,6 +62,8 @@ Provide personal links and referral codes, abuse-resistant referral rewards, pro
 ## 8D
 
 ### Social gaming and community
+
+[Community game integration guide](apps/poker-server/release/phase-8d.md)
 
 Add private home games, recurring poker nights, friend groups, group invitations, club competitions, inter-club tournaments and enhanced spectator experiences.
 

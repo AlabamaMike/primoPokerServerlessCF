@@ -70,7 +70,7 @@ export function recordDetail(sql: SqlStorage, room: string, r: Result) {
     if(d.clubId && d.format==='cash')sql.exec(`INSERT INTO club_scores VALUES(?,?,1,?,?)
       ON CONFLICT(club,player) DO UPDATE SET hands=hands+1,wins=wins+excluded.wins,net=net+excluded.net`,
       d.clubId,id,Number(award>0),award-paid)
-    if(d.clubId)continue
+    if(d.clubId||d.communityId)continue
     const pre = d.actions.filter(a => a.playerId === id && a.phase === 'pre_flop')
     const shown = d.showdown.some(p => p.playerId === id)
     sql.exec(`INSERT INTO breakdown VALUES (?,?,?,1,?,?,?,?,?,?,?,?,?)
@@ -107,7 +107,7 @@ export function readScores(sql: SqlStorage, start: number, end: number, player: 
       FROM breakdown WHERE day BETWEEN ? AND ? AND (?='all' OR format=?) GROUP BY player
     ), tournaments AS (
       SELECT player,count(*) tournamentsPlayed,sum(player=json_extract(events.data,'$.winnerId')) tournamentsWon,sum(prize) tournamentPrizes
-      FROM finishes JOIN events ON events.id=finishes.event WHERE json_extract(events.data,'$.clubId') IS NULL AND day BETWEEN ? AND ? AND ? != 'cash' GROUP BY player
+      FROM finishes JOIN events ON events.id=finishes.event WHERE json_extract(events.data,'$.clubId') IS NULL AND json_extract(events.data,'$.communityId') IS NULL AND day BETWEEN ? AND ? AND ? != 'cash' GROUP BY player
     )
     SELECT player playerId,handsPlayed,handsWon,winnings,winRate,roi,lastActiveAt,
       coalesce(trackedHands,0) trackedHands,coalesce(vpip,0) vpip,coalesce(pfr,0) pfr,
@@ -200,7 +200,7 @@ export async function activityQuery(sql: SqlStorage, path: string, req: Request)
   // makes SQLite walk every newer deal before finding an old hand.
   const byGame = game == null ? '' : 'AND d.game=?'
   const rows = path === '/events'
-    ? sql.exec<{data: string}>(`SELECT data FROM events WHERE json_extract(data,'$.clubId') IS NULL AND (? IS NULL OR status=?)
+    ? sql.exec<{data: string}>(`SELECT data FROM events WHERE json_extract(data,'$.clubId') IS NULL AND json_extract(data,'$.communityId') IS NULL AND (? IS NULL OR status=?)
         ORDER BY created DESC, id LIMIT ? OFFSET ?`,status ?? null,status ?? null,limit+1,offset).toArray()
     : sql.exec<{data: string}>(`SELECT h.data FROM dealt d JOIN hands h ON h.game=d.game
         WHERE d.player=? AND d.played>=? ${byGame}

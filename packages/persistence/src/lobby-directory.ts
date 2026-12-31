@@ -48,6 +48,7 @@ interface Query {
 export type Result = {
   sealed?: Record<string, string>
   detail?: {
+    communityId?:string
     publicCash?:boolean
     dealCommitment?:string
     clubId?:string|undefined
@@ -216,7 +217,7 @@ export class LobbyDirectory {
           }
           recordDetail(this.sql, room, r)
           if (competitive && r.detail?.format==='cash' && !r.detail.clubId) this.competitiveHand?.(r)
-          if (r.detail?.format === 'tournament' || r.detail?.clubId) continue
+          if (r.detail?.format === 'tournament' || r.detail?.clubId || r.detail?.communityId) continue
           for (const { id, paid, award } of r.players) {
             this.sql.exec(
               `INSERT INTO scores VALUES (?,?,1,?,?,?,?,?)

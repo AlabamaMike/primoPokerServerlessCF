@@ -37,7 +37,7 @@ const blocked = `NOT EXISTS(SELECT 1 FROM block_list b WHERE (b.blocker_id=i.pla
 // The table remains the authority for funded seats. An immediate refresh
 // disconnects removed viewers even when they send no more socket frames.
 async function refreshRooms(env: Env, club: string) {
-  const rooms = await env.DB.prepare('SELECT room FROM club_rooms WHERE club=? AND closed IS NULL')
+  const rooms = await env.DB.prepare('SELECT room FROM club_rooms WHERE club=?1 AND closed IS NULL UNION ALL SELECT id FROM community_games WHERE (home=?1 OR away=?1) AND state=\'open\'')
     .bind(club)
     .all<{ room: string }>();
   const ns = env.GAME_TABLES;
@@ -303,7 +303,8 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
     if (role !== 'owner') return denied();
     if (
       await db
-        .prepare('SELECT 1 FROM club_rooms WHERE club=? AND closed IS NULL LIMIT 1')
+        .prepare(`SELECT 1 FROM club_rooms WHERE club=?1 AND closed IS NULL
+          UNION ALL SELECT 1 FROM community_games WHERE (home=?1 OR away=?1) AND state IN ('opening','open') LIMIT 1`)
         .bind(club)
         .first()
     )
@@ -467,6 +468,8 @@ export async function clubRoute(req: Request, env: Env, player: string, ctx: Exe
         'UPDATE poker_clubs SET stamp=?,revision=revision+1' +
           column +
           " WHERE id=? AND revision=? AND status='active'" +
+          (op === 'archive' ? ` AND NOT EXISTS(SELECT 1 FROM community_games WHERE
+           (home=poker_clubs.id OR away=poker_clubs.id) AND state IN ('opening','open'))` : '') +
           (op === 'transfer'
             ? ` AND (SELECT count(*) FROM club_members m JOIN poker_clubs c ON m.club=c.id
             WHERE m.player=? AND m.role='owner' AND c.status!='archived')<10`

@@ -1,3 +1,4 @@
+import { standings } from './community-room'
 import type { GameTableState, GameTablePlayer } from './game-table-do'
 import { ordered, running, startHand } from './cash-engine'
 
@@ -61,10 +62,11 @@ export function tournamentView(t: GameTableState) {
   const prizePercentages = e.prizePercentages ?? [100]
   const open = e.status === 'registering' && !e.paused && Date.now() < e.expiresAt
   return {
+    ...(t.community?{communityId:t.tableId,standings:standings(t)}:{}),
     id: t.tableId, tableId: t.tableId, clubId:t.clubId, seasonId:t.seasonId, name: t.config.name, status: e.status,
     creatorId: e.creatorId, creatorUsername:e.creatorUsername ?? username(e.creatorId), gameType: t.config.gameType, bettingStructure: t.config.bettingStructure,
     buyIn, maxPlayers: t.config.maxPlayers, registered: entrants.length, entrants,
-    entrantDetails: entrants.map(id=>({id,username:username(id)})),
+    entrantDetails: entrants.map(id=>({id,username:username(id),...(t.community?{teamId:t.community.teams[id]}:{})})),
     minPlayers: e.minPlayers ?? 2, seatsPerTable: e.seatsPerTable ?? 9,
     startsAt: e.startsAt, paused: !!e.paused, registrationOpen: open && entrants.length < t.config.maxPlayers,
     waitlistOpen: open && !!e.startsAt && entrants.length===t.config.maxPlayers && (e.waitlist?.length??0)<t.config.maxPlayers,

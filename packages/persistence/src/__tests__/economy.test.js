@@ -3,7 +3,7 @@ const { Economy, reconciled } = require('../economy');
 const { cosmetics } = require('../challenges');
 const { WalletManagerDurableObject: Wallet } = require('../wallet-manager-do');
 const { sendWallet } = require('../signed-wallet');
-const day = 86400000;
+const day = 24 * 60 * 60 * 1000;
 const player = 'a';
 const policy = {
   action: 'policy',

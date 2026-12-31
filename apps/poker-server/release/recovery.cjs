@@ -1,29 +1,6 @@
 // Validate automatic point-in-time backups. Never export a database, print
 // bookmarks or invoke restore against a live binding from this workflow.
-const categories = new Map([
-  ['High sign-in failure rate','service'],
-  ['High registration failure rate','service'],
-  ['High seated disconnect volume','service'],
-  ['Beta telemetry unavailable','telemetry'],
-  ['Inbox delivery failures', 'service'],
-  ['Email delivery failures', 'service'],
-  ['Email analytics stale', 'telemetry'],
-  ['Directory unavailable', 'service'],
-  ['Wallet unavailable', 'service'],
-  ['Runtime errors detected', 'service'],
-  ['Tournament progression stalled', 'games'],
-  ['Check inactive running tables', 'games'],
-  ['Wallet reconciliation mismatch', 'wallet'],
-  ['Wallet operation pending over five minutes', 'wallet'],
-  ['Projected budget exceeded', 'budget'],
-  ['Hosting forecast spike','budget'],
-  ['Cloudflare billing missing or stale', 'telemetry'],
-  ['Telemetry missing or idle', 'telemetry'],
-  ['Invocation volume spike', 'telemetry'],
-  ['Provider usage missing or stale', 'telemetry'],
-  ['D1 recovery check missing or stale', 'recovery'],
-  ['Wallet and directory checkpoints missing or stale', 'recovery'],
-]);
+const categories = new Map(Object.entries(require('../src/incident-categories.json')));
 function incidents(row, now) {
   if (!row || !Number.isFinite(row.created) || row.created > now || now - row.created > 90 * 60000)
     return ['snapshot'];

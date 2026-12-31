@@ -514,3 +514,71 @@ test('mail cost shares the allowance and delivery reports exclude other domains 
   assert.equal(price({ emails: 3000 }, {}, policy).marginal, 0);
   assert.equal(price({ emails: 1000 }, { emails: 4000 }, policy).marginal, 0.35);
 });
+test('staff mail verifies ownership, isolates players, retries only definite refusals and stops after revocation',async t=>{
+ const {staffControl,dispatchStaff}=mailModule('../src/staff-alerts.ts');
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec(`CREATE TABLE staff_accounts(id TEXT PRIMARY KEY,role,expires_at);
+ CREATE TABLE staff_audit(actor,action,created);
+ CREATE TABLE players(email);
+ INSERT INTO staff_accounts VALUES('admin','admin',NULL),('second','admin',NULL);
+ INSERT INTO players VALUES('player@example.invalid');
+ CREATE TABLE ops_snapshot(created,summary,alerts,hour,release);
+ CREATE TABLE ops_hour(hour,calls,errors,slow,samples);`);
+ for(const name of ['0017_email','0029_staff_delivery'])
+   db.exec(require('node:fs').readFileSync('../migrations/'+name+'.sql','utf8'));
+ const D1={
+   prepare(sql){
+    const make=args=>({
+     bind:(...args)=>make(args),
+     run:async()=>({meta:db.prepare(sql).run(...args)}),
+     first:async()=>db.prepare(sql).get(...args),
+     all:async()=>({results:db.prepare(sql).all(...args)})
+    });
+    return make([]);
+   },batch:rows=>Promise.all(rows.map(r=>r.run()))
+ };
+ const letters=[];
+ let mode='';
+ const env={ENVIRONMENT:'production',DB:D1,EMAIL:{send:async message=>{
+   if(mode)throw Object.assign(new Error('test'),{code:mode});
+   letters.push(message);
+ }}};
+ const act=(staff,body)=>staffControl(env,staff,body,action=>D1.prepare('INSERT INTO staff_audit VALUES(?,?,?)').bind(staff,action,Date.now()));
+ const verify=address=>({action:'verify',address});
+ assert.equal((await act('second',verify('PLAYER@example.invalid'))).status,409);
+ assert.equal(letters.length,0);
+ assert.equal((await act('admin',verify('ops@example.invalid'))).status,200);
+ const text=Buffer.from(letters[0].raw.split('Content-Transfer-Encoding: base64\r\n\r\n')[1].split('\r\n--')[0],'base64').toString();
+ const code=text.match(/[a-f0-9]{48}/)[0];
+ assert(!JSON.stringify(db.prepare('SELECT * FROM ops_contacts').all()).includes(code));
+ await dispatchStaff(env);
+ assert.equal(letters.length,1);
+ assert((await act('admin',{action:'confirm',code})).ok);
+ const stamp=Date.now()-10000;
+ const sample=(n,alerts)=>db.prepare('INSERT INTO ops_snapshot VALUES(?,?,?,?,?)').run(stamp+n,'{}',JSON.stringify(alerts),n,'version');
+ sample(1,['Runtime errors detected']);
+ await Promise.all([dispatchStaff(env),dispatchStaff(env)]);
+ await dispatchStaff(env);
+ assert.equal(letters.length,3);
+ assert(letters.every(m=>m.to==='ops@example.invalid'));
+ assert(letters.some(m=>m.raw.includes('Daily operations summary')));
+ assert(letters.some(m=>m.raw.includes('Operations incident')));
+ sample(2,[]);
+ mode='E_RATE_LIMIT_EXCEEDED';
+ await dispatchStaff(env);
+ const state=()=>db.prepare("SELECT state FROM ops_dispatch WHERE kind='recovery'").get().state;
+ assert.equal(state(),'retry');
+ db.exec("UPDATE ops_dispatch SET updated=0 WHERE kind='recovery'");
+ mode='connection-lost';
+ await dispatchStaff(env);
+ assert.equal(state(),'uncertain');
+ mode='';
+ await dispatchStaff(env);
+ assert.equal(letters.length,3);
+ sample(3,['Wallet reconciliation mismatch']);
+ db.exec("UPDATE staff_accounts SET role='auditor' WHERE id='admin'");
+ await dispatchStaff(env);
+ assert.equal(letters.length,3);
+ assert.equal(db.prepare('SELECT count(*) n FROM ops_dispatch').get().n,0);
+});

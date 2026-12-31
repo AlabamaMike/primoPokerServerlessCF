@@ -4,7 +4,7 @@
 
 | Phase | Milestone | Priority | Status |
 | --- | --- | --- | --- |
-| [8A](#8a) | Launch operations and automated safeguards | Next | In progress |
+| [8A](#8a) | Launch operations and automated safeguards | Next | In verification |
 | [8B](#8b) | Game fairness and anti-cheating | High | Complete |
 | [8C](#8c) | Player acquisition and referrals | High | Complete |
 | [8D](#8d) | Social gaming and community | Medium | Complete |
@@ -33,7 +33,7 @@ Build on [Operations and recovery](apps/poker-server/release/phase-4c.md), [Laun
 | Cloudflare spending | Show forecast against the configured budget, distinguish estimates from invoices and flag approaching or exceeded limits. |
 | Daily administrator summary | Summarize the previous UTC day, incident history, peaks, usage and data gaps. Verify one delivery per intended recipient per day, including retries. |
 
-**First increment** — live health, capacity and budget indicators, build comparison and a daily summary in the staff console. Follow with verified email delivery and a separate containment rehearsal before enabling automatic intervention.
+See [the administrator guide](apps/poker-server/release/phase-8a.md) for staff email verification, live health, automatic containment and audited release.
 
 ## 8B
 

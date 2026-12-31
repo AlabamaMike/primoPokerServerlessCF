@@ -32,6 +32,19 @@ class MigrationTest(unittest.TestCase):
         """)
         self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
 
+    def test_staff_delivery_replays_and_offboarding_revokes_pending_messages(self):
+        self.upgrade()
+        db = self.db
+        db.execute("INSERT INTO staff_accounts VALUES('ops','staff',?,'admin',NULL)", ('a'*64,))
+        db.execute("INSERT INTO ops_contacts VALUES('ops','ops@example.invalid',NULL,1,2)")
+        db.execute("INSERT INTO ops_dispatch(staff,event,topic,stamp,kind,message,updated) VALUES('ops','day','daily',1,'summary','daily',1)")
+        db.executescript((MIGRATIONS / '0029_staff_delivery.sql').read_text())
+        self.assertEqual(db.execute("SELECT count(*) FROM ops_dispatch").fetchone(), (1,))
+        db.execute("DELETE FROM staff_accounts WHERE id='ops'")
+        self.assertEqual(db.execute("SELECT count(*) FROM ops_contacts").fetchone(), (0,))
+        self.assertEqual(db.execute("SELECT count(*) FROM ops_dispatch").fetchone(), (0,))
+        self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
+
     def test_community_upgrade_preserves_invitations_and_blocks_exclude_members(self):
         self.upgrade()
         db = self.db

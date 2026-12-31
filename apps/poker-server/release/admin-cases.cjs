@@ -21,6 +21,8 @@ module.exports = async function adminCases(
   for (const path of [
     '/admin',
     '/api/admin/me',
+    '/api/admin/operations/live',
+    '/api/admin/operations/control',
     '/api/admin/operations/rehearsal',
     '/api/admin/integrity/review',
     '/api/admin/statistics/jobs',
@@ -204,6 +206,27 @@ module.exports = async function adminCases(
     assert.equal(afterReview.policyRevision,policyRevision);
     assert((await staff('audit',admin)).some(a=>a.action==='launch/decision'&&a.target===recorded.id));
     console.log('PASS admin launch review, role separation, blockers, audited hold and stale decision rejection');
+    await staff('operations/live',null,null,401);
+    for(const member of [finance,moderator,auditor])await staff('operations/live?daily=1',member,null,403);
+    await staff('operations/live',admin,{},405);
+    await staff('operations/live?daily=1&daily=1',admin,null,400);
+    const health=await staff('operations/live?daily=1',admin);
+    assert.equal(health.safety.contact,'off');
+    assert.equal(health.safety.hold.incident,null);
+    for(const member of [moderator,finance,auditor])await staff('operations/control',member,{action:'remove'},403);
+    await staff('operations/control',admin,{action:'release',incident:crypto.randomUUID(),reason:'test'},400);
+    await staff('operations/control',admin,{action:'verify',address:'not-an-email'},400);
+    assert.deepEqual(await staff('operations/control',admin,{action:'drill'}),{incident:1,recovery:1,summary:1,retries:1});
+    assert.equal((await staff('operations/live',admin)).safety.contact,'off');
+    console.log('PASS isolated staff verification, wrong and reused codes, concurrent daily delivery, failure retry, incident suppression and recovery');
+    assert(health.live && Number.isInteger(health.live.onlinePlayers));
+    assert.equal(health.yesterday.snapshots+health.yesterday.missingHours,24);
+    assert.equal(health.registration,'open');
+    assert.equal(health.admission.players.state,'unlimited');
+    assert(!JSON.stringify(health).match(/bookmark|cohort|playerId|staffId|holdId|key_hash|gross|availableBalance/i));
+    if (!health.current) assert.equal(health.wallet,null);
+    assert(!('yesterday' in await staff('operations/live',admin)));
+    console.log('PASS administrator live health, read-only access, daily coverage and aggregate privacy');
     await staff('operations?month=not-a-month', admin, null, 400);
     await staff('operations/policy', admin, { budget: -1 }, 400);
     if(ops.hostname!=='127.0.0.1')assert((await staff('operations/checkpoint',admin,{})).checked);
@@ -214,6 +237,9 @@ module.exports = async function adminCases(
       const recovery = await staff('operations/rehearsal',admin,{});
       assert.deepEqual(Object.keys(recovery).sort(),['directoryMs','walletMs']);
       for (const elapsed of Object.values(recovery)) assert(Number.isFinite(elapsed) && elapsed >= 0);
+      const audits=await query("SELECT outcome FROM staff_audit WHERE actor=? AND action='operations/drill-release' ORDER BY created",[admin.id]);
+      assert.deepEqual(audits.map(r=>r.outcome).sort(),['applied','rejected']);
+      console.log('PASS disposable wallet containment, stale and duplicate evidence, blocked new funding, refund and settlement replay, wrong incident refusal and audited release');
       console.log('PASS scratch wallet membership and ticket expiry, repeated sweep and post-expiry receipt replay');
       console.log('PASS isolated wallet and directory restore, settlement replay and cleanup', JSON.stringify(recovery));
     }

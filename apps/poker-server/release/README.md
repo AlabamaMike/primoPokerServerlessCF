@@ -1,5 +1,7 @@
 # Primo Poker Worker release
 
+[Phase 8A launch operations](phase-8a.md) covers Live Health, verified staff email, daily summaries, regression alerts and wallet containment.
+
 [Phase 8D community games](phase-8d.md) covers invitation tickets, home games, time zones, club competitions and spectator briefings.
 
 [Phase 8E reward points](phase-8e.md) covers the catalog, premium cosmetics, ticket entry, refunds and administrator controls.

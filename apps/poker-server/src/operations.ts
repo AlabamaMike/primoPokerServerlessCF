@@ -1,6 +1,7 @@
 import {betaAlerts,costSpike} from './beta-alerts';
 import { mailReport } from './mail-report';
-import { sendWallet } from '@primo-poker/persistence';
+import { capacity, regression, spending } from './ops-health';
+import { readLaunch, sendWallet } from '@primo-poker/persistence';
 import {
   costReport,
   defaults,
@@ -34,6 +35,7 @@ type Platform = {
   events: EventDay[];
 };
 type Finance = {
+  guard?: {incident:string|null;first:number|null};
   history?: { anomalies: number };
   invalid: number;
   discrepancies: number;
@@ -51,6 +53,16 @@ async function liveData(env: StaffEnv, actor: string, month?: string) {
     if (!response.ok) throw Error('Unavailable');
     return response.json<T>();
   };
+  async function reconciliation(){
+    const probe=()=>read<{data:Finance}>(sendWallet(wallet,new Request('https://wallet/wallet/staff',{
+      method:'POST',body:JSON.stringify({actor,id:crypto.randomUUID(),action:'reconcile'})
+    }),env));
+    const first=await probe();
+    // Only a second, independent signed inspection can confirm the first observation.
+    if(actor==='scheduled-reconciliation'&&first.data.guard?.first&&!first.data.guard.incident)
+      return probe().catch(()=>first);
+    return first;
+  }
   const [live, platform, chips, pending] = await Promise.all([
     read<Live>(directory.fetch('https://internal/monitor')).catch(() => null),
     read<Platform>(
@@ -59,16 +71,7 @@ async function liveData(env: StaffEnv, actor: string, month?: string) {
         body: JSON.stringify({ kind: 'operations', month }),
       })
     ).catch(() => null),
-    read<{ data: Finance }>(
-      sendWallet(
-        wallet,
-        new Request('https://wallet/wallet/staff', {
-          method: 'POST',
-          body: JSON.stringify({ actor, id: crypto.randomUUID(), action: 'reconcile' }),
-        }),
-        env
-      )
-    ).catch(() => null),
+    reconciliation().catch(() => null),
     env.DB.prepare("SELECT count(*) n FROM staff_audit WHERE outcome='pending' AND created<?")
       .bind(Date.now() - 300000)
       .first<number>('n'),
@@ -126,7 +129,7 @@ export async function report(
       ? Promise.resolve({ results: [] })
       : db
           .prepare(
-            'SELECT * FROM ops_snapshot WHERE hour>=? AND hour<? ORDER BY hour DESC LIMIT 744'
+            "SELECT created,release,json_remove(summary,'$.comparison') summary,alerts FROM ops_snapshot WHERE hour>=? AND hour<? ORDER BY hour DESC LIMIT 744"
           )
           .bind(start / H, to.getTime() / H)
           .all<{ created: number; release: string; summary: string; alerts: string }>(),
@@ -244,7 +247,8 @@ export async function report(
   if (!data.finance) alerts.push('Wallet unavailable');
   if (data.live?.staleTournaments) alerts.push('Tournament progression stalled');
   if (data.platform?.rooms.stalledRooms) alerts.push('Check inactive running tables');
-  if (data.finance?.history?.anomalies || data.finance?.discrepancies || data.finance?.invalid)
+  if (data.finance?.guard?.incident) alerts.push('Wallet safety hold active');
+  if (data.finance?.history?.anomalies || (data.finance && data.finance.gross!==data.finance.available+data.finance.held) || data.finance?.discrepancies || data.finance?.invalid)
     alerts.push('Wallet reconciliation mismatch');
   if (data.pending) alerts.push('Wallet operation pending over five minutes');
   const hour = Math.floor(now / H);
@@ -282,8 +286,12 @@ export async function report(
   if (!recovery?.objectsChecked || recovery.objectsChecked > now || now - recovery.objectsChecked > 36 * H)
     alerts.push('Wallet and directory checkpoints missing or stale');
   if (!freshness || now - freshness > 36 * H) alerts.push('Provider usage missing or stale');
-  if (policy.budget !== null && costs.forecast !== null && costs.forecast > policy.budget)
-    alerts.push('Projected budget exceeded');
+  const comparison = await regression(db, env.VERSION ?? 'test', now).catch(() => null);
+  if (comparison) alerts.push(...comparison.alerts);
+  else alerts.push('Launch telemetry unavailable');
+  const budgetState = spending(costs.forecast, policy.budget).state;
+  if (budgetState === 'over') alerts.push('Projected budget exceeded');
+  if (budgetState === 'reached' || budgetState === 'near') alerts.push('Hosting forecast at or above 90% of budget');
   const trend = snapshots.results.map(r => ({
     created: r.created,
     release: r.release,
@@ -295,11 +303,12 @@ export async function report(
     version: env.VERSION ?? 'test',
     checkedAt: now,
     ...data,
+    comparison,
     costs: { ...costs, billing, mail, inbox: inboxUsage },
     alerts,
     recovery,
     readiness: {
-      wallet: !!data.finance && data.finance.history?.anomalies === 0 &&
+      wallet: !!data.finance && !data.finance.guard?.incident && data.finance.history?.anomalies === 0 &&
         data.finance.discrepancies === 0 && data.finance.invalid === 0 && data.pending === 0 &&
         data.finance.gross === data.finance.available + data.finance.held,
       games: data.live?.staleTournaments === 0 && data.platform?.rooms.stalledRooms === 0,
@@ -317,7 +326,14 @@ export async function capture(env: StaffEnv, now = Date.now()) {
   const month = new Date(now).toISOString().slice(0, 7);
   await checkpoint(env, now).catch(() => console.warn('Object checkpoint unavailable'));
   const r = await report(env, 'scheduled-reconciliation', month, now, true);
+  // Keep the safety heartbeat running even if supplementary evidence is unavailable.
+  const admission = await readLaunch(env.DB)
+    .then(({policy}) => capacity(env.DB,policy,now)).catch(() => null);
+  if (admission) r.alerts.push(...admission.warnings);
+  else if (r.comparison) r.alerts.push('Launch telemetry unavailable');
   const summary = {
+    comparison: r.comparison,
+    walletReady: r.readiness.wallet,
     online: r.live?.onlinePlayers,
     hands: r.live?.handsLastHour,
     tables: r.platform?.rooms.runningTables,

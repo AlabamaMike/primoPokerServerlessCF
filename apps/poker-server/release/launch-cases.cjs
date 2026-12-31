@@ -224,8 +224,12 @@ module.exports = async function launchCases({
     await write({ action: 'rollback', target: status.revision });
     await wait('service_status', v => v.revision === revision && !v.maintenance);
     assert.deepEqual((await view()).policy, policy);
-    let finished;
-    for (let i = 0; i < 65; i++) {
+    // The first small blind folded before the pause. Mirror that fold after
+    // the button moves so both players have 100 again. With unequal stacks
+    // the shorter stack can keep doubling up without ending the tournament.
+    let finished, resumed = false;
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline) {
       const state = await request(board);
       if (state.tournament.status === 'completed') {
         finished = state.tournament;
@@ -235,13 +239,23 @@ module.exports = async function launchCases({
         await sleep(600);
         continue;
       }
+      assert.equal(state.players.reduce((sum, p) => sum + p.chips, state.pot), 200);
+      if (!resumed) {
+        assert.equal(state.tournament.handNumber, 2);
+        assert.notEqual(state.activePlayerId, turn);
+        await request(board + '/action', entrants.find(u => u.id === state.activePlayerId), { action: 'fold' });
+        resumed = true;
+        continue;
+      }
       await request(
         board + '/action',
         entrants.find(u => u.id === state.activePlayerId),
         { action: 'all_in' }
       );
     }
-    assert.equal(finished?.prizePool, 200);
+    assert(resumed, 'Tournament did not resume after rollback');
+    assert(finished, 'Tournament did not settle within 60 seconds after rollback');
+    assert.equal(finished.prizePool, 200);
     assert.equal((await view()).counts.concurrentPlayers, base);
     const funds = await Promise.all(entrants.map(u => request('wallet/balance', u)));
     assert.equal(funds[0].balance + funds[1].balance, 20000);

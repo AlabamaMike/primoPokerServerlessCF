@@ -8,7 +8,7 @@
 | [8B](#8b) | Game fairness and anti-cheating | High | Complete |
 | [8C](#8c) | Player acquisition and referrals | High | Complete |
 | [8D](#8d) | Social gaming and community | Medium | Complete |
-| [8E](#8e) | Virtual economy and monetization | Medium | Planned |
+| [8E](#8e) | Virtual economy and monetization | Medium | In verification |
 | [8F](#8f) | High-concurrency scaling and cost optimization | High | Planned |
 
 ## Delivery and launch decisions
@@ -74,6 +74,8 @@ Add private home games, recurring poker nights, friend groups, group invitations
 ## 8E
 
 ### Virtual economy and monetization
+
+[Integration and controls](apps/poker-server/release/phase-8e.md)
 
 Plan a cosmetic marketplace, premium memberships, tournament tickets, promotional currency and rewards, plus revenue and virtual economy reporting. Keep purchases independent of competitive advantages. Preserve the play-money model.
 

@@ -4,3 +4,4 @@ export * from '../../../packages/persistence/src/acquisition';
 export * from '../../../packages/persistence/src/launch';
 export * from '../../../packages/persistence/src/signed-wallet';
 export * from '../../../packages/persistence/src/session-notices';
+export { challengeBoard, cosmetics } from '../../../packages/persistence/src/challenges';

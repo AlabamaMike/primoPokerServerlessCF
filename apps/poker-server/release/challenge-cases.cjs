@@ -86,6 +86,13 @@ module.exports = async function challengeCases({ api, extraUser, spec }) {
   }
   const winner = await board(b),
     other = await board(a);
+  const earn=()=>api('economy/earn',b.token,{rewardId:'regular'});
+  const [receipt,replayed]=await Promise.all([earn(),earn()]);
+  assert.deepEqual(receipt,replayed);
+  assert.equal(receipt.amount,50);
+  assert.equal((await api('economy',b.token)).points,50);
+  assert.equal((await api('economy/earn',b.token,{rewardId:'constellation'},409)).code,'REWARD_LOCKED');
+  console.log('PASS single reward credit for concurrent challenge claims and rejection of unearned rewards');
   const entry = (report, id) => report.objectives.find(o => o.id === id);
   assert.equal(winner.stars, 2);
   assert.equal(other.stars, 1);

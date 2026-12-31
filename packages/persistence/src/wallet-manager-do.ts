@@ -1,3 +1,4 @@
+import {Economy,type EconomyCommand} from './economy'
 import { WalletStorage, emptyWalletState } from './wallet-storage'
 import {inspectLedger} from './safety'
 import { recordFlow, chipReport, type ChipFlows } from './operations'
@@ -25,6 +26,8 @@ import {
 import { WalletSecurityManager, SecurityConfig, SecurityContext, AuditLogFilters } from './wallet-security'
 
 export interface TableFunds {
+  ticketId?:string
+  cancelEntry?:boolean
   kind: 'reserve' | 'settle'
   tableName?: string
   tournament?: boolean
@@ -287,6 +290,16 @@ export class WalletManagerDurableObject {
 
       let response: Response
       switch (path) {
+        case '/wallet/economy': {
+          if(request.method!=='POST')return this.createErrorResponse('POST required',405)
+          const cmd=await request.json<EconomyCommand>()
+          if('player' in cmd && cmd.action!=='grant'){
+            const limit=this.securityManager.checkRateLimit(cmd.player,cmd.action==='account'?'/economy/read':'/economy/change')
+            if(!limit.allowed)return Response.json({success:false,error:{code:'RATE_LIMITED',message:'Retry later'}},
+              {status:429,headers:{'Retry-After':String(limit.retryAfter)}})
+          }
+          return await new Economy(this.durableObjectState.storage).dispatch(cmd)
+        }
         case '/wallet/promotions':
           if (request.method !== 'POST') return this.createErrorResponse('POST required',405)
           return await this.promotion(request)
@@ -699,7 +712,7 @@ export class WalletManagerDurableObject {
   // the wallet together so a lost response or object restart is safe to retry.
   private async tableFunds(request: Request): Promise<Response> {
     if (request.method !== 'POST') return this.createErrorResponse('POST required', 405)
-    const { kind, playerId, tableId, holdId, amount, tableName, tournament } = await request.json<TableFunds>()
+    const { kind, playerId, tableId, holdId, amount, tableName, tournament,ticketId,cancelEntry } = await request.json<TableFunds>()
     if (!playerId || !tableId || !holdId || !['reserve','settle'].includes(kind) ||
         !Number.isSafeInteger(amount) || amount < 0 || (kind === 'reserve' && amount === 0)) {
       return this.createErrorResponse('Invalid table operation')
@@ -710,23 +723,41 @@ export class WalletManagerDurableObject {
       return this.createErrorResponse('Seat mismatch', 409)
     }
     if (receipt?.kind === kind) {
-      return receipt.amount === amount ? this.createSuccessResponse({ amount }) :
+      return receipt.amount === amount && (kind==='reserve'?receipt.ticketId===ticketId:!!receipt.cancelEntry===!!cancelEntry) ? this.createSuccessResponse({ amount }) :
         this.createErrorResponse('Operation mismatch',409)
     }
     const holds = this.state.frozenAmounts.get(playerId) ?? []
     const wallet = await this.getOrCreateWallet(playerId)
     const now = Date.now()
+    const sponsored=kind==='reserve'?ticketId:receipt?.ticketId
+    let economyWrites:Record<string,unknown>={}
+    if(sponsored){
+      const fee=kind==='reserve'?amount:receipt!.amount
+      if(!tournament||fee!==100||(cancelEntry&&fee!==amount))
+        return this.createErrorResponse('Ticket requires a matching tournament',409)
+      const changes=await new Economy(this.durableObjectState.storage,now).ticket({
+        action:kind==='reserve'?'hold':cancelEntry?'release':'use',player:playerId,orderId:sponsored,hold:holdId,amount:fee})
+      if(!changes)return this.createErrorResponse('Ticket unavailable',409)
+      economyWrites=changes
+    }
+    const funding=async(delta:number)=>{
+      wallet.balance+=delta
+      await this.recordTransaction({id:crypto.randomUUID(),playerId,tableId,type:'adjustment',amount:delta,
+        timestamp:now,balance:wallet.balance,tournament:true,
+        description:(delta>0?'Tournament ticket applied':'Tournament ticket returned')+' · '+(tableName||tableId)})
+    }
     if (kind === 'reserve') {
       if (receipt || holds.some(h => h.tableId === tableId && h.reason === 'seat')) {
         return this.createErrorResponse('Seat already funded or closed',409)
       }
-      if (wallet.balance - this.calculateFrozenAmount(playerId) < amount) {
+      if (!sponsored && wallet.balance - this.calculateFrozenAmount(playerId) < amount) {
         return this.createErrorResponse('Insufficient available balance')
       }
       if (!await this.checkDailyLimit(playerId,'buyIns',amount)) {
         return this.createErrorResponse('Daily buy-in limit exceeded')
       }
       await this.updateDailyLimit(playerId,'buyIns',amount)
+      if(sponsored)await funding(amount)
       holds.push({ id: holdId, playerId, tableId, frozenAt: now, reason: 'seat', amount })
     } else {
       const index = holds.findIndex(h => h.id === holdId && h.tableId === tableId && h.reason === 'seat')
@@ -746,7 +777,9 @@ export class WalletManagerDurableObject {
       description: (tournament ? (kind === 'reserve' ? 'Tournament entry' : 'Tournament settlement')
         : (kind === 'reserve' ? 'Table buy-in' : 'Table cash-out')) + ' · ' + (tableName || tableId)
     })
-    await this.saveState({ [receiptKey]: { kind, playerId, tableId, holdId, amount } })
+    if(sponsored&&kind==='settle'&&cancelEntry)await funding(-amount)
+    await this.saveState({ ...economyWrites,[receiptKey]: { kind, playerId, tableId, holdId, amount,
+      ...(sponsored?{ticketId:sponsored}:{}),...(cancelEntry?{cancelEntry}:{} ) } })
     return this.createSuccessResponse({ amount })
   }
 

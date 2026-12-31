@@ -1,6 +1,6 @@
 // The console can only start a fresh staging exercise. Neither the operator
 // nor the HTTP client supplies a target, a bookmark or fixture data.
-import { sendWallet } from '@primo-poker/persistence';
+import { Economy, sendWallet } from '@primo-poker/persistence';
 import type { StaffEnv } from './admin';
 
 type Kind = 'wallet' | 'directory';
@@ -42,6 +42,28 @@ export async function scratchRequest(
     return Response.json({ ok: true });
   }
   if ((await store.get('rehearsal')) !== run) return refuse();
+  if(step==='expiry'&&kind==='wallet'){
+    // Only this newly allocated staging wallet can advance a synthetic clock.
+    // No timestamp or economy command originates from the console.
+    const now=Date.now(),player=run;
+    const start=new Economy(store,now);
+    const grant={action:'grant' as const,player,points:250,idempotencyKey:crypto.randomUUID()};
+    const premium={action:'redeem' as const,player,sku:'premium-30',expectedPoints:150,idempotencyKey:crypto.randomUUID()};
+    const ticket={action:'redeem' as const,player,sku:'entry-100',expectedPoints:100,idempotencyKey:crypto.randomUUID()};
+    for(const command of [{action:'policy' as const,enabled:true,review:'Staging fixture',revision:0,
+      idempotencyKey:crypto.randomUUID()},grant,grant,premium,premium,ticket]){
+      if(!(await start.dispatch(command)).ok)throw Error('Economy fixture failed');
+    }
+    const end=new Economy(store,now+30*86400000);
+    for(const expected of [2,0]){
+      const response=await end.dispatch({action:'sweep'});
+      if((await response.json<{data:{expired:number}}>()).data.expired!==expected)throw Error('Expiry replay failed');
+    }
+    const after=await end.dispatch(premium);
+    const account=await (await end.dispatch({action:'account',player})).json<{data:{points:number;items:unknown[]}}>();
+    if(!after.ok||account.data.items.length||account.data.points!==0)throw Error('Expired reward replayed');
+    return Response.json({ok:true});
+  }
   if (step === 'checkpoint') return Response.json({ bookmark: await store.getCurrentBookmark() });
   if (step === 'damage' && kind === 'directory') {
     store.transactionSync(() => {
@@ -134,6 +156,7 @@ async function exercise(env: StaffEnv, kind: Kind) {
       await move('settle');
       await move('settle');
       await check(false);
+      if(!(await call('expiry')).ok)throw Error('Missing expiry verification');
     }
     return Date.now() - start;
   } finally {

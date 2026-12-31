@@ -181,6 +181,7 @@ export class WalletSecurityManager {
       '/wallet/legacy-release',
       '/wallet/staff',
       '/wallet/promotions',
+      '/wallet/economy',
       '/wallet/table-funds'
     ]
 
@@ -203,6 +204,7 @@ export class WalletSecurityManager {
     // Check endpoint-specific limits
     const endpointLimits: Record<string, number> = {
       '/wallet': this.config.rateLimitConfig.maxWalletReads ?? this.config.rateLimitConfig.maxRequests,
+      '/economy/read': this.config.rateLimitConfig.maxWalletReads ?? 60,
       '/wallet/deposit': this.config.rateLimitConfig.maxDepositsPerWindow,
       '/wallet/withdraw': this.config.rateLimitConfig.maxWithdrawalsPerWindow,
       '/wallet/transfer': this.config.rateLimitConfig.maxTransfersPerWindow

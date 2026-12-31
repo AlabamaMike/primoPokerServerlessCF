@@ -91,7 +91,7 @@ async function show(account){
  $('role').textContent=account.username+' / '+role;$('workspace').hidden=$('logout').hidden=false;$('login').hidden=true;
  for(const name of ['Tables','Players','Hands',
  ...(['admin','moderator'].includes(role)?['Cases']:[]),
- ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Analytics','Acquisition','Operations','Costs','Launch Review','Launch Controls']:[])])
+ ...(role!=='finance'?['Clubs','Integrity']:[]),...(role!=='moderator'?['Ledger']:[]),'Security',...(['admin','auditor'].includes(role)?['Audit']:[]),...(role==='admin'?['Analytics','Acquisition','Economy','Operations','Costs','Launch Review','Launch Controls']:[])])
    $('nav').append(button(name,()=>openTab(name)));
  await openTab('Tables')
 }
@@ -402,6 +402,51 @@ function launchReview(r){
  grid(out,['Time','Build','Policy','Decision','Reason'],r.history.map(h=>[when(h.created),h.version,h.policyRevision,h.decision,h.reason]))
 }
 
+function economyView(r){
+ const out=$('rows'),f=r.flow,s=r.inventory,p=r.policy;
+ out.replaceChildren(node('h2','Reward points and inventory'));
+ cards(out,{'Points outstanding':count(s.points),'Active premium':s.premium,'Cosmetics':s.cosmetics,
+ 'Tickets including holds':s.tickets,'Held tickets':s.held,'Ticket chips settled':f.entryChips});
+ out.append(node('p','Inventory reconciliation · '+(r.reconciled?'matched':'mismatch')+' · '+count(r.sequence)+' entries. Last expiry scan · '+(r.lastSweep?when(r.lastSweep):'none')));
+ grid(out,['Admin grants','Earned','Spent','Refunded','Items issued','Returned','Expired','Tickets used'],
+ [[f.granted,f.earned,f.spent,f.refunded,f.issued,f.returned,f.expired,f.used]]);
+ out.append(node('h2','Revenue'),node('p','Real-money checkout is disabled. Reward points and play chips have no cash value.'));
+ const money=c=>(c/100).toLocaleString('en-US',{style:'currency',currency:r.revenue.currency});
+ cards(out,{'Gross receipts':money(r.revenue.grossCents),'Cash refunds':money(r.revenue.refundCents),'Net revenue':money(r.revenue.netCents)});
+ out.append(node('h2','Products · lifetime'));
+ grid(out,['Product','Issued','Points spent','Points refunded','Returned','Expired','Used'],
+ Object.entries(f.products).map(([name,v])=>[name,v.issued,v.spent,v.refunded,v.returned,v.expired,v.used]));
+ out.append(node('h2','Redemption controls'),node('p',(p.enabled?'Enabled':'Paused')+' · revision '+p.revision+
+ (p.review?' · terms review '+p.review:'')));
+ const inputs=node('div','');inputs.className='row';out.append(inputs);
+ const field=(label,type='text')=>{const w=node('label',label),i=node('input','');i.type=type;w.append(i);inputs.append(w);return i};
+ const note=field('Economy change reason'),review=field('Reviewed terms reference');
+ const submit=async (body,message)=>{
+   body.reason=note.value.trim();
+   if(body.reason.length<5)throw Error('Enter an economy change reason.');
+   if(body.enabled&&body.review.length<5)throw Error('Record the reviewed commercial terms first.');
+   const signature=JSON.stringify(body);
+   if(pending&&pending.signature!==signature)throw Error('Resolve the previous request first.');
+   if(!confirm(message))return;
+   pending=pending||{signature,key:crypto.randomUUID()};
+   try{await api('admin/economy',{...body,idempotencyKey:pending.key});pending=undefined}
+   catch(err){if([400,403,404,409].includes(err.status))pending=undefined;throw err}
+   if(tab==='Economy')await refresh()
+ };
+ out.append(button(p.enabled?'Pause redemptions':'Enable point redemption',()=>submit({
+  action:'policy',enabled:!p.enabled,revision:p.revision,review:p.enabled?null:review.value.trim()
+ },p.enabled?'Pause new redemptions and ticket entries?':'Confirm commercial terms review and enable play-only point redemptions?')));
+ const player=field('Recipient player UUID'),points=field('Reward points · 1 to 5,000','number');
+ out.append(button('Grant points',()=>{
+   const amount=Number(points.value);
+   if(!player.value.trim()||!Number.isInteger(amount)||amount<1||amount>5000)throw Error('Enter a recipient and 1 to 5,000 points.');
+   return submit({action:'grant',player:player.value.trim(),points:amount},'Grant '+amount+' reward points to '+player.value.trim()+'?')
+ }));
+ out.append(node('h2','30 UTC days'));
+ grid(out,['Date','Grants','Earned','Spent','Refunded','Expired','Tickets used','Play chips funded'],
+ r.daily.map(d=>[d.date,d.granted,d.earned,d.spent,d.refunded,d.expired,d.used,d.entryChips]));
+}
+
 function acquisitionView(r){
  const out=$('rows');
  out.replaceChildren(node('h2','Acquisition cohorts'));
@@ -540,7 +585,7 @@ function launchView(r){
 }
 
 function openTab(name){
- $('search').disabled=$('pager').hidden=['Analytics','Acquisition','Operations','Costs','Security','Launch Review','Launch Controls'].includes(name);
+ $('search').disabled=$('pager').hidden=['Analytics','Acquisition','Economy','Operations','Costs','Security','Launch Review','Launch Controls'].includes(name);
  tab=name;offset=0;selection=filter='';$('detail').hidden=true;$('search').value='';$('search').hidden=name==='Tables'||$('search').disabled;
  $('search').placeholder=name==='Clubs'?'Club ID':name==='Players'?'Username or player ID':name==='Cases'?'Case or player ID':['Integrity','Ledger','Audit'].includes(name)?'Player ID':'Hand, player or table ID';
  $('title').textContent=name==='Tables'?'Tables and tournaments':name==='Hands'?'Hand history':name==='Audit'?'Audit log':name;
@@ -554,6 +599,11 @@ let loading=false;
 async function refresh(){
  const ticket=++seq;loading=true;
  try{
+ if(tab==='Economy'){
+   const r=await api('admin/economy');
+   if(ticket===seq&&role==='admin')economyView(r);
+   return
+ }
  if(tab==='Acquisition'){
    const r=await api('admin/acquisition?offset='+offset);
    if(ticket===seq&&role==='admin')acquisitionView(r);

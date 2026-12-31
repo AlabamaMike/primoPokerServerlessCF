@@ -1,3 +1,4 @@
+import { EntryTicketSchema } from '@primo-poker/shared';
 import { signupAttribution, disconnectSessions, launchDigest, readLaunch, launchError } from '@primo-poker/persistence';
 import { fillMissingNames, type EventNames } from './activity-names';
 import { z } from 'zod';
@@ -923,6 +924,11 @@ export class PokerAPIRoutes {
     if (!id || !z.string().uuid().safeParse(id).success) return this.errorResponse('Invalid tournament ID', 400);
     const path = creating ? 'create-tournament' : operation ? 'tournament/' + operation : 'tournament';
     const headers = new Headers();
+    if(operation==='register'&&req.body){
+      const entry=EntryTicketSchema.safeParse(await req.json().catch(()=>null));
+      if(!entry.success)return this.errorResponse('Invalid tournament entry',400,'INVALID_ENTRY');
+      if(entry.data.ticketId)headers.set('X-Entry-Ticket',entry.data.ticketId);
+    }
     if (req.user) {
       headers.set('X-Player-ID', req.user.userId);
       headers.set('X-Username', req.user.username);

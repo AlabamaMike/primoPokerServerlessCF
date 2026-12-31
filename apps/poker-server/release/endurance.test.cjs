@@ -33,9 +33,12 @@ function evidence() {
       sockets: p.sockets,
       fundedTables: p.tables,
       fundedSeats: p.tables,
-      spectators: p.tables * 4,
+      spectators: p.sockets - p.tables,
       peakFundedSeats: p.tables * 2,
       unplannedCloses: 0,
+      losses: {},
+      recovered: 0,
+      uninterruptedFloor: p.sockets,
       walletChecks: p.tables * 2,
       logouts: p.sockets,
       hands: n,
@@ -43,8 +46,8 @@ function evidence() {
       ramp: (p.load ? [20, 40, 100, 200] : [1]).map(tables => ({
         tables,
         fundedSeats: tables,
-        spectators: 4 * tables,
-        sockets: 5 * tables,
+        spectators: tables === p.tables ? p.sockets - tables : tables * 4,
+        sockets: tables === p.tables ? p.sockets : tables * 5,
         stats,
       })),
       usage,
@@ -97,4 +100,27 @@ test('nearest-rank latency metrics preserve individual sample counts and tails',
   const values = Array.from({ length: 100 }, (_, i) => 100 - i);
   assert.deepEqual(summarize({ hot: values }).hot, { n: 100, p50: 50, p95: 95, p99: 99, max: 100 });
   assert.throws(() => latency({}, 100));
+});
+test('transport losses require proven recovery and capacity even after subtracting every close', () => {
+  const reports = evidence(),
+    r = reports[0];
+  r.unplannedCloses = r.recovered = r.losses[1006] = 50;
+  r.uninterruptedFloor = 1000;
+  r.timings.recovery = { n: 50, max: 3000 };
+  assert.equal(verify(reports, sha, run, now).sockets, 1000);
+  for (const change of [
+    x => x.recovered--,
+    x => x.uninterruptedFloor--,
+    x => x.timings.recovery.max++,
+    x => x.timings.recovery.n--,
+    x => (x.losses[1008] = 1),
+    x => {
+      x.unplannedCloses = x.recovered = x.losses[1006] = x.timings.recovery.n = 51;
+      x.uninterruptedFloor--;
+    },
+  ]) {
+    const copy = structuredClone(reports);
+    change(copy[0]);
+    assert.throws(() => verify(copy, sha, run, now));
+  }
 });

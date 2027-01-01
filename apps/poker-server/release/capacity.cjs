@@ -129,10 +129,10 @@ async function connect(user, reconnect = false) {
   ));
   ws.once('upgrade', r => recordEdge(r.headers['cf-ray']));
   ws.on('error', () => {});
-  ws.on('close', code => {
+  ws.on('close', (code, reason) => {
     if (!ws.expectedClose && user.ws === ws) {
       losses[code] = (losses[code] ?? 0) + 1;
-      user.onLoss?.(code);
+      user.onLoss?.(code, reason.toString(), Date.now() - start);
     }
   });
   ws.on('message', raw => {

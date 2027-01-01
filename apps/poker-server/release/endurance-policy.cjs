@@ -48,6 +48,18 @@ function latency(stats, count) {
     assert(stats[key]?.n >= count && stats[key].p95 <= limit, 'Sync latency or coverage: ' + key);
   }
 }
+// Never retry an unexplained normal close or a policy / session refusal.
+function transportClose(code, reason) {
+  return code === 1006 || (code === 4011 && reason === 'Table transport error');
+}
+function lossCount(losses) {
+  let total = 0;
+  for (const [code, n] of Object.entries(losses)) {
+    assert(['1006', '4011'].includes(code) && Number.isSafeInteger(n) && n > 0, 'Unexpected close');
+    total += n;
+  }
+  return total;
+}
 // Subtract every closure, even those already restored. The remaining
 // uninterrupted transports alone must meet the load target.
 function verifyRecovery(p, r) {
@@ -57,8 +69,8 @@ function verifyRecovery(p, r) {
       r.unplannedCloses <= p.maxLosses,
     'Transport churn'
   );
-  assert.equal(r.unplannedCloses, r.losses[1006] ?? 0);
-  assert(Object.keys(r.losses).every(code => code === '1006'));
+  assert.equal(r.unplannedCloses, lossCount(r.losses));
+  assert.equal(r.transportSignals, r.losses[4011] ?? 0);
   assert.equal(r.uninterruptedFloor, p.sockets - r.unplannedCloses);
   if (p.load) assert(r.uninterruptedFloor >= 1000);
   assert.equal(r.recovered, r.unplannedCloses);
@@ -186,5 +198,7 @@ module.exports = {
   latency,
   verify,
   verifyRecovery,
+  transportClose,
+  lossCount,
   reportMarkdown,
 };

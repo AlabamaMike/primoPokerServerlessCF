@@ -460,7 +460,16 @@ async function play(players, table) {
     const tab = {token: players[1].token};
     await connect(tab, table);
     await wait(tab, 'hole_cards');
-    await new Promise(resolve => {tab.socket.once('close', resolve); tab.socket.close()});
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Missing peer close acknowledgement')), 10000);
+      tab.socket.once('close', (code, reason) => {
+        clearTimeout(timer);
+        resolve([code, reason.toString()]);
+      });
+      tab.socket.close(4101, 'client reset');
+    });
+    assert.deepEqual(reply, [4101, 'client reset']);
+    console.log('PASS table preserves the peer close code and reason');
     players[1].socket.send(JSON.stringify({type:'request_state_sync'}));
     assert((await wait(players[1], 'state_sync_response')).isPlayer);
     assert((await state()).players.every(p => p.status !== 'disconnected'));

@@ -1,6 +1,14 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { plan, budget, latency, verify, minute, summarize } = require('./endurance-policy.cjs');
+const {
+  plan,
+  budget,
+  latency,
+  verify,
+  minute,
+  summarize,
+  transportClose,
+} = require('./endurance-policy.cjs');
 const sha = 'e'.repeat(64),
   run = '25',
   now = Date.now();
@@ -37,6 +45,7 @@ function evidence() {
       peakFundedSeats: p.tables * 2,
       unplannedCloses: 0,
       losses: {},
+      transportSignals: 0,
       recovered: 0,
       uninterruptedFloor: p.sockets,
       walletChecks: p.tables * 2,
@@ -123,4 +132,24 @@ test('transport losses require proven recovery and capacity even after subtracti
     change(copy[0]);
     assert.throws(() => verify(copy, sha, run, now));
   }
+});
+test('only missing frames and the exact table error signal permit transport recovery', () => {
+  assert(transportClose(1006, ''));
+  assert(transportClose(4011, 'Table transport error'));
+  for (const code of [1000, 1001, 1008, 1011, 4003, 4008]) {
+    assert(!transportClose(code, 'Table transport error'));
+  }
+  assert(!transportClose(4011, ''));
+  assert(!transportClose(4011, 'Session revoked'));
+  const reports = evidence(),
+    r = reports[0];
+  r.losses = { 1006: 28, 4011: 1 };
+  r.unplannedCloses = r.recovered = 29;
+  r.uninterruptedFloor = 1021;
+  r.timings.recovery = { n: 29, max: 1705 };
+  assert.throws(() => verify(reports, sha, run, now));
+  r.transportSignals = 1;
+  verify(reports, sha, run, now);
+  r.losses = { 1000: 28, 4011: 1 };
+  assert.throws(() => verify(reports, sha, run, now));
 });

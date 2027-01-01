@@ -49,13 +49,26 @@ function latency(stats, count) {
   }
 }
 // Never retry an unexplained normal close or a policy / session refusal.
-function transportClose(code, reason) {
+function transportClose(code, reason, socket) {
+  // RFC 6455 going away is a peer departure. Never infer authorization
+  // from its reason, retry a refused session or replay a pending operation.
+  if (code === 1001) {
+    return (
+      socket?.verifiedTable === true &&
+      socket.pendingReplies === 0 &&
+      !socket.refused &&
+      !socket.expectedClose
+    );
+  }
   return code === 1006 || (code === 4011 && reason === 'Table transport error');
 }
 function lossCount(losses) {
   let total = 0;
   for (const [code, n] of Object.entries(losses)) {
-    assert(['1006', '4011'].includes(code) && Number.isSafeInteger(n) && n > 0, 'Unexpected close');
+    assert(
+      ['1001', '1006', '4011'].includes(code) && Number.isSafeInteger(n) && n > 0,
+      'Unexpected close'
+    );
     total += n;
   }
   return total;
@@ -71,6 +84,7 @@ function verifyRecovery(p, r) {
   );
   assert.equal(r.unplannedCloses, lossCount(r.losses));
   assert.equal(r.transportSignals, r.losses[4011] ?? 0);
+  assert.equal(r.goingAwayRecovered, r.losses[1001] ?? 0);
   assert.equal(r.uninterruptedFloor, p.sockets - r.unplannedCloses);
   if (p.load) assert(r.uninterruptedFloor >= 1000);
   assert.equal(r.recovered, r.unplannedCloses);
@@ -93,8 +107,8 @@ function reportMarkdown(reports, proof) {
       proof.limitUSD +
       '. See the artifact for percentiles, bytes and per-phase timings.',
     '',
-    '| Client | Country and edge | Full p95 / n | Compact full p95 / n | Unchanged p95 / n | Payout p95 | Reconnect p95 | Losses / recovered / max ms | Wallets | Estimated USD |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+    '| Client | Country and edge | Full p95 / n | Compact full p95 / n | Unchanged p95 / n | Payout p95 | Reconnect p95 | Losses / recovered / max ms | 1001 recovered | Wallets | Estimated USD |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
   ];
   for (const r of reports) {
     const ms = m => m.p95 + ' ms / ' + m.n;
@@ -109,6 +123,7 @@ function reportMarkdown(reports, proof) {
           r.timings.payout.p95 + ' ms',
           r.timings.reconnect.p95 + ' ms',
           [r.unplannedCloses, r.recovered, r.timings.recovery?.max ?? '—'].join(' / '),
+          r.goingAwayRecovered,
           r.walletChecks,
           r.estimatedUSD.toFixed(3),
         ].join(' | ') +

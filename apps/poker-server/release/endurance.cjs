@@ -45,24 +45,37 @@ const record = (k, n) => (samples[k] ??= []).push(n);
 const restoring = new Set();
 let recovered = 0;
 let transportSignals = 0;
+let goingAwayRecovered = 0;
+
+async function restore(u, code) {
+  if (code === 1001) {
+    // Spread simultaneous departures. Include delay and build verification
+    // in the same three-second budget as authentication and private resync.
+    await sleep(50 + Math.floor(Math.random() * 150));
+    await health();
+  }
+  await reconnect(u);
+  check(u.ws.readyState === 1 && !u.ws.refused, 'Replacement socket unavailable');
+}
+
 function watchTransport(u) {
   u.onLoss = (code, reason, ageMs) => {
     // Only emit fixed categories. Close reasons may include private data.
-    const signal = transportClose(code, reason);
-    const category = signal
-      ? code === 4011
-        ? 'table-error'
-        : 'no-frame'
-      : !reason
-        ? 'empty'
-        : ['Table closed', 'Club event ended', 'Closed'].includes(reason)
-          ? reason
-          : 'other';
+    const at = Date.now();
+    const signal = transportClose(code, reason, u.ws);
+    let category = reason ? 'other' : 'empty';
+    if (code === 1001) category = 'going-away';
+    else if (signal) category = code === 4011 ? 'table-error' : 'no-frame';
+    else if (['Table closed', 'Club event ended', 'Closed'].includes(reason)) category = reason;
     console.log(
       'Unexpected socket close',
       JSON.stringify({
         code,
         category,
+        edge: u.ws.edge,
+        eligible: signal,
+        pendingReplies: u.ws.pendingReplies,
+        refused: !!u.ws.refused,
         ageMs,
         funded: !!u.joined,
         restoring: !!u.restoring,
@@ -80,13 +93,13 @@ function watchTransport(u) {
     }
     if (code === 4011) transportSignals++;
     u.restoring = true;
-    const at = Date.now();
-    const task = reconnect(u)
+    const task = restore(u, code)
       .then(() => {
         const ms = Date.now() - at;
         record('recovery', ms);
         check(ms <= 3000, 'Transport recovery exceeded three seconds');
         recovered++;
+        if (code === 1001) goingAwayRecovered++;
         console.log('Verified transport recovery', code, ms, u.joined ? 'funded' : 'spectator');
       })
       .catch(() => {
@@ -473,6 +486,7 @@ async function main() {
     losses,
     recovered,
     transportSignals,
+    goingAwayRecovered,
     unplannedCloses: lossCount(losses),
     uninterruptedFloor: p.sockets - lossCount(losses),
     timings: summarize(samples),

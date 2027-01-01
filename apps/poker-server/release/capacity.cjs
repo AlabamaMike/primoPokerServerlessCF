@@ -13,6 +13,7 @@ const edges = new Set();
 const recordEdge = value => {
   const colo = value?.match(/-([A-Z]{3})$/)?.[1];
   if (colo) edges.add(colo);
+  return colo;
 };
 const clients = [],
   rooms = [];
@@ -89,7 +90,9 @@ function metrics() {
 function expect(user, type, send) {
   return new Promise((resolve, reject) => {
     const socket = user.ws;
+    socket.pendingReplies++;
     function stop() {
+      socket.pendingReplies--;
       clearTimeout(timer);
       socket.off('message', read);
       socket.off('close', closed);
@@ -127,7 +130,8 @@ async function connect(user, reconnect = false) {
     origin.replace('https', 'wss') + '/?tableId=' + room.id + '&token=' + user.token,
     { agent, handshakeTimeout: 18000 }
   ));
-  ws.once('upgrade', r => recordEdge(r.headers['cf-ray']));
+  ws.pendingReplies = 0;
+  ws.once('upgrade', r => { ws.edge = recordEdge(r.headers['cf-ray']); });
   ws.on('error', () => {});
   ws.on('close', (code, reason) => {
     if (!ws.expectedClose && user.ws === ws) {
@@ -138,6 +142,9 @@ async function connect(user, reconnect = false) {
   ws.on('message', raw => {
     if (raw.toString() === 'pong') { user.pong = Date.now(); return; }
     const m = JSON.parse(raw);
+    if (['error', 'policy_close', 'account_restricted', 'club_access_revoked', 'community_access_revoked'].includes(m.type)) {
+      ws.refused = true;
+    }
     if (m.type === 'hand_complete') {
       if (user === room.group[0] && room.completed.has(m.payload.gameId) && !active) room.duplicate = true;
       if (active || user === room.group[0]) room.completed.add(m.payload.gameId);
@@ -145,7 +152,8 @@ async function connect(user, reconnect = false) {
     if (m.type === 'hole_cards' && !user.seated) user.leak = true;
   });
   const { payload } = await expect(user, 'connection_established');
-  check(payload.playerId === user.id, 'Identity');
+  check(payload.playerId === user.id && payload.tableId === room.id, 'Identity or table mismatch');
+  ws.verifiedTable = true;
   collect(reconnect ? 'reconnect' : 'connect', start);
 }
 async function sync(user, compact = false, knownVersion) {

@@ -46,6 +46,7 @@ function evidence() {
       unplannedCloses: 0,
       losses: {},
       transportSignals: 0,
+      goingAwayRecovered: 0,
       recovered: 0,
       uninterruptedFloor: p.sockets,
       walletChecks: p.tables * 2,
@@ -133,7 +134,7 @@ test('transport losses require proven recovery and capacity even after subtracti
     assert.throws(() => verify(copy, sha, run, now));
   }
 });
-test('only missing frames and the exact table error signal permit transport recovery', () => {
+test('absent a verified session only missing frames and the exact table error signal permit recovery', () => {
   assert(transportClose(1006, ''));
   assert(transportClose(4011, 'Table transport error'));
   for (const code of [1000, 1001, 1008, 1011, 4003, 4008]) {
@@ -152,4 +153,46 @@ test('only missing frames and the exact table error signal permit transport reco
   verify(reports, sha, run, now);
   r.losses = { 1000: 28, 4011: 1 };
   assert.throws(() => verify(reports, sha, run, now));
+});
+test('going away requires an established, idle transport and no refusal', () => {
+  const idle = { verifiedTable: true, pendingReplies: 0 };
+  for (const reason of ['', 'Going Away', 'unspecified remote maintenance']) {
+    assert(transportClose(1001, reason, idle));
+  }
+  for (const change of [
+    { verifiedTable: false },
+    { pendingReplies: 1 },
+    { refused: true },
+    { expectedClose: true },
+  ])
+    assert(!transportClose(1001, 'Going Away', { ...idle, ...change }));
+  for (const code of [1000, 1008, 1011, 4003, 4008]) {
+    assert(!transportClose(code, 'Going Away', idle));
+  }
+});
+test('going away counts against capacity and requires separate recovery evidence', () => {
+  const reports = evidence(),
+    r = reports[0];
+  r.losses = { 1006: 4, 1001: 1 };
+  r.unplannedCloses = r.recovered = 5;
+  r.timings.recovery = { n: 5, max: 862 };
+  r.uninterruptedFloor = 1045;
+  assert.throws(() => verify(reports, sha, run, now));
+  r.goingAwayRecovered = 1;
+  verify(reports, sha, run, now);
+  for (const change of [
+    x => x.recovered--,
+    x => x.goingAwayRecovered++,
+    x => x.uninterruptedFloor++,
+    x => (x.timings.recovery.max = 3001),
+    x => {
+      x.losses[1001] = x.goingAwayRecovered = 47;
+      x.unplannedCloses = x.recovered = x.timings.recovery.n = 51;
+      x.uninterruptedFloor = 999;
+    },
+  ]) {
+    const copy = structuredClone(reports);
+    change(copy[0]);
+    assert.throws(() => verify(copy, sha, run, now));
+  }
 });

@@ -243,6 +243,8 @@ A full response carries `tableState`, `currentVersion`, and `syncResult.type` eq
 
 Include `expectedGameId` and `expectedVersion` in a player_action payload using the latest game and stateVersion. A stale reply looks like `{"type":"error","payload":{"error":"Stale action","code":"RESYNC_REQUIRED","stateVersion":43}}`. On RESYNC_REQUIRED, discard the pending action, sync and prompt again. Never replay a bet silently. A lost response might represent a committed action.
 
+A table socket error can produce `4011` with reason `Table transport error` when the connection can still send a frame. A dropped transport may instead report `1006`. In either case reconnect and request a fresh private state before acting. A client-initiated close receives its original code and reason when the handshake completes. Keep intentional exits and policy refusals separate from transport recovery.
+
 Reconnect with jittered backoff starting near 500 ms and capped at 8 s within the 30 s cash grace period. Recheck credentials on close 4003. Stop on revocation or a restriction. Close 1008 can indicate an expired seat or message limit. Each socket permits 60 application messages including at most 10 syncs per 10 seconds. Binary and oversized messages close with 1009. Avoid polling. Refresh REST access tokens normally. Password sign-in is limited to 60 attempts per five-minute network window. Honor HTTP 429 and Retry-After.
 
 Table close 1008 carries “Seat expired”, “Message rate exceeded” or “Sync rate exceeded”. Close 1009 carries “Message too large” for binary or over 8,192 UTF-8 bytes. Close 4003 can indicate session expiry, revocation, an account restriction or lost club access. Notification sockets have their own limits.

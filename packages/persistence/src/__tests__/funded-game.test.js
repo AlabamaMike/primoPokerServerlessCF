@@ -306,3 +306,58 @@ describe('public cash matching', () => {
     expect(watcher.messages.some(m => m.type === 'table_moved')).toBe(false);
   });
 });
+
+describe('table socket close handshake and recovery', () => {
+  test.each([[1000, 'done'], [1001, 'away'], [4101, 'client reset']])(
+    'acknowledges the peer close %i without substituting a normal code',
+    async (code, reason) => {
+      const { game, create, open } = room();
+      await create();
+      const ws = await open(a);
+      ws.readyState = 2;
+      await game.webSocketClose(ws, code, reason, true);
+      expect(ws.close).toHaveBeenCalledWith(code, reason);
+    }
+  );
+  test.each([1004, 1005, 1015])('never transmits reserved close %i', async code => {
+    const { game, create, open } = room();
+    await create();
+    const ws = await open(a);
+    ws.readyState = 2;
+    await game.webSocketClose(ws, code, '', true);
+    expect(ws.close).toHaveBeenCalledWith();
+  });
+  test('transport error then close preserves the original grace deadline and seat', async () => {
+    const { game, create, open, send, snapshot } = room();
+    await create();
+    const ws = await open(a);
+    await send(ws, 'join_table', { buyIn: 100 });
+    ws.close.mockImplementation(() => { ws.readyState = 3; });
+    await game.webSocketError(ws, new Error('sensitive runtime details'));
+    expect(ws.close).toHaveBeenCalledWith(4011, 'Table transport error');
+    const seat = () => new Map(snapshot().players).get(a);
+    const { disconnectAt, holdId } = seat();
+    expect(disconnectAt).toBe(Date.now() + 30000);
+    jest.advanceTimersByTime(5000);
+    await game.webSocketClose(ws, 1006, '', false);
+    expect(ws.close).toHaveBeenCalledTimes(1);
+    expect(seat().disconnectAt).toBe(disconnectAt);
+    const replacement = await open(a);
+    await game.webSocketClose(ws, 1006, '', false);
+    expect(seat().disconnectAt).toBeUndefined();
+    expect(seat()).toMatchObject({ holdId, chips: 100 });
+    expect((await send(replacement, 'request_state_sync')).payload.isPlayer).toBe(true);
+  });
+  test('abnormal loss has no close to acknowledge and preserves a live sibling', async () => {
+    const { game, create, open, send, snapshot } = room();
+    await create();
+    const first = await open(a);
+    await send(first, 'join_table', { buyIn: 100 });
+    const other = await open(a);
+    other.readyState = 3;
+    await game.webSocketClose(other, 1006, '', false);
+    expect(other.close).not.toHaveBeenCalled();
+    expect(new Map(snapshot().players).get(a).disconnectAt).toBeUndefined();
+    expect((await send(first, 'request_state_sync')).payload.isPlayer).toBe(true);
+  });
+});

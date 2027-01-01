@@ -247,7 +247,7 @@ export class GameTableDurableObject {
 
   // Serialize all inputs, including socket closes and alarms, across wallet RPCs.
   // Always reload a committed snapshot after an exception or hibernation.
-  private async load() {
+  private async load(closingSocketId?: string) {
     const saved = await this.storage().get<GameTableState>('tableState')
     if (!saved || saved.config.id !== saved.tableId) return false
     const t = (this.state = {
@@ -315,7 +315,8 @@ export class GameTableDurableObject {
     // Older connections have no tags. Fall back before declaring a seat lost.
     let legacy: ReturnType<typeof this.sockets> | undefined
     for (const p of t.players.values()) {
-      if (!p.socketId || p.leaving) continue
+      // The close handler owns the final transition for this socket.
+      if (!p.socketId || p.leaving || p.socketId === closingSocketId) continue
       const tagged = this.durableObjectState.getWebSockets('seat:' + p.id)
       if (tagged.some(ws => ws.readyState === 1 && ws.deserializeAttachment()?.socketId === p.socketId)) continue
       const sockets = legacy ??= this.sockets()
@@ -1530,17 +1531,38 @@ export class GameTableDurableObject {
     return new Response(null, { status: 101, webSocket: pair[0] })
   }
 
-  async webSocketClose(ws: WebSocket) {
-    try {
-      ws.close(1000, 'Closed')
-    } catch {
-      /* already closed */
+  async webSocketClose(ws: WebSocket, code: number, reason: string) {
+    // Our compatibility date requires a reciprocal close. A 1006 has no
+    // close frame, and reserved codes must never be put on the wire.
+    if (code !== 1006 && ws.readyState !== 3) {
+      try {
+        if (code >= 1000 && code < 5000 && ![1004, 1005, 1015].includes(code)) {
+          ws.close(code, reason)
+        } else ws.close()
+      } catch { /* transport already gone */ }
     }
+    await this.detachSocket(ws)
+  }
+
+  async webSocketError(ws: WebSocket) {
+    // A transport error is not a normal client departure. Never send the
+    // runtime exception (which can contain private request details).
+    if (ws.readyState === 1) {
+      try { ws.close(4011, 'Table transport error') } catch { /* already gone */ }
+    }
+    await this.detachSocket(ws)
+  }
+
+  private async detachSocket(ws: WebSocket) {
     await this.durableObjectState.blockConcurrencyWhile(async () => {
       const info = ws.deserializeAttachment() as Identity
-      if (!info || !(await this.load())) return
+      if (!info || !(await this.load(info.socketId))) return
       const t = this.state,
         p = t.players.get(info.playerId)
+      // Error and close may both fire, even after another device reconnects.
+      // Ignore expired attachments without extending grace or dropping a replacement.
+      if (p && p.socketId !== info.socketId && !p.socketIds?.includes(info.socketId)) return
+      if (!p && !t.spectators.has(info.playerId)) return
       const remaining = this.sockets().filter(s =>
         s.info.playerId === info.playerId && s.info.socketId !== info.socketId)
       if (remaining.length) {
@@ -1565,9 +1587,6 @@ export class GameTableDurableObject {
       } else if (!p) t.spectators.delete(info.playerId)
       await this.changed()
     })
-  }
-  async webSocketError(ws: WebSocket) {
-    return this.webSocketClose(ws)
   }
 
   async webSocketMessage(ws: WebSocket, message: string) {

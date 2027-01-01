@@ -9,6 +9,8 @@ const {
   summarize,
   latency,
   verifyRecovery,
+  transportClose,
+  lossCount,
 } = require('./endurance-policy.cjs');
 const {
   api,
@@ -42,12 +44,41 @@ let stop,
 const record = (k, n) => (samples[k] ??= []).push(n);
 const restoring = new Set();
 let recovered = 0;
+let transportSignals = 0;
 function watchTransport(u) {
-  u.onLoss = code => {
-    if (code !== 1006 || losses[code] > p.maxLosses || u.restoring) {
-      stop = 'Unrecoverable transport loss';
+  u.onLoss = (code, reason, ageMs) => {
+    // Only emit fixed categories. Close reasons may include private data.
+    const signal = transportClose(code, reason);
+    const category = signal
+      ? code === 4011
+        ? 'table-error'
+        : 'no-frame'
+      : !reason
+        ? 'empty'
+        : ['Table closed', 'Club event ended', 'Closed'].includes(reason)
+          ? reason
+          : 'other';
+    console.log(
+      'Unexpected socket close',
+      JSON.stringify({
+        code,
+        category,
+        ageMs,
+        funded: !!u.joined,
+        restoring: !!u.restoring,
+        lastPongMs: u.pong ? Date.now() - u.pong : null,
+      })
+    );
+    if (stop) return;
+    if (
+      !signal ||
+      Object.values(losses).reduce((sum, n) => sum + n, 0) > p.maxLosses ||
+      u.restoring
+    ) {
+      stop = 'Unrecoverable transport loss ' + code;
       return;
     }
+    if (code === 4011) transportSignals++;
     u.restoring = true;
     const at = Date.now();
     const task = reconnect(u)
@@ -71,15 +102,12 @@ function watchTransport(u) {
 async function stable() {
   while (restoring.size) await Promise.all([...restoring]);
   safe();
-  check((losses[1006] ?? 0) === recovered, 'Lost connection without a verified recovery');
+  check(lossCount(losses) === recovered, 'Lost connection without a verified recovery');
 }
 function safe() {
   check(!stop, stop);
   check(Date.now() - started < 335 * minute, 'Runtime limit');
-  check(
-    Object.keys(losses).every(k => k === '1006') && (losses[1006] ?? 0) <= p.maxLosses,
-    'Unplanned socket loss'
-  );
+  check(lossCount(losses) <= p.maxLosses, 'Unplanned socket loss');
   check(!clients.some(u => u.leak), 'Spectator card disclosure');
   budget(role, usage);
 }
@@ -393,16 +421,6 @@ async function exercise(location) {
     hands: rooms.reduce((n, r) => n + r.scripted.size, 0),
     payouts,
     walletChecks,
-    get unplannedCloses() {
-      return losses[1006] ?? 0;
-    },
-    get recovered() {
-      return recovered;
-    },
-    get uninterruptedFloor() {
-      return p.sockets - (losses[1006] ?? 0);
-    },
-    losses,
   };
 }
 async function main() {
@@ -452,6 +470,11 @@ async function main() {
   safe();
   const report = {
     ...result,
+    losses,
+    recovered,
+    transportSignals,
+    unplannedCloses: lossCount(losses),
+    uninterruptedFloor: p.sockets - lossCount(losses),
     timings: summarize(samples),
     usage,
     logouts,

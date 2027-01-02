@@ -14,7 +14,7 @@ A missing `join_table_success` leaves the seat pending. On an eligible close the
 
 - **Adopt** a connected, funded seat when both views identify the same seat for this player, chips plus blinds total 150, pending is 150 and spendable is down exactly 150. Continue the hand without sending another join.
 - **Retry once** only when the player is a spectator with no seat or private cards, the seat lookup explicitly reports `absent`, pending is zero and spendable is unchanged. Require a successful acknowledgement and repeat all three checks against the seat it names.
-- **Stop** on conflicting or unavailable evidence, a refusal, a timeout or another loss during recovery. Never retry a fold, stand or wallet mutation. The original three-second limit includes all reads and any retry.
+- **Stop** on conflicting or unavailable evidence, a refusal, a timeout or another loss during recovery. Never retry a fold, stand or wallet mutation. One three-second deadline starts at the original close and covers jitter, build verification, the replacement connection, every read and any retry. At expiry the client stops the run, aborts outstanding recovery requests, removes reply listeners and terminates the replacement socket. Cleanup runs separately.
 
 The report records `joinRecovery.interrupted`, `adopted` and `retried`. Each interruption must correspond to one recovered loss and one outcome. The verifier expects one `reconcileJoin` snapshot per adoption and two per retry. The original loss still counts against the uninterrupted connection floor. Final hand, wallet and logout checks remain mandatory.
 

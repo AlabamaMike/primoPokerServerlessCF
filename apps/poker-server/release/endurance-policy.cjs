@@ -4,6 +4,42 @@ const assert = require('node:assert/strict');
 const minute = 60000;
 const interval = 15 * minute;
 const ceiling = 50;
+const recoveryMs = 3000;
+
+// One budget from the original close. Race the work as well as cancelling it
+// so even a transport that ignores abort cannot hold the run open.
+async function withRecoveryDeadline(at, onTimeout, work) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const end = at + recoveryMs;
+  const expire = () => {
+    const error = Error('Transport recovery exceeded three seconds');
+    onTimeout(error.message);
+    controller.abort(error);
+    return error;
+  };
+  const checkDeadline = () => {
+    signal.throwIfAborted();
+    const now = Date.now();
+    if (now >= end) throw expire();
+    return now - at;
+  };
+  let timer;
+  try {
+    checkDeadline();
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(expire()), end - Date.now());
+    });
+    await Promise.race([work(signal, checkDeadline), timeout]);
+    return checkDeadline();
+  } catch (error) {
+    // A failed parallel read also cancels its siblings.
+    controller.abort(error);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 function plan(role) {
   assert(['load', 'probe'].includes(role));
   const load = role === 'load';
@@ -94,7 +130,7 @@ function verifyRecovery(p, r) {
   assert.equal(r.timings.reconcileJoin?.n ?? 0, interrupted + retried, 'Missing join snapshots');
   if (r.recovered) {
     assert.equal(r.timings.recovery.n, r.recovered);
-    assert(r.timings.recovery.max >= 0 && r.timings.recovery.max <= 3000);
+    assert(r.timings.recovery.max >= 0 && r.timings.recovery.max <= recoveryMs);
   }
 }
 function reportMarkdown(reports, proof) {
@@ -210,6 +246,7 @@ function verify(reports, sha, run, now = Date.now()) {
   };
 }
 module.exports = {
+  withRecoveryDeadline,
   plan,
   minute,
   interval,

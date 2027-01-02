@@ -9,6 +9,7 @@ const {
   summarize,
   latency,
   verifyRecovery,
+  withRecoveryDeadline,
   transportClose,
   lossCount,
 } = require('./endurance-policy.cjs');
@@ -50,14 +51,16 @@ let recovered = 0;
 let transportSignals = 0;
 let goingAwayRecovered = 0;
 
-async function restore(u, code, join, at) {
+async function restore(u, code, join, signal, checkDeadline) {
   if (code === 1001) {
     // Spread simultaneous departures. Include delay and build verification
     // in the same three-second budget as authentication and private resync.
-    await sleep(50 + Math.floor(Math.random() * 150));
-    await health();
+    await sleep(50 + Math.floor(Math.random() * 150), undefined, { signal });
+    checkDeadline();
+    await health(signal);
   }
-  await reconnect(u, join, at);
+  checkDeadline();
+  await reconnect(u, join, signal, checkDeadline);
   check(u.ws.readyState === 1 && !u.ws.refused, 'Replacement socket unavailable');
 }
 
@@ -98,11 +101,15 @@ function watchTransport(u) {
       return;
     }
     if (code === 4011) transportSignals++;
-    const task = restore(u, code, join, at)
-      .then(() => {
-        const ms = Date.now() - at;
+    const task = withRecoveryDeadline(
+      at,
+      reason => {
+        stop ??= reason;
+      },
+      (abortSignal, checkDeadline) => restore(u, code, join, abortSignal, checkDeadline)
+    )
+      .then(ms => {
         record('recovery', ms);
-        check(ms <= 3000, 'Transport recovery exceeded three seconds');
         if (join) joinRecovery[join.outcome]++;
         recovered++;
         if (code === 1001) goingAwayRecovered++;
@@ -114,7 +121,7 @@ function watchTransport(u) {
         );
       })
       .catch(() => {
-        stop = join ? 'Failed join reconciliation' : 'Failed transport recovery';
+        stop ??= join ? 'Failed join reconciliation' : 'Failed transport recovery';
       })
       .finally(() => {
         delete u.recovery;
@@ -162,8 +169,8 @@ async function peers() {
     if (++githubFailures >= 3) stop = 'Peer status unavailable';
   }
 }
-async function health() {
-  const h = await api('health?probe=' + crypto.randomUUID());
+async function health(signal) {
+  const h = await api('health?probe=' + crypto.randomUUID(), undefined, undefined, signal);
   check(
     h.environment === 'staging' && h.status === 'healthy' && h.version === sha.slice(0, 12),
     'Staging changed or unhealthy'
@@ -194,12 +201,17 @@ function pulse() {
       u.ws.send('ping');
     }
 }
-async function sync(u, key, version) {
+async function sync(u, key, version, signal) {
   const before = Date.now();
-  const { payload: v, bytes } = await expect(u, 'state_sync_response', {
-    type: 'request_state_sync',
-    payload: { compact: key !== 'full', knownVersion: version, profile: true },
-  });
+  const { payload: v, bytes } = await expect(
+    u,
+    'state_sync_response',
+    {
+      type: 'request_state_sync',
+      payload: { compact: key !== 'full', knownVersion: version, profile: true },
+    },
+    signal
+  );
   record(key, Date.now() - before);
   record(key + 'Bytes', bytes);
   for (const k of ['queueMs', 'loadMs', 'sessionMs']) {
@@ -238,11 +250,16 @@ async function profile(users) {
   latency(stats, users.length);
   return stats;
 }
-async function sendJoin(u) {
-  const { payload } = await expect(u, 'join_table_success', {
-    type: 'join_table',
-    payload: { buyIn },
-  });
+async function sendJoin(u, signal) {
+  const { payload } = await expect(
+    u,
+    'join_table_success',
+    {
+      type: 'join_table',
+      payload: { buyIn },
+    },
+    signal
+  );
   check(
     payload.success === true &&
       payload.tableId === u.room.id &&
@@ -327,37 +344,35 @@ async function settle(r) {
   b.net = (b.net ?? 0) + b.stack - buyIn;
   await stand(b);
 }
-async function reconnect(u, join, at) {
+async function reconnect(u, join, signal, checkDeadline) {
   // Establish the replacement before retiring the previous transport.
   const previous = u.ws,
     t = Date.now();
   try {
-    await connect(u, true);
+    await connect(u, true, signal);
+    checkDeadline?.();
     if (join) {
       const socket = u.ws;
       const guard = () => {
         safe();
+        checkDeadline();
         check(
-          Date.now() - at < 3000 &&
-            u.ws === socket &&
-            socket.verifiedTable &&
-            socket.readyState === 1 &&
-            !socket.refused,
+          u.ws === socket && socket.verifiedTable && socket.readyState === 1 && !socket.refused,
           'Join recovery unavailable'
         );
       };
       const read = async () => {
         guard();
         const [snapshot, { currentSeat }, wallet] = await Promise.all([
-          sync(u, 'reconcileJoin'),
-          api('matchmaking?tableId=' + u.room.id, u),
-          api('wallet/balance', u),
+          sync(u, 'reconcileJoin', undefined, signal),
+          api('matchmaking?tableId=' + u.room.id, u, undefined, signal),
+          api('wallet/balance', u, undefined, signal),
         ]);
         return { snapshot, currentSeat, wallet };
       };
-      join.outcome = await reconcileJoin(u, read, () => sendJoin(u), guard);
+      join.outcome = await reconcileJoin(u, read, () => sendJoin(u, signal), guard);
     } else {
-      await sync(u, 'resume');
+      await sync(u, 'resume', undefined, signal);
     }
     record('reconnect', Date.now() - t);
   } finally {

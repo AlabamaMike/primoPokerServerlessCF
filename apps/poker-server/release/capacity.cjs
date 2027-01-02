@@ -51,7 +51,8 @@ async function parallel(items, limit, fn) {
   );
   if (error) throw error;
 }
-async function api(path, user, body) {
+async function api(path, user, body, signal) {
+  signal?.throwIfAborted();
   usage.http++;
   const r = await fetch(origin + '/api/' + path, {
     method: body ? 'POST' : 'GET',
@@ -61,7 +62,7 @@ async function api(path, user, body) {
       ...(user ? { Authorization: 'Bearer ' + user.token } : {}),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(25000),
+    signal: signal ?? AbortSignal.timeout(25000),
   });
   recordEdge(r.headers.get('cf-ray'));
   check(r.ok, 'HTTP ' + r.status + ' ' + path.split('/')[0]);
@@ -87,15 +88,21 @@ function metrics() {
     })
   );
 }
-function expect(user, type, send) {
+function expect(user, type, send, signal) {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
     const socket = user.ws;
     socket.pendingReplies++;
     function stop() {
       socket.pendingReplies--;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', aborted);
       socket.off('message', read);
       socket.off('close', closed);
+    }
+    function aborted() {
+      stop();
+      reject(signal.reason);
     }
     function closed() {
       stop();
@@ -116,13 +123,22 @@ function expect(user, type, send) {
       stop();
       reject(Error('Timeout ' + type));
     }, 20000);
+    signal?.addEventListener('abort', aborted, { once: true });
     socket.on('message', read);
     socket.once('close', closed);
-    if (send) usage.frames++;
-    if (send) socket.send(typeof send === 'string' ? send : JSON.stringify(send));
+    if (send) {
+      usage.frames++;
+      try {
+        socket.send(typeof send === 'string' ? send : JSON.stringify(send));
+      } catch (error) {
+        stop();
+        reject(error);
+      }
+    }
   });
 }
-async function connect(user, reconnect = false) {
+async function connect(user, reconnect = false, signal) {
+  signal?.throwIfAborted();
   const start = Date.now(),
     room = user.room;
   usage.connections++;
@@ -154,7 +170,13 @@ async function connect(user, reconnect = false) {
       else user.leak = true;
     }
   });
-  const { payload } = await expect(user, 'connection_established');
+  // The recovery signal owns this replacement through the final state read.
+  // Terminate an unfinished upgrade too, without reporting a second loss.
+  signal?.addEventListener('abort', () => {
+    ws.expectedClose = true;
+    ws.terminate();
+  }, { once: true });
+  const { payload } = await expect(user, 'connection_established', undefined, signal);
   check(payload.playerId === user.id && payload.tableId === room.id, 'Identity or table mismatch');
   ws.verifiedTable = true;
   collect(reconnect ? 'reconnect' : 'connect', start);

@@ -47,6 +47,7 @@ function evidence() {
       losses: {},
       transportSignals: 0,
       goingAwayRecovered: 0,
+      joinRecovery: { interrupted: 0, adopted: 0, retried: 0 },
       recovered: 0,
       uninterruptedFloor: p.sockets,
       walletChecks: p.tables * 2,
@@ -193,6 +194,56 @@ test('going away counts against capacity and requires separate recovery evidence
   ]) {
     const copy = structuredClone(reports);
     change(copy[0]);
+    assert.throws(() => verify(copy, sha, run, now));
+  }
+});
+
+test('only a single pending join on the original verified socket can be reconciled', () => {
+  for (const [code, reason] of [
+    [1006, ''],
+    [1001, 'Going Away'],
+    [4011, 'Table transport error'],
+  ]) {
+    const socket = { verifiedTable: true, pendingReplies: 1 };
+    assert(transportClose(code, reason, socket, { socket }));
+    assert(!transportClose(code, reason, socket));
+    assert(!transportClose(code, reason, socket, { socket: { ...socket } }));
+    for (const change of [
+      { refused: true },
+      { expectedClose: true },
+      { pendingReplies: 2 },
+      { verifiedTable: false },
+    ]) {
+      const other = { ...socket, ...change };
+      assert(!transportClose(code, reason, other, { socket: other }));
+    }
+    for (const blocked of [1000, 1008, 4011]) {
+      assert(!transportClose(blocked, 'Session revoked', socket, { socket }));
+    }
+  }
+});
+
+test('each interrupted join must have one outcome and count as a recovered loss', () => {
+  const reports = evidence(),
+    r = reports[0];
+  r.unplannedCloses = r.recovered = r.losses[1006] = 2;
+  r.uninterruptedFloor -= 2;
+  r.timings.recovery = { n: 2, max: 3000 };
+  r.timings.reconcileJoin = { n: 3 };
+  r.joinRecovery = { interrupted: 2, adopted: 1, retried: 1 };
+  verify(reports, sha, run, now);
+  r.timings.reconcileJoin.n--;
+  assert.throws(() => verify(reports, sha, run, now));
+  r.timings.reconcileJoin.n++;
+  for (const change of [
+    { adopted: 0 },
+    { retried: 0 },
+    { adopted: 3, retried: -1 },
+    { interrupted: 3, retried: 2 },
+    { adopted: 0.5, retried: 1.5 },
+  ]) {
+    const copy = structuredClone(reports);
+    Object.assign(copy[0].joinRecovery, change);
     assert.throws(() => verify(copy, sha, run, now));
   }
 });

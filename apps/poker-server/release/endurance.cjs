@@ -9,6 +9,7 @@ const {
   summarize,
   latency,
   verifyRecovery,
+  withRecoveryDeadline,
   transportClose,
   lossCount,
 } = require('./endurance-policy.cjs');
@@ -26,6 +27,9 @@ const {
   edges,
   origin,
 } = require('./capacity.cjs');
+
+const { buyIn, initialBalance, reconcileJoin } = require('./endurance-join.cjs');
+const joinRecovery = { interrupted: 0, adopted: 0, retried: 0 };
 
 const [id, sha] = process.argv.slice(2);
 const role = id.split('-')[0],
@@ -47,14 +51,16 @@ let recovered = 0;
 let transportSignals = 0;
 let goingAwayRecovered = 0;
 
-async function restore(u, code) {
+async function restore(u, code, join, signal, checkDeadline) {
   if (code === 1001) {
     // Spread simultaneous departures. Include delay and build verification
     // in the same three-second budget as authentication and private resync.
-    await sleep(50 + Math.floor(Math.random() * 150));
-    await health();
+    await sleep(50 + Math.floor(Math.random() * 150), undefined, { signal });
+    checkDeadline();
+    await health(signal);
   }
-  await reconnect(u);
+  checkDeadline();
+  await reconnect(u, join, signal, checkDeadline);
   check(u.ws.readyState === 1 && !u.ws.refused, 'Replacement socket unavailable');
 }
 
@@ -62,7 +68,9 @@ function watchTransport(u) {
   u.onLoss = (code, reason, ageMs) => {
     // Only emit fixed categories. Close reasons may include private data.
     const at = Date.now();
-    const signal = transportClose(code, reason, u.ws);
+    const join = u.pendingJoin?.socket === u.ws && u.ws.pendingReplies === 1 ? u.pendingJoin : null;
+    const signal = transportClose(code, reason, u.ws, join);
+    if (join) joinRecovery.interrupted++;
     let category = reason ? 'other' : 'empty';
     if (code === 1001) category = 'going-away';
     else if (signal) category = code === 4011 ? 'table-error' : 'no-frame';
@@ -78,7 +86,8 @@ function watchTransport(u) {
         refused: !!u.ws.refused,
         ageMs,
         funded: !!u.joined,
-        restoring: !!u.restoring,
+        joining: !!join,
+        restoring: !!u.recovery,
         lastPongMs: u.pong ? Date.now() - u.pong : null,
       })
     );
@@ -86,29 +95,40 @@ function watchTransport(u) {
     if (
       !signal ||
       Object.values(losses).reduce((sum, n) => sum + n, 0) > p.maxLosses ||
-      u.restoring
+      u.recovery
     ) {
       stop = 'Unrecoverable transport loss ' + code;
       return;
     }
     if (code === 4011) transportSignals++;
-    u.restoring = true;
-    const task = restore(u, code)
-      .then(() => {
-        const ms = Date.now() - at;
+    const task = withRecoveryDeadline(
+      at,
+      reason => {
+        stop ??= reason;
+      },
+      (abortSignal, checkDeadline) => restore(u, code, join, abortSignal, checkDeadline)
+    )
+      .then(ms => {
         record('recovery', ms);
-        check(ms <= 3000, 'Transport recovery exceeded three seconds');
+        if (join) joinRecovery[join.outcome]++;
         recovered++;
         if (code === 1001) goingAwayRecovered++;
-        console.log('Verified transport recovery', code, ms, u.joined ? 'funded' : 'spectator');
+        console.log(
+          'Verified transport recovery',
+          code,
+          ms,
+          join?.outcome ?? (u.joined ? 'funded' : 'spectator')
+        );
       })
       .catch(() => {
-        stop = 'Failed transport recovery';
+        stop ??= join ? 'Failed join reconciliation' : 'Failed transport recovery';
       })
       .finally(() => {
-        u.restoring = false;
+        delete u.recovery;
         restoring.delete(task);
       });
+    if (join) join.recovery = task;
+    u.recovery = task;
     restoring.add(task);
   };
 }
@@ -149,8 +169,8 @@ async function peers() {
     if (++githubFailures >= 3) stop = 'Peer status unavailable';
   }
 }
-async function health() {
-  const h = await api('health?probe=' + crypto.randomUUID());
+async function health(signal) {
+  const h = await api('health?probe=' + crypto.randomUUID(), undefined, undefined, signal);
   check(
     h.environment === 'staging' && h.status === 'healthy' && h.version === sha.slice(0, 12),
     'Staging changed or unhealthy'
@@ -181,12 +201,17 @@ function pulse() {
       u.ws.send('ping');
     }
 }
-async function sync(u, key, version) {
+async function sync(u, key, version, signal) {
   const before = Date.now();
-  const { payload: v, bytes } = await expect(u, 'state_sync_response', {
-    type: 'request_state_sync',
-    payload: { compact: key !== 'full', knownVersion: version, profile: true },
-  });
+  const { payload: v, bytes } = await expect(
+    u,
+    'state_sync_response',
+    {
+      type: 'request_state_sync',
+      payload: { compact: key !== 'full', knownVersion: version, profile: true },
+    },
+    signal
+  );
   record(key, Date.now() - before);
   record(key + 'Bytes', bytes);
   for (const k of ['queueMs', 'loadMs', 'sessionMs']) {
@@ -203,8 +228,7 @@ async function sync(u, key, version) {
       v.syncResult.type === 'full' &&
         v.tableState.tableId === u.room.id &&
         !JSON.stringify(v).includes('holeCards') &&
-        v.isPlayer === !!u.seated &&
-        v.isSpectator === !u.seated,
+        (key === 'reconcileJoin' || (v.isPlayer === !!u.joined && v.isSpectator === !u.joined)),
       'Private sync or membership mismatch'
     );
     check(!!v.syncResult.snapshot === (key === 'full'), 'Unexpected duplicate snapshot');
@@ -226,13 +250,44 @@ async function profile(users) {
   latency(stats, users.length);
   return stats;
 }
+async function sendJoin(u, signal) {
+  const { payload } = await expect(
+    u,
+    'join_table_success',
+    {
+      type: 'join_table',
+      payload: { buyIn },
+    },
+    signal
+  );
+  check(
+    payload.success === true &&
+      payload.tableId === u.room.id &&
+      [0, 1].includes(payload.position?.seat) &&
+      payload.waiting === false,
+    'Invalid join acknowledgement'
+  );
+  return payload.position.seat;
+}
 async function seat(u) {
+  if (u.recovery) await u.recovery;
   safe();
-  u.seated = true;
   const t = Date.now();
-  await expect(u, 'join_table_success', { type: 'join_table', payload: { buyIn: 150 } });
+  const join = { socket: u.ws };
+  u.pendingJoin = join;
+  // Cards can precede the reply. Keep uncertain joins pending for cleanup.
+  try {
+    await sendJoin(u);
+  } catch (error) {
+    // The close handler owns the only replacement and runs before expect rejects.
+    if (error.code !== 'SOCKET_CLOSED' || !join.recovery) throw error;
+    await join.recovery;
+    safe();
+    check(join.outcome, 'Interrupted join not reconciled');
+  }
+  delete u.pendingJoin;
   record('join', Date.now() - t);
-  u.joined = true;
+  u.joined = u.seated = true;
 }
 async function stand(u) {
   const t = Date.now();
@@ -243,8 +298,11 @@ async function stand(u) {
 }
 async function prepare(r) {
   const [a, b] = r.group;
-  b.stack = 150;
+  b.stack = buyIn;
   await seat(b);
+  // A single edge departure can also take out the other player's socket.
+  if (a.recovery) await a.recovery;
+  safe();
   const { tableState: v } = await sync(a, 'deal');
   check(
     v.isActive &&
@@ -283,16 +341,39 @@ async function settle(r) {
   payouts++;
   winner.stack++;
   actor.stack--;
-  b.net = (b.net ?? 0) + b.stack - 150;
+  b.net = (b.net ?? 0) + b.stack - buyIn;
   await stand(b);
 }
-async function reconnect(u) {
+async function reconnect(u, join, signal, checkDeadline) {
   // Establish the replacement before retiring the previous transport.
   const previous = u.ws,
     t = Date.now();
   try {
-    await connect(u, true);
-    await sync(u, 'resume');
+    await connect(u, true, signal);
+    checkDeadline?.();
+    if (join) {
+      const socket = u.ws;
+      const guard = () => {
+        safe();
+        checkDeadline();
+        check(
+          u.ws === socket && socket.verifiedTable && socket.readyState === 1 && !socket.refused,
+          'Join recovery unavailable'
+        );
+      };
+      const read = async () => {
+        guard();
+        const [snapshot, { currentSeat }, wallet] = await Promise.all([
+          sync(u, 'reconcileJoin', undefined, signal),
+          api('matchmaking?tableId=' + u.room.id, u, undefined, signal),
+          api('wallet/balance', u, undefined, signal),
+        ]);
+        return { snapshot, currentSeat, wallet };
+      };
+      join.outcome = await reconcileJoin(u, read, () => sendJoin(u, signal), guard);
+    } else {
+      await sync(u, 'resume', undefined, signal);
+    }
     record('reconnect', Date.now() - t);
   } finally {
     previous.expectedClose = true;
@@ -325,7 +406,7 @@ async function exercise(location) {
       const r = await addRoom(reserve ? 6 : 5);
       r.group.forEach(watchTransport);
       const u = r.group[0];
-      u.stack = 150;
+      u.stack = buyIn;
       await seat(u);
     });
     await verifyPopulation();
@@ -409,9 +490,9 @@ async function exercise(location) {
     const wallets = await Promise.all([a, b].map(u => api('wallet/balance', u)));
     check(
       wallets.every(w => w.pending === 0) &&
-        wallets[0].balance === 10000 + a.stack - 150 &&
-        wallets[1].balance === 10000 + b.net &&
-        wallets[0].balance + wallets[1].balance === 20000,
+        wallets[0].balance === initialBalance + a.stack - buyIn &&
+        wallets[1].balance === initialBalance + b.net &&
+        wallets[0].balance + wallets[1].balance === 2 * initialBalance,
       'Wallet conservation'
     );
     walletChecks += 2;
@@ -461,9 +542,10 @@ async function main() {
     });
     await Promise.all([...restoring]);
     console.log('Socket losses', JSON.stringify(losses));
+    console.log('Join recovery', JSON.stringify(joinRecovery));
     // Best effort for every participant, including partially acknowledged joins.
     await parallel(clients, 10, async u => {
-      if (u.seated) {
+      if (u.seated || u.pendingJoin) {
         try {
           await api('tables/' + u.room.id + '/leave', u, {});
         } catch {}
@@ -487,6 +569,7 @@ async function main() {
     recovered,
     transportSignals,
     goingAwayRecovered,
+    joinRecovery,
     unplannedCloses: lossCount(losses),
     uninterruptedFloor: p.sockets - lossCount(losses),
     timings: summarize(samples),

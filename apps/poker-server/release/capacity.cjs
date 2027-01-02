@@ -99,7 +99,7 @@ function expect(user, type, send) {
     }
     function closed() {
       stop();
-      reject(Error('Closed during ' + type));
+      reject(Object.assign(Error('Closed during ' + type), { code: 'SOCKET_CLOSED' }));
     }
     function read(raw) {
       const m = raw.toString() === 'pong' ? { type: 'pong' } : JSON.parse(raw);
@@ -149,7 +149,10 @@ async function connect(user, reconnect = false) {
       if (user === room.group[0] && room.completed.has(m.payload.gameId) && !active) room.duplicate = true;
       if (active || user === room.group[0]) room.completed.add(m.payload.gameId);
     }
-    if (m.type === 'hole_cards' && !user.seated) user.leak = true;
+    if (m.type === 'hole_cards' && !user.seated) {
+      if (user.pendingJoin) user.pendingJoin.sawCards = true;
+      else user.leak = true;
+    }
   });
   const { payload } = await expect(user, 'connection_established');
   check(payload.playerId === user.id && payload.tableId === room.id, 'Identity or table mismatch');

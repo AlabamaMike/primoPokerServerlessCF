@@ -49,17 +49,17 @@ function latency(stats, count) {
   }
 }
 // Never retry an unexplained normal close or a policy / session refusal.
-function transportClose(code, reason, socket) {
-  // RFC 6455 going away is a peer departure. Never infer authorization
-  // from its reason, retry a refused session or replay a pending operation.
-  if (code === 1001) {
-    return (
-      socket?.verifiedTable === true &&
-      socket.pendingReplies === 0 &&
-      !socket.refused &&
-      !socket.expectedClose
-    );
+function transportClose(code, reason, socket, pendingJoin) {
+  if (socket?.refused || socket?.expectedClose) return false;
+  if (socket?.pendingReplies) {
+    // No outstanding action, cash-out or other request may be replayed.
+    if (socket.pendingReplies !== 1 || pendingJoin?.socket !== socket || !socket.verifiedTable)
+      return false;
   }
+  if (code === 1001)
+    return (
+      socket?.verifiedTable === true && (socket.pendingReplies === 0 || socket.pendingReplies === 1)
+    );
   return code === 1006 || (code === 4011 && reason === 'Table transport error');
 }
 function lossCount(losses) {
@@ -88,6 +88,10 @@ function verifyRecovery(p, r) {
   assert.equal(r.uninterruptedFloor, p.sockets - r.unplannedCloses);
   if (p.load) assert(r.uninterruptedFloor >= 1000);
   assert.equal(r.recovered, r.unplannedCloses);
+  const { interrupted, adopted, retried } = r.joinRecovery;
+  assert([interrupted, adopted, retried].every(n => Number.isSafeInteger(n) && n >= 0));
+  assert(interrupted === adopted + retried && interrupted <= r.recovered, 'Missing join proof');
+  assert.equal(r.timings.reconcileJoin?.n ?? 0, interrupted + retried, 'Missing join snapshots');
   if (r.recovered) {
     assert.equal(r.timings.recovery.n, r.recovered);
     assert(r.timings.recovery.max >= 0 && r.timings.recovery.max <= 3000);
@@ -107,8 +111,8 @@ function reportMarkdown(reports, proof) {
       proof.limitUSD +
       '. See the artifact for percentiles, bytes and per-phase timings.',
     '',
-    '| Client | Country and edge | Full p95 / n | Compact full p95 / n | Unchanged p95 / n | Payout p95 | Reconnect p95 | Losses / recovered / max ms | 1001 recovered | Wallets | Estimated USD |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+    '| Client | Country and edge | Full p95 / n | Compact full p95 / n | Unchanged p95 / n | Payout p95 | Reconnect p95 | Losses / recovered / max ms | 1001 recovered | Joins adopted / retried | Wallets | Estimated USD |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
   ];
   for (const r of reports) {
     const ms = m => m.p95 + ' ms / ' + m.n;
@@ -124,6 +128,7 @@ function reportMarkdown(reports, proof) {
           r.timings.reconnect.p95 + ' ms',
           [r.unplannedCloses, r.recovered, r.timings.recovery?.max ?? '—'].join(' / '),
           r.goingAwayRecovered,
+          [r.joinRecovery.adopted, r.joinRecovery.retried].join(' / '),
           r.walletChecks,
           r.estimatedUSD.toFixed(3),
         ].join(' | ') +
